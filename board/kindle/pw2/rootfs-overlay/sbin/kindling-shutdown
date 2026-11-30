@@ -1,0 +1,52 @@
+#!/bin/sh
+# reboot / poweroff / halt for Code Kindling (installed as /sbin/{reboot,poweroff,halt}).
+#
+#  -f              : immediate, via busybox (no service shutdown)
+#  runit is PID 1  : runit-init 6|0 (runit runs stage 3, then reboots/halts)
+#  otherwise (normal dual-boot case, upstart is PID 1 and the boot switcher
+#  or /sbin/init runs our stages): record the request in /run/runit and stop
+#  stage 2; stage 3 then stops services. Under the boot switcher, the
+#  switcher reads /run/runit/{reboot,poweroff} (through the chroot's /run),
+#  unmounts everything, remounts p4 read-only and does reboot -f /
+#  poweroff -f; otherwise stage 3 does it itself (see /etc/runit/3).
+#  no stage 2 found: sync and do it immediately.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+
+cmd=${0##*/}
+case "$cmd" in
+	reboot)        level=6 ;;
+	poweroff|halt) level=0 ;;
+	*) echo "usage: reboot|poweroff|halt [-f]" >&2; exit 1 ;;
+esac
+
+for a in "$@"; do
+	[ "$a" = "-f" ] && exec busybox "$cmd" -f
+done
+
+if [ "$(cat /proc/1/comm 2>/dev/null)" = "runit" ]; then
+	exec runit-init "$level"
+fi
+
+alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+
+mkdir -p /run/runit
+if [ "$level" = 6 ]; then
+	rm -f /run/runit/poweroff
+	: > /run/runit/reboot
+	chmod 100 /run/runit/reboot
+else
+	rm -f /run/runit/reboot
+	: > /run/runit/poweroff
+fi
+
+pid=$(cat /run/runit/stage2.pid 2>/dev/null)
+if alive "$pid"; then
+	echo "$cmd: stopping services (stage 3 will $cmd)"
+	kill -TERM "$pid"
+	exit $?
+fi
+
+sync
+exec busybox "$cmd" -f

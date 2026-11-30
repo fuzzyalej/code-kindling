@@ -1,0 +1,3 @@
+#!/bin/sh
+# QEMU only: login prompt on the emulated serial console.
+exec getty -L 115200 ttyAMA0 vt100

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Stub of the stock /usr/sbin/mntroot: flips "/dev/root / ext3 ro," <-> "rw,"
+# in $REMOTE_MOUNTS. STUB_MNTROOT_FAIL=rw|ro makes that direction a no-op.
+# STUB_MNTROOT_HUP=rw|ro: after doing that direction (the first time only),
+# send SIGHUP to the calling shell (the ssh session dropped right then).
+"$(dirname "$0")/_record" mntroot "$@"
+m="${REMOTE_MOUNTS:?REMOTE_MOUNTS unset}"
+case "$1" in
+    rw) [ "${STUB_MNTROOT_FAIL:-}" = rw ] && exit 0
+        sed 's#^/dev/root / ext3 ro,#/dev/root / ext3 rw,#' "$m" >"$m.tmp" && mv -f "$m.tmp" "$m" ;;
+    ro) [ "${STUB_MNTROOT_FAIL:-}" = ro ] && exit 0
+        sed 's#^/dev/root / ext3 rw,#/dev/root / ext3 ro,#' "$m" >"$m.tmp" && mv -f "$m.tmp" "$m" ;;
+esac
+if [ -n "${STUB_MNTROOT_HUP:-}" ] && [ "$1" = "$STUB_MNTROOT_HUP" ] && [ ! -e "$m.hupped" ]; then
+    : >"$m.hupped"
+    "$(dirname "$0")/_record" mntroot-hup "$PPID"
+    kill -HUP "$PPID"
+fi
+exit 0

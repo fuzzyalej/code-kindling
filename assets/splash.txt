@@ -1,0 +1,35 @@
+.--------------------------------------------------------.
+|                                                        |
+|                 __________  ____  ______               |
+|                / ____/ __ \/ __ \/ ____/               |
+|               / /   / / / / / / / __/                  |
+|              / /___/ /_/ / /_/ / /___                  |
+|              \____/\____/_____/_____/                  |
+|                                                        |
+|        __ __ _____   ______  __    _____   ________    |
+|       / //_//  _/ | / / __ \/ /   /  _/ | / / ____/    |
+|      / ,<   / //  |/ / / / / /    / //  |/ / / __      |
+|     / /| |_/ // /|  / /_/ / /____/ // /|  / /_/ /      |
+|    /_/ |_/___/_/ |_/_____/_____/___/_/ |_/\____/       |
+|                                                        |
+'--------------------------------------------------------'
+
+     -=[ a hand-built linux for the kindle pw2 ]=-
+      no ads . no cloud . no telemetry . just text
+
+              coded by fuzzyalej & claude
+
+  [*] kernel 3.0.35-lab126 ................. ok
+  [*] user storage ......................... ok
+  [*] rootfs.ext3 @ {GIT} ............... ok
+  [*] e2fsck ............................... clean
+  [*] amazon stack ......................... gone
+  [*] runit stage 1 ........................ ok
+  [*] launcher ............................. _
+
+  greetz -> NiLuJe (bridge, mkk, usbnet, mrpi, fbink)
+            the KOReader crew . the mobileread folks
+            buildroot . mupdf . everyone who ever
+            jailbroke a kindle just to see if they could
+
+                  --==[ booting ]==--

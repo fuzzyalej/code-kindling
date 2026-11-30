@@ -1,0 +1,16 @@
+#!/bin/sh
+# QEMU test helper: boot with init=/sbin/nonpid1-init to exercise the
+# dual-boot case where /sbin/init is NOT PID 1 (stock upstart stays PID 1).
+# This script plays "upstart": it mounts /proc + /sys + /dev like the boot
+# switcher would have, runs /sbin/init as a child, and reaps orphans.
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+echo "nonpid1-init: starting /sbin/init as pid != 1"
+/sbin/init &
+child=$!
+while kill -0 $child 2>/dev/null; do wait; done
+echo "nonpid1-init: /sbin/init exited"
+sync
+exec busybox poweroff -f

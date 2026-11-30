@@ -1,0 +1,113 @@
+#!/bin/sh
+# kindling-firewall {open|close|status} — SSH (tcp/22) + ping on wlan0.
+#
+# Under the boot switcher the STOCK kernel's netfilter rules stay active:
+# INPUT policy DROP, everything accepted on lo and usb0, but on wlan0 only
+# RELATED/ESTABLISHED traffic. We only ever insert/delete our own two ACCEPT
+# rules and never flush or change the stock policy: the stock services
+# expect their rules when the switcher falls back to stock.
+#
+# The image has no iptables, so the stock binary is used through the stock
+# root (/proc/1/root, upstart is PID 1). When we ARE PID 1 (QEMU, direct
+# boot) /proc/1/root is our own root and there is nothing to do.
+#
+#   open    insert the rules (idempotent: -C check before -I)
+#   close   delete every copy of the rules
+#   status  print open / closed / unavailable (exit 0 / 1 / 2)
+#
+# Environment (tests): KINDLING_IPTABLES  iptables command to use
+#                      KINDLING_PID1_ROOT stock root (default /proc/1/root)
+#                      KINDLING_FW_IF     interface (default wlan0)
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:$PATH
+IF=${KINDLING_FW_IF:-wlan0}
+STOCK=${KINDLING_PID1_ROOT:-/proc/1/root}
+
+log() { echo "kindling-firewall: $*"; }
+
+find_iptables() {
+	if [ -n "${KINDLING_IPTABLES:-}" ]; then
+		IPT=$KINDLING_IPTABLES
+	elif command -v iptables >/dev/null 2>&1; then
+		IPT=iptables
+	elif [ -d "$STOCK/" ] && ! [ "$STOCK/" -ef / ] && [ -x "$STOCK/usr/sbin/iptables" ]; then
+		IPT="chroot $STOCK /usr/sbin/iptables"
+	else
+		IPT=
+		return 1
+	fi
+	return 0
+}
+
+# Rule specs (word-split on purpose).
+RULE_SSH="INPUT -i $IF -p tcp --dport 22 -j ACCEPT"
+RULE_PING="INPUT -i $IF -p icmp --icmp-type echo-request -j ACCEPT"
+
+# rc 0 present, 1 absent, 2 unknown (-C unsupported or iptables error)
+has_rule() {
+	# shellcheck disable=SC2086
+	$IPT -C $1 >/dev/null 2>&1
+	case $? in
+		0) return 0 ;;
+		1) return 1 ;;
+		*) return 2 ;;
+	esac
+}
+
+del_rule() {  # delete every copy
+	_i=0
+	# shellcheck disable=SC2086
+	while [ $_i -lt 20 ] && $IPT -D $1 >/dev/null 2>&1; do
+		_i=$((_i + 1))
+	done
+}
+
+open_rule() {
+	has_rule "$1"
+	case $? in
+		0) return 0 ;;
+		2) del_rule "$1" ;;  # no usable -C: delete copies, then insert one
+	esac
+	# shellcheck disable=SC2086
+	$IPT -I $1
+}
+
+case "$1" in
+open)
+	if ! find_iptables; then
+		log "no iptables (own root is PID 1 or stock binary missing); not touching the firewall"
+		exit 0
+	fi
+	rc=0
+	open_rule "$RULE_SSH" || rc=1
+	open_rule "$RULE_PING" || rc=1
+	[ $rc -eq 0 ] && log "opened tcp/22 + ping on $IF" || log "FAILED to open tcp/22 on $IF"
+	exit $rc
+	;;
+close)
+	if ! find_iptables; then
+		log "no iptables; nothing to close"
+		exit 0
+	fi
+	del_rule "$RULE_SSH"
+	del_rule "$RULE_PING"
+	log "closed tcp/22 + ping on $IF"
+	exit 0
+	;;
+status)
+	if ! find_iptables; then
+		echo unavailable
+		exit 2
+	fi
+	has_rule "$RULE_SSH"
+	case $? in
+		0) echo open; exit 0 ;;
+		1) echo closed; exit 1 ;;
+		*) echo unavailable; exit 2 ;;
+	esac
+	;;
+*)
+	echo "usage: kindling-firewall {open|close|status}" >&2
+	exit 64
+	;;
+esac

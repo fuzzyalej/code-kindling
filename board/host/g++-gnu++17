@@ -1,0 +1,9 @@
+#!/bin/sh
+# Host C++ compiler wrapper used when the host g++ is >= 15 (see gcc-gnu17).
+# g++ 16 defaults to C++20 (char8_t etc.), which breaks e.g. gcc 12's libcody.
+for a in "$@"; do
+	case "$a" in
+		-std=*) exec g++ "$@" ;;
+	esac
+done
+exec g++ -std=gnu++17 "$@"

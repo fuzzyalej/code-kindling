@@ -1,0 +1,37 @@
+#!/bin/sh
+# Shared helpers of the start/stop/status stubs for the early-mode gate job
+# (system_setup). Sourced; not a command.
+#
+# Model (upstart 0.6.6, checked in its source; see the early boot design):
+#   $STUB_GATE_FILE holds "goal/state". It starts as start/starting: the
+#   kindling-early task holds system_setup for exactly as long as phase 1
+#   runs. Phase 1 writes "PID UPTIME" to $STUB_GATE_HOOK; the gate is held
+#   while that PID is alive. Once released: start/starting -> start/running
+#   (and "started system_setup" starts devcap & co: $STUB_GATE_STACK is
+#   created), stop/starting -> stop/waiting (nothing else starts).
+#   Legacy model (no $STUB_GATE_HOOK file: switchers from before the
+#   self-stop protocol, kept so the S1/S2 regression tests can be run against
+#   them): held until $STUB_GATE_VERDICT is non-empty.
+
+gate_held() {
+    if [ -n "${STUB_GATE_HOOK:-}" ] && [ -s "$STUB_GATE_HOOK" ]; then
+        read -r _gpid _grest <"$STUB_GATE_HOOK"
+        kill -0 "$_gpid" 2>/dev/null
+        return
+    fi
+    [ -z "${STUB_GATE_VERDICT:-}" ] || [ ! -s "$STUB_GATE_VERDICT" ]
+}
+
+gate_get() {
+    _g=start/starting
+    [ -n "${STUB_GATE_FILE:-}" ] && [ -s "$STUB_GATE_FILE" ] && _g="$(cat "$STUB_GATE_FILE")"
+    echo "$_g"
+}
+
+gate_set() {
+    [ -n "${STUB_GATE_FILE:-}" ] || return 0
+    echo "$1" >"$STUB_GATE_FILE.$$" && mv -f "$STUB_GATE_FILE.$$" "$STUB_GATE_FILE"
+}
+
+stack_start() { [ -n "${STUB_GATE_STACK:-}" ] && : >"$STUB_GATE_STACK"; return 0; }
+stack_running() { [ -n "${STUB_GATE_STACK:-}" ] && [ -e "$STUB_GATE_STACK" ]; }

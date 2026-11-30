@@ -1,0 +1,70 @@
+#!/bin/sh
+# Minimal model of upstart 0.6.6 for the gate rehearsal's dummy jobs (kgt-*),
+# used by the start/stop/status stubs (scripts/rehearse-early-gate.sh tests).
+# Jobs are $REMOTE_ROOT/etc/upstart/<job>.conf: only *.conf files exist for
+# upstart (conf_dir_filter), and they are seen at once (inotify). State lives
+# in $STUB_JOBS_DIR (default $REMOTE_ROOT/.upstart).
+#   start JOB  goal start. Every job whose conf says "start on starting JOB"
+#              is started (its script body runs in the background, sh -e),
+#              and JOB stays start/starting until all of them have ended (the
+#              "starting" event blocks). Then, by goal: start -> pre-start,
+#              post-start, start/running; stop -> stop/waiting (pre-start never
+#              runs, no "started" event).
+#   stop JOB   start/starting -> stop/starting (records the goal only);
+#              start/running -> stop/waiting; else "Unknown instance", rc 1.
+#   status JOB "JOB goal/state[, process N]"; "Unknown job" without a conf.
+# STUB_JOBS_NOBLOCK=1: "starting" does not block (an upstart unlike 0.6.6).
+op="$1"; shift
+[ "${1:-}" = --no-wait ] && shift
+job="$1"
+conf="${REMOTE_ROOT:-}/etc/upstart/$job.conf"
+S="${STUB_JOBS_DIR:-${REMOTE_ROOT:-/tmp}/.upstart}"
+mkdir -p "$S"
+get() { cat "$S/$1.state" 2>/dev/null || echo stop/waiting; }
+put() { echo "$2" >"$S/$1.state.$$" && mv -f "$S/$1.state.$$" "$S/$1.state"; }
+body() { awk -v s="$2" '$0 == s { f = 1; next } /^[ \t]*end script/ { f = 0 } f' "$1"; }
+
+if [ ! -f "$conf" ]; then echo "$op: Unknown job: $job" >&2; exit 1; fi
+# Keep a copy of every job file seen, for the tests to validate afterwards.
+mkdir -p "$S/seen" && cp -f "${REMOTE_ROOT:-}"/etc/upstart/kgt-*.conf "$S/seen/" 2>/dev/null
+case "$op" in
+    status)
+        st="$(get "$job")"
+        case "$st" in start/running) [ -s "$S/$job.pid" ] && st="$st, process $(cat "$S/$job.pid")" ;; esac
+        echo "$job $st" ;;
+    start)
+        case "$(get "$job")" in start/*) echo "start: Job is already running: $job" >&2; exit 1 ;; esac
+        put "$job" start/starting
+        holders=""
+        for c in "${REMOTE_ROOT:-}"/etc/upstart/*.conf; do
+            grep -q "^start on starting $job\$" "$c" 2>/dev/null || continue
+            h="${c##*/}"; h="${h%.conf}"
+            put "$h" start/running
+            ( body "$c" script | sh -e; put "$h" stop/waiting; rm -f "$S/$h.pid" ) </dev/null >/dev/null 2>&1 &
+            echo $! >"$S/$h.pid"
+            holders="$holders $h"
+        done
+        (
+            if [ "${STUB_JOBS_NOBLOCK:-0}" != 1 ]; then
+                for h in $holders; do
+                    while [ "$(get "$h")" != stop/waiting ]; do sleep 0.05; done
+                done
+            fi
+            case "$(get "$job")" in
+                start/starting)
+                    body "$conf" "pre-start script" | sh -e
+                    body "$conf" "post-start script" | sh -e
+                    put "$job" start/running ;;
+                stop/starting)
+                    put "$job" stop/waiting ;;
+            esac
+        ) </dev/null >/dev/null 2>&1 &
+        echo "$job start/starting" ;;
+    stop)
+        case "$(get "$job")" in
+            start/starting) put "$job" stop/starting; echo "$job stop/starting" ;;
+            start/*)        put "$job" stop/waiting; echo "$job stop/waiting" ;;
+            *)              echo "stop: Unknown instance: " >&2; exit 1 ;;
+        esac ;;
+esac
+exit 0

@@ -1,0 +1,6 @@
+#!/bin/sh
+# dropbear stopped (sv down dropbear, launcher SSH off, stage 3): close the
+# WiFi SSH port again. Stock rules are left alone.
+exec 2>&1
+rm -f "${KINDLING_SSH_MODEFILE:-/run/kindling/ssh-mode}"
+exec kindling-firewall close

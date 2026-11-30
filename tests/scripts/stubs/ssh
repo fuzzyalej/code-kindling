@@ -1,0 +1,41 @@
+#!/bin/sh
+# Stub ssh for the host-side install/uninstall/rehearsal tests: runs the
+# remote command (the last argument) locally with $STUB_REMOTE_SH (default
+# sh), stdin passed through. Knobs:
+#   STUB_SSH_CORRUPT=1    uploads ("cat > ...") arrive altered (s/task/tusk/)
+#   STUB_SSH_DOWN=1       device unreachable (exit 255)
+#   STUB_SSH_DOWN_IF=<f>  unreachable while file <f> exists
+#   STUB_SSH_DROP=<glob>  a command matching <glob> runs, but the connection
+#                         drops under it: its output goes to a closed pipe
+#                         (SIGPIPE on the first write) and ssh exits 255.
+#                         Only the first match drops (marker $STUB_LOG.dropped).
+for a in "$@"; do cmd="$a"; done
+# remote_exec sends long scripts on stdin behind a small wrapper (dropbear's
+# MAX_CMD_LEN): treat the uploaded script as the command, run with stdin from
+# /dev/null as the real wrapper does.
+case "$cmd" in *KINDLING_STDIN_SCRIPT*) cmd="$(cat)"; exec </dev/null ;; esac
+"$(dirname "$0")/_record" ssh "$(printf '%s\n' "$cmd" | head -n 1)"
+[ "${STUB_SSH_DOWN:-0}" = 1 ] && { echo "ssh: connect to host: No route to host" >&2; exit 255; }
+if [ -n "${STUB_SSH_DOWN_IF:-}" ] && [ -e "$STUB_SSH_DOWN_IF" ]; then
+    echo "ssh: connect to host: No route to host" >&2; exit 255
+fi
+rsh="${STUB_REMOTE_SH:-sh}"
+if [ "${STUB_SSH_CORRUPT:-0}" = 1 ]; then
+    # shellcheck disable=SC2086
+    case "$cmd" in "cat > "*) sed 's/task/tusk/' | $rsh -c "$cmd"; exit $? ;; esac
+fi
+if [ -n "${STUB_SSH_DROP:-}" ] && [ ! -e "${STUB_LOG:?}.dropped" ]; then
+    # shellcheck disable=SC2254
+    case "$cmd" in
+        $STUB_SSH_DROP)
+            : >"$STUB_LOG.dropped"
+            "$(dirname "$0")/_record" ssh-dropped
+            # The reader is gone before the remote side writes anything.
+            # shellcheck disable=SC2086
+            { sleep 0.3; $rsh -c "$cmd"; } | true
+            echo "Connection to device closed by remote host." >&2
+            exit 255 ;;
+    esac
+fi
+# shellcheck disable=SC2086 # "busybox sh" is two words
+exec $rsh -c "$cmd"

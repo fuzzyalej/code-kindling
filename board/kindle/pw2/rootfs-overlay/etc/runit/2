@@ -1,0 +1,24 @@
+#!/bin/sh
+# runit stage 2: supervise everything linked into /etc/service.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+
+# Boot-loop safeguard: the attempt counter on p4 is NOT cleared here.
+# kindling-launcher clears /mnt/storage/kindling/boot.attempts (and
+# update.trial) only once the boot is proven good: it has run >= 60 s, drawn
+# a full refresh and received a touch. See docs/RECOVERY.md.
+
+# Service output (everything without its own log/) goes to tmpfs, never to
+# the FAT partition. kindling-logkeeper caps it and copies a short tail to
+# /mnt/storage/kindling/last-boot.log.
+mkdir -p /run/kindling /run/runit
+exec </dev/null >>/run/kindling/runsvdir.log 2>&1
+echo "$(date '+%F %T') stage 2" >> /run/kindling/boot.log 2>/dev/null
+
+# reboot/poweroff (kindling-shutdown) end stage 2 by sending TERM to this
+# pid (runsvdir after the exec); then stage 3 runs.
+echo $$ > /run/runit/stage2.pid
+
+exec env - PATH=$PATH \
+	runsvdir -P /etc/service 'log: ...........................................................................................................................................................................................................................................................................................................................................................................................................'

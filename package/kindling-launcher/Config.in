@@ -1,0 +1,9 @@
+config BR2_PACKAGE_KINDLING_LAUNCHER
+	bool "kindling-launcher"
+	select BR2_PACKAGE_FREETYPE
+	select BR2_PACKAGE_LIBKINDLE_EINK
+	help
+	  Code Kindling home screen, file manager and settings
+	  (framebuffer UI). Runs as the runit service kindling-launcher.
+
+	  src/kindling-launcher

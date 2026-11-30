@@ -1,0 +1,100 @@
+#!/bin/sh
+# Stub initctl status. Knobs:
+#   STUB_FRAMEWORK_BACK=0  framework looks dead (after a restart)
+#   STUB_OTA_RUNNING=1     ota-update job is running
+#   STUB_OTA_AFTER_STOP=<file> ... once <file> exists (see stop)
+#   STUB_X_RUNNING=1       x job still running after stop
+#   system_setup           early-mode gate, see _gate. Fault knobs:
+#     STUB_GATE_STATUS_FAIL=<n>        after a stop reached system_setup, the
+#                                      next <n> status calls print nothing
+#                                      and fail (S1: transient initctl error)
+#     STUB_GATE_RELEASE_AFTER_STATUS=1 the gate is released (and the stack
+#                                      starts) right after status answered
+#                                      start/starting (S2: not held)
+#     STUB_GATE_STATUS_FAIL_FIRST=<n>  the first <n> status calls print
+#                                      nothing and fail (N5: transient, or
+#                                      persistent with a large <n>)
+#     STUB_GATE_STATUS_SLOW=<s>        every call takes <s> s: the fake
+#                                      uptime advances by <s> (a stalled
+#                                      upstart, in fake time; N1 guard)
+#     a stop queued by STUB_GATE_STOP_LATE (see stop) is processed here
+#   devcap, system_setup_after_shpm  running iff the stack started (_gate)
+#   kindling-early         loaded (stop/waiting) iff
+#                          $REMOTE_ROOT/etc/upstart/kindling-early.conf exists,
+#                          unless STUB_UPSTART_REJECT=1
+#   kgt-*                  gate rehearsal dummy jobs: see _fakejobs
+"$(dirname "$0")/_record" status "$@"
+. "$(dirname "$0")/_gate"
+case "$1" in
+    kgt-*) exec "$(dirname "$0")/_fakejobs" status "$@" ;;
+    framework)
+        if [ "${STUB_FRAMEWORK_BACK:-1}" = 1 ]; then echo "$1 start/running, process 1234"
+        else echo "$1 stop/waiting"; fi ;;
+    ota-update)
+        if [ "${STUB_OTA_RUNNING:-0}" = 1 ] ||
+           { [ -n "${STUB_OTA_AFTER_STOP:-}" ] && [ -e "$STUB_OTA_AFTER_STOP" ]; }; then echo "$1 start/running, process 4321"
+        else echo "$1 stop/waiting"; fi ;;
+    x)
+        if [ "${STUB_X_RUNNING:-0}" = 1 ]; then echo "$1 start/running, process 777"
+        else echo "$1 stop/waiting"; fi ;;
+    system_setup)
+        if [ -n "${STUB_GATE_STATUS_SLOW:-}" ] && [ -n "${STUB_UPTIME_FILE:-}" ] && [ -s "$STUB_UPTIME_FILE" ]; then
+            awk -v b="$STUB_GATE_STATUS_SLOW" '{ printf "%.2f %s\n", $1 + b, $2 }' "$STUB_UPTIME_FILE" >"$STUB_UPTIME_FILE.$$" &&
+                mv -f "$STUB_UPTIME_FILE.$$" "$STUB_UPTIME_FILE"
+        fi
+        if [ -n "${STUB_GATE_STATUS_FAIL_FIRST:-}" ] && [ -n "${STUB_GATE_FILE:-}" ]; then
+            n="$(cat "$STUB_GATE_FILE.ffails" 2>/dev/null || echo 0)"
+            if [ "$n" -lt "$STUB_GATE_STATUS_FAIL_FIRST" ]; then
+                echo $((n + 1)) >"$STUB_GATE_FILE.ffails"
+                echo "status: Unable to connect to Upstart: Connection refused" >&2
+                exit 1
+            fi
+        fi
+        if [ -n "${STUB_GATE_STATUS_FAIL:-}" ] && [ -n "${STUB_GATE_FILE:-}" ] && [ -e "$STUB_GATE_FILE.stopped" ]; then
+            n="$(cat "$STUB_GATE_FILE.fails" 2>/dev/null || echo 0)"
+            if [ "$n" -lt "$STUB_GATE_STATUS_FAIL" ]; then
+                echo $((n + 1)) >"$STUB_GATE_FILE.fails"
+                echo "status: Unable to connect to Upstart: Connection reset" >&2
+                exit 1
+            fi
+        fi
+        st="$(gate_get)"
+        if ! gate_held; then
+            case "$st" in
+                start/starting) st=start/running; stack_start ;;
+                stop/starting)  st=stop/waiting ;;
+            esac
+            gate_set "$st"
+        fi
+        # A stop that upstart processes late (STUB_GATE_STOP_LATE), counted
+        # in status calls after the release.
+        if [ -n "${STUB_GATE_FILE:-}" ] && [ -s "$STUB_GATE_FILE.late" ] && ! gate_held; then
+            n="$(cat "$STUB_GATE_FILE.late")"
+            if [ "$n" -le 1 ]; then
+                rm -f "$STUB_GATE_FILE.late"
+                case "$st" in
+                    start/starting) st=stop/starting ;;
+                    start/*)        st=stop/waiting ;;
+                esac
+                gate_set "$st"
+                : >"$STUB_GATE_FILE.stopped"
+            else
+                echo $((n - 1)) >"$STUB_GATE_FILE.late"
+            fi
+        fi
+        echo "$1 $st"
+        if [ "${STUB_GATE_RELEASE_AFTER_STATUS:-0}" = 1 ] && [ "$st" = start/starting ]; then
+            gate_set start/running
+            stack_start
+        fi ;;
+    devcap|system_setup_after_shpm)
+        if stack_running; then echo "$1 start/running, process 812"; else echo "$1 stop/waiting"; fi ;;
+    kindling-early)
+        if [ -f "${REMOTE_ROOT:-/nonexistent}/etc/upstart/kindling-early.conf" ] && [ "${STUB_UPSTART_REJECT:-0}" != 1 ]; then
+            echo "$1 stop/waiting"
+        else
+            echo "status: Unknown job: $1" >&2; exit 1
+        fi ;;
+    *) echo "$1 stop/waiting" ;;
+esac
+exit 0

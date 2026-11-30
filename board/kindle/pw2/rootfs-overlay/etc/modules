@@ -1,0 +1,9 @@
+# Stock kernel modules to load at boot (runit stage 1), one per line,
+# optionally followed by module parameters.  Modules already loaded (e.g. by
+# the stock boot before the dual-boot switch) are skipped.
+#
+# The EPDC display drivers are loaded by the stock boot; list them here only
+# if a cold boot straight into Code Kindling needs them:
+#mxc_epdc_eink
+#mxc_epdc_fb
+# g_ether is loaded by the usbnet service; the WiFi driver by the wifi task.

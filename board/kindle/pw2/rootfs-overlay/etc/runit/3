@@ -1,0 +1,62 @@
+#!/bin/sh
+# runit stage 3: shutdown.
+#
+# * runit is PID 1: runit itself reboots after this script if
+#   /etc/runit/reboot (-> /run/runit/reboot) is executable, else powers off.
+# * Normal dual-boot case: the boot switcher (scripts/emergency.sh) runs the
+#   stages via chroot under the stock upstart, which stays PID 1, and sets
+#   KINDLING_SUPERVISED=1.  This script then only stops services and
+#   returns: the switcher kills what is left in this root, unmounts every
+#   mount from outside the chroot, remounts p4 read-only, syncs, and does
+#   reboot -f or poweroff -f as recorded in /run/runit/{reboot,poweroff}.
+# * Not PID 1 and not supervised (/sbin/init run by hand, QEMU nonpid1
+#   test): end with `reboot -f` / `poweroff -f` ourselves (direct reboot(2)):
+#     /run/runit/poweroff exists           -> poweroff -f
+#     otherwise (reboot requested, or stage 2 died unexpectedly) -> reboot -f
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+
+echo "kindling: stage 3, stopping services"
+sv -w 10 force-stop /etc/service/* 2>/dev/null
+sv exit /etc/service/* 2>/dev/null
+
+# Save the tail of this boot's logs (kept in RAM) to p4.
+[ -x /usr/sbin/kindling-logkeeper ] && /usr/sbin/kindling-logkeeper --once
+
+pid1_is_runit=
+[ "$(cat /proc/1/comm 2>/dev/null)" = "runit" ] && pid1_is_runit=1
+
+# Only sweep stray processes when we own the machine; under the stock
+# upstart (not PID 1) "-1" would hit the stock system's processes too.
+if [ -n "$pid1_is_runit" ]; then
+	kill -TERM -1 2>/dev/null
+	sleep 1
+	kill -KILL -1 2>/dev/null
+fi
+
+sync
+
+if [ -z "$pid1_is_runit" ] && [ "${KINDLING_SUPERVISED:-}" = 1 ]; then
+	echo "kindling: stage 3 done; the boot switcher unmounts and reboots/powers off"
+	exit 0
+fi
+
+# User storage is FAT32: unmount (or at least remount ro) to avoid damage.
+for m in /mnt/us /mnt/storage; do
+	if mountpoint -q "$m" 2>/dev/null || grep -q "^[^ ]* $m " /proc/mounts; then
+		umount "$m" 2>/dev/null || mount -o remount,ro "$m" 2>/dev/null
+	fi
+done
+
+swapoff -a 2>/dev/null
+mount -o remount,ro / 2>/dev/null
+sync
+
+[ -n "$pid1_is_runit" ] && exit 0
+if [ -e /run/runit/poweroff ]; then
+	echo "kindling: poweroff -f"
+	exec busybox poweroff -f
+fi
+echo "kindling: reboot -f"
+exec busybox reboot -f

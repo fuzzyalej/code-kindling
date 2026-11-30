@@ -1,0 +1,59 @@
+#!/bin/sh
+# kindling-logkeeper: service output lives in tmpfs, not on the FAT p4.
+#
+#   kindling-logkeeper          loop (runit service): every TRIM seconds cap
+#                               runsvdir.log; every SAVE seconds (if it
+#                               changed) write last-boot.log on p4
+#   kindling-logkeeper --once   cap + save once (runit stage 3)
+#
+# last-boot.log = stage 1 log (/run/kindling/boot.log) + the last LINES lines
+# of service output. It is replaced atomically (tmp + mv), so a hard reset
+# leaves the previous copy intact.
+SVLOG=${KINDLING_SVLOG:-/run/kindling/runsvdir.log}
+BOOTLOG=${KINDLING_BOOTLOG:-/run/kindling/boot.log}
+DEST=${KINDLING_LASTLOG:-/mnt/storage/kindling/last-boot.log}
+MAX=${KINDLING_SVLOG_MAX:-524288}
+LINES=${KINDLING_LASTLOG_LINES:-200}
+TRIM=${KINDLING_LOGKEEPER_TRIM:-30}
+SAVE=${KINDLING_LOGKEEPER_SAVE:-300}
+
+size() { wc -c < "$1" 2>/dev/null || echo 0; }
+
+trim() {
+	[ -f "$SVLOG" ] || return 0
+	[ "$(size "$SVLOG")" -gt "$MAX" ] || return 0
+	# Writers append (O_APPEND), so rewriting in place is safe; at worst a
+	# few lines written meanwhile are lost.
+	tail -c $((MAX / 2)) "$SVLOG" > "$SVLOG.tmp" 2>/dev/null &&
+		cat "$SVLOG.tmp" > "$SVLOG"
+	rm -f "$SVLOG.tmp"
+}
+
+save() {
+	[ -d "${DEST%/*}" ] || return 0
+	{
+		cat "$BOOTLOG" 2>/dev/null
+		echo "--- service output (last $LINES lines; full log in $SVLOG while running) ---"
+		tail -n "$LINES" "$SVLOG" 2>/dev/null
+	} > "$DEST.tmp" 2>/dev/null && mv -f "$DEST.tmp" "$DEST"
+	sync
+}
+
+if [ "${1:-}" = --once ]; then
+	trim
+	save
+	exit 0
+fi
+
+last=
+elapsed=$SAVE
+while :; do
+	trim
+	if [ "$elapsed" -ge "$SAVE" ]; then
+		elapsed=0
+		cur="$(size "$SVLOG") $(size "$BOOTLOG")"
+		[ "$cur" != "$last" ] && save && last=$cur
+	fi
+	sleep "$TRIM"
+	elapsed=$((elapsed + TRIM))
+done

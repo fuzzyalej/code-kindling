@@ -1,0 +1,50 @@
+#!/bin/sh
+# Dropbear SSH daemon on port 22.
+#
+# Login mode (decided at every start):
+#   /root/.ssh/authorized_keys non-empty (stage 1 copies it from
+#   /mnt/storage/kindling/authorized_keys) -> key-only (dropbear -s), and
+#   tcp/22 + ping are opened on wlan0 (kindling-firewall open): SSH over WiFi.
+#   otherwise -> root password allowed, but wlan0 stays closed by the stock
+#   firewall: SSH over the USB cable only.
+# The finish script closes wlan0 again (sv down dropbear / SSH off in the
+# launcher). The mode is recorded in /run/kindling/ssh-mode for the launcher.
+#
+# /etc/dropbear -> /var/run/dropbear lives on tmpfs, so host keys are kept on
+# the user partition (/mnt/storage/kindling/dropbear) and copied in at start;
+# otherwise every boot / rootfs reflash would change the host key.
+exec 2>&1
+
+KEYDIR=/etc/dropbear
+PERSIST=/mnt/storage/kindling/dropbear
+
+mkdir -p /var/run/dropbear
+for t in rsa ecdsa ed25519; do
+	key=$KEYDIR/dropbear_${t}_host_key
+	[ -s "$key" ] && continue
+	if [ -s "$PERSIST/dropbear_${t}_host_key" ]; then
+		cp "$PERSIST/dropbear_${t}_host_key" "$key"
+	else
+		dropbearkey -t "$t" -f "$key" >/dev/null 2>&1 || continue
+		if [ -d /mnt/storage/kindling ]; then
+			mkdir -p "$PERSIST" && cp "$key" "$PERSIST/" && sync
+		fi
+	fi
+	chmod 600 "$key"
+done
+
+AUTH_KEYS=${KINDLING_AUTH_KEYS:-/root/.ssh/authorized_keys}
+MODEFILE=${KINDLING_SSH_MODEFILE:-/run/kindling/ssh-mode}
+mkdir -p "${MODEFILE%/*}" 2>/dev/null
+
+# -F foreground, -E log to stderr, -R create any still-missing keys on demand
+if [ -s "$AUTH_KEYS" ]; then
+	echo key > "$MODEFILE"
+	echo "dropbear: authorized_keys present: key-only logins, SSH over WiFi + USB"
+	kindling-firewall open
+	exec dropbear -F -E -R -s -p 22
+fi
+echo password > "$MODEFILE"
+echo "dropbear: no authorized_keys: password logins allowed, SSH over USB only"
+kindling-firewall close
+exec dropbear -F -E -R -p 22

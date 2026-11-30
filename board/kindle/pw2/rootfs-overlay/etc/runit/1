@@ -1,0 +1,215 @@
+#!/bin/sh
+# runit stage 1: one-time system initialisation.
+#
+# Must be idempotent and tolerant: the dual-boot switcher may already have
+# moved /proc, /sys and /dev from the stock system into this rootfs and
+# bind-mounted the user partition at /mnt/storage before we run.  Nothing in
+# here is fatal; exit 100 would make runit skip stage 2, so we never do that.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+umask 022
+
+BOOTLOG=/run/kindling/boot.log
+STORAGE=/mnt/storage
+STORAGE_DEV=/dev/mmcblk0p4
+
+log() {
+	echo "kindling: $*"
+	[ -d /run/kindling ] && echo "$(date '+%F %T') $*" >> "$BOOTLOG"
+}
+
+# /proc first: everything else consults /proc/mounts.
+[ -e /proc/mounts ] || mount -t proc -o nosuid,nodev,noexec proc /proc
+
+# Under the boot switcher we run in a chroot, and /proc/mounts lists the STOCK
+# namespace's paths (e.g. stock's fsp on /mnt/us), so a path match against it
+# lies. mountpoint(1) compares device numbers, which works inside the chroot.
+is_mounted() {
+	if command -v mountpoint >/dev/null 2>&1; then
+		mountpoint -q "$1" 2>/dev/null
+	else
+		grep -q "^[^ ]* $1 " /proc/mounts 2>/dev/null
+	fi
+}
+
+mount_if_needed() {  # <type> <dir> <opts> [source]
+	mkdir -p "$2" 2>/dev/null
+	is_mounted "$2" && return 0
+	mount -t "$1" -o "$3" "${4:-$1}" "$2"
+}
+
+mount_if_needed sysfs /sys nosuid,nodev,noexec
+mount -o remount,rw / 2>/dev/null
+
+if ! is_mounted /dev; then
+	if ! mount -t devtmpfs -o mode=0755,nosuid devtmpfs /dev 2>/dev/null; then
+		# Kernel without devtmpfs: populate a tmpfs /dev with mdev.
+		mount -t tmpfs -o mode=0755,nosuid,size=512k mdev /dev
+		mdev -s
+		echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null
+	fi
+fi
+[ -e /dev/console ] || mknod -m 600 /dev/console c 5 1
+[ -e /dev/null ]    || mknod -m 666 /dev/null c 1 3
+mount_if_needed devpts /dev/pts gid=5,mode=620,ptmxmode=0666 2>/dev/null ||
+	mount_if_needed devpts /dev/pts gid=5,mode=620
+mount_if_needed tmpfs /dev/shm mode=1777,nosuid,nodev
+mount_if_needed tmpfs /run mode=0755,nosuid,nodev,size=8m
+mount_if_needed tmpfs /tmp mode=1777,nosuid,nodev,size=32m
+
+mkdir -p /run/kindling /run/runit /run/lock /run/dropbear /tmp/log
+log "stage 1 (pid $$, kernel $(uname -r))"
+
+# Boot splash as early as possible (needs only /dev/fb0). It shows the boot
+# steps emergency.sh reported ($KINDLING_SPLASH_STEPS) and draws only what
+# changed: when the early boot hook already put our splash on screen
+# (KINDLING_EARLY_SPLASH=1), just the step rows are updated (DU), so there
+# is no second full-screen flash. In the background so a slow EPDC update
+# never delays booting; no framebuffer (e.g. QEMU) just makes it exit 1.
+# `splash --step ID RESULT` reports a later step; never fatal, never waits
+# (kindling-splash gives up after 5 s). The draw logs which way it went.
+splash() {
+	[ -x /usr/bin/kindling-splash ] && [ -e /dev/fb0 ] &&
+		/usr/bin/kindling-splash "$@" </dev/null >>"$BOOTLOG" 2>&1
+	return 0
+}
+[ "${KINDLING_EARLY_SPLASH:-0}" = 1 ] &&
+	log "splash already drawn by the early boot hook: updating it in place"
+splash &
+
+hostname -F /etc/hostname 2>/dev/null || hostname kindling
+ifconfig lo 127.0.0.1 netmask 255.0.0.0 up 2>/dev/null
+
+# --- stock kernel modules ----------------------------------------------------
+# Modules listed in /etc/modules (one per line, optional args) are loaded if
+# the stock module tree is present and they are not loaded already.
+KVER=$(uname -r)
+MODDIR=/lib/modules/$KVER
+if [ -d "$MODDIR" ] && [ -r /etc/modules ]; then
+	[ -s "$MODDIR/modules.dep" ] || depmod -a "$KVER" 2>/dev/null
+	grep -v '^[[:space:]]*\(#\|$\)' /etc/modules | while read -r mod args; do
+		name=$(echo "$mod" | tr - _)
+		grep -q "^$name " /proc/modules && continue
+		if ! modprobe "$mod" $args 2>/dev/null; then
+			ko=$(find "$MODDIR" -name "$mod.ko" 2>/dev/null | head -n 1)
+			[ -n "$ko" ] && insmod "$ko" $args 2>/dev/null
+		fi
+		grep -q "^$name " /proc/modules && log "module $mod loaded" ||
+			log "module $mod FAILED"
+	done
+fi
+
+# --- user storage (p4) -------------------------------------------------------
+if ! is_mounted "$STORAGE"; then
+	mkdir -p "$STORAGE"
+	if is_mounted /mnt/us; then
+		mount -o bind /mnt/us "$STORAGE"
+	elif [ -b "$STORAGE_DEV" ]; then
+		VFAT_OPTS=rw,noatime,utf8,shortname=mixed,flush,umask=0022
+		# p4 is FAT32; on some Kindle firmwares it carries an inner MBR,
+		# so retry at the usual 8192-byte (16 sector) offset.
+		mount -t vfat -o "$VFAT_OPTS" "$STORAGE_DEV" "$STORAGE" 2>/dev/null ||
+		mount -t vfat -o "$VFAT_OPTS,loop,offset=8192" "$STORAGE_DEV" "$STORAGE" 2>/dev/null
+	fi
+	is_mounted "$STORAGE" && log "mounted $STORAGE" || log "WARNING: $STORAGE not mounted"
+fi
+# KOReader and Kindle habits expect /mnt/us; make it the same storage.
+mkdir -p /mnt/us
+if is_mounted "$STORAGE" && ! is_mounted /mnt/us; then
+	mount -o bind "$STORAGE" /mnt/us
+fi
+
+# --- splash for the next early boot --------------------------------------------
+# kindling/splash.png is what the stock eips draws when emergency.sh --early
+# runs before this image is mounted. Re-rendered only when the version
+# changes; in the background, it is never needed for this boot.
+if is_mounted "$STORAGE" && [ -x /usr/sbin/kindling-early-splash ]; then
+	/usr/sbin/kindling-early-splash "$STORAGE" </dev/null >>"$BOOTLOG" 2>&1 &
+fi
+
+# --- SSH keys from storage ---------------------------------------------------
+# The storage copy is authoritative: a non-empty authorized_keys makes
+# dropbear key-only and opens SSH on WiFi; without it (deleted over USB from
+# stock, or storage not mounted) root password login works, over USB only.
+if [ -f "$STORAGE/kindling/authorized_keys" ]; then
+	mkdir -p /root/.ssh
+	chmod 700 /root/.ssh
+	cp "$STORAGE/kindling/authorized_keys" /root/.ssh/authorized_keys &&
+		chmod 600 /root/.ssh/authorized_keys &&
+		log "installed authorized_keys"
+elif [ -e /root/.ssh/authorized_keys ]; then
+	rm -f /root/.ssh/authorized_keys &&
+		log "removed stale /root/.ssh/authorized_keys (no $STORAGE/kindling/authorized_keys)"
+fi
+
+# --- WiFi networks (persistent, on storage) -----------------------------------
+# wpa_supplicant (/etc/sv/wpa_supplicant/run) reads and saves its networks in
+# $STORAGE/kindling/wpa_supplicant.conf, because deploy.sh replaces the whole
+# rootfs image: anything saved in /etc would be forgotten at every update.
+# /etc/wpa_supplicant/wpa_supplicant.conf is only the template. Created here
+# once (before stage 2, so the launcher's wifi.txt import can't race us);
+# deleting the storage file resets WiFi to "no networks".
+# Migration (once, marker $WPA_MARK): networks saved by an older image that
+# kept them in /etc are taken from this rootfs, or else from the previous
+# image rootfs.ext3.old that the update left on storage.
+WPA_TEMPLATE=/etc/wpa_supplicant/wpa_supplicant.conf
+WPA_CONF=$STORAGE/kindling/wpa_supplicant.conf
+WPA_MARK=$STORAGE/kindling/.wpa_supplicant.migrated
+has_networks() { grep -q '^[[:space:]]*network[[:space:]]*=' "$1" 2>/dev/null; }
+
+# old_image_wpa_conf <image> <dest>: copy /etc/wpa_supplicant/... out of an
+# ext2/3 image if it has networks (read-only loop mount; noload = no journal
+# replay into the backup image).
+old_image_wpa_conf() {
+	_mnt=/run/kindling/oldroot
+	mkdir -p "$_mnt" || return 1
+	mount -o ro,loop,noload "$1" "$_mnt" 2>/dev/null ||
+		mount -o ro,loop "$1" "$_mnt" 2>/dev/null || { rmdir "$_mnt"; return 1; }
+	_rc=1
+	if has_networks "$_mnt$WPA_TEMPLATE"; then
+		cp "$_mnt$WPA_TEMPLATE" "$2" && _rc=0
+	fi
+	umount -d "$_mnt" 2>/dev/null || umount "$_mnt" 2>/dev/null
+	rmdir "$_mnt" 2>/dev/null
+	return $_rc
+}
+
+if is_mounted "$STORAGE" && mkdir -p "$STORAGE/kindling" 2>/dev/null; then
+	if [ ! -s "$WPA_CONF" ]; then
+		src="" what=""
+		if [ ! -e "$WPA_MARK" ]; then
+			if has_networks "$WPA_TEMPLATE"; then
+				src=$WPA_TEMPLATE what="migrated WiFi networks from $WPA_TEMPLATE"
+			elif [ -f "$STORAGE/kindling/rootfs.ext3.old" ] &&
+			     old_image_wpa_conf "$STORAGE/kindling/rootfs.ext3.old" /run/kindling/wpa.migrate; then
+				src=/run/kindling/wpa.migrate
+				what="migrated WiFi networks from kindling/rootfs.ext3.old"
+			fi
+		fi
+		if [ -z "$src" ] && [ -s "$WPA_TEMPLATE" ]; then
+			src=$WPA_TEMPLATE what="created $WPA_CONF from the template"
+		elif [ -z "$src" ]; then
+			printf 'ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\n' > /run/kindling/wpa.migrate
+			src=/run/kindling/wpa.migrate what="created $WPA_CONF"
+		fi
+		if cp "$src" "$WPA_CONF.tmp" && mv -f "$WPA_CONF.tmp" "$WPA_CONF"; then
+			: > "$WPA_MARK"
+			sync
+			log "$what"
+		else
+			rm -f "$WPA_CONF.tmp"
+			log "WARNING: cannot create $WPA_CONF"
+		fi
+		rm -f /run/kindling/wpa.migrate
+	fi
+else
+	log "WARNING: $STORAGE not mounted: WiFi networks fall back to $WPA_TEMPLATE (lost at the next update)"
+fi
+
+# --- local hook ----------------------------------------------------------------
+[ -x /etc/runit/1.local ] && /etc/runit/1.local
+
+splash --step runit ok
+log "stage 1 done"
+exit 0

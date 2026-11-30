@@ -1,0 +1,18 @@
+#!/bin/sh
+# runit service: wpa_cli in action mode. wpa_supplicant's CONNECTED /
+# DISCONNECTED events run /etc/wpa_supplicant/action.sh, which restarts the
+# udhcpc service (DHCP only while associated, see /etc/sv/udhcpc/run).
+#
+# wpa_cli -a exits when it cannot reach wpa_supplicant (not started yet, or
+# it went away); wait quietly and let runit retry.
+exec 2>&1
+
+IFACE=wlan0
+CTRL=/var/run/wpa_supplicant
+wpa_cli -p $CTRL -i $IFACE status >/dev/null 2>&1 || exec sleep 10
+
+# Events from before we attached are lost: re-sync udhcpc with the current
+# state once.
+sv restart /etc/sv/udhcpc >/dev/null 2>&1
+# -G 60: ping wpa_supplicant once a minute (default 5 s) to notice it is gone.
+exec wpa_cli -p $CTRL -i $IFACE -G 60 -a /etc/wpa_supplicant/action.sh

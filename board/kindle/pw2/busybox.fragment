@@ -1,0 +1,20 @@
+# Code Kindling busybox tweaks (merged on top of Buildroot's busybox.config)
+# runit (not busybox init) is the init system; /sbin/init comes from the overlay.
+# CONFIG_INIT is not set
+# CONFIG_LINUXRC is not set
+# runit applets come from the real runit package
+# CONFIG_RUNSV is not set
+# CONFIG_RUNSVDIR is not set
+# CONFIG_SV is not set
+# CONFIG_CHPST is not set
+# CONFIG_SVLOGD is not set
+# In-RAM syslog ring buffer (no flash writes); read with `logread`
+CONFIG_FEATURE_IPC_SYSLOG=y
+CONFIG_FEATURE_IPC_SYSLOG_BUFFER_SIZE=64
+CONFIG_LOGREAD=y
+CONFIG_FEATURE_LOGREAD_REDUCED_LOCKING=y
+CONFIG_KILLALL5=y
+CONFIG_DEPMOD=y
+CONFIG_STAT=y
+CONFIG_FEATURE_STAT_FORMAT=y
+CONFIG_FEATURE_STAT_FILESYSTEM=y

@@ -1,0 +1,7 @@
+config BR2_PACKAGE_KINDLING_POWERD
+	bool "kindling-powerd"
+	help
+	  Code Kindling power daemon: battery, frontlight, idle sleep,
+	  power button. Runs as the runit service kindling-powerd.
+
+	  src/kindling-powerd

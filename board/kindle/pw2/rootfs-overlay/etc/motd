@@ -1,0 +1,4 @@
+
+  Code Kindling - custom Linux for the Kindle Paperwhite 2
+  services: sv status /etc/service/*   logs: logread
+

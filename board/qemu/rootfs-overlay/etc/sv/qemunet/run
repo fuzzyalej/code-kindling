@@ -1,0 +1,12 @@
+#!/bin/sh
+# QEMU only: static address on the user-mode network (host reaches us via
+# hostfwd, e.g. ssh -p 2222 root@localhost).
+exec 2>&1
+ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up || exec sleep 60
+route add default gw 10.0.2.2 2>/dev/null
+echo "nameserver 10.0.2.3" > /tmp/resolv.conf
+# stdout goes to /run/kindling/runsvdir.log (tmpfs); also tell the console
+# (the smoke test watches the serial log).
+echo "qemunet: eth0 up at 10.0.2.15"
+echo "qemunet: eth0 up at 10.0.2.15" >/dev/console 2>/dev/null
+while [ -d /sys/class/net/eth0 ]; do sleep 3600; done

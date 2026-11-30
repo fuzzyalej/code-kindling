@@ -1,0 +1,4 @@
+#!/bin/sh
+# runit service: keep service output in RAM (capped) and a short tail on p4.
+exec 2>&1
+exec /usr/sbin/kindling-logkeeper

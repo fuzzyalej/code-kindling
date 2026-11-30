@@ -1,0 +1,9 @@
+config BR2_PACKAGE_LIBKINDLE_EINK
+	bool "libkindle-eink"
+	select BR2_PACKAGE_FREETYPE
+	help
+	  Static library for the Kindle PW2 e-ink framebuffer (EPDC
+	  refresh modes), touch input and FreeType text rendering.
+	  Installed to staging only (libkindle-eink.a + kindle-eink.h).
+
+	  src/libkindle-eink

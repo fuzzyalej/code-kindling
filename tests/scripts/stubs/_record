@@ -1,0 +1,4 @@
+#!/bin/sh
+# Shared stub body: append "<name> <args>" to $STUB_LOG.
+name="$1"; shift
+printf '%s %s\n' "$name" "$*" >>"${STUB_LOG:?STUB_LOG unset}"

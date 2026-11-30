@@ -1,0 +1,12 @@
+# Buildroot checkout and build outputs
+/buildroot/
+/output/
+/output-qemu/
+/dl/
+# Proprietary/extracted device content (never committed)
+/board/kindle/pw2/stock-modules/*
+!/board/kindle/pw2/stock-modules/.gitkeep
+/board/kindle/pw2/koreader/
+/board/kindle/pw2/stock-firmware/
+/device-dump/
+/.host-tools/

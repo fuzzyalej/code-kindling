@@ -1,0 +1,29 @@
+#!/bin/sh
+# runit service: kindling-powerd (battery, frontlight, suspend/resume).
+# Configuration via KINDLING_* environment variables; see
+# src/kindling-powerd/README.md. Logs go to stdout for runit/svlogd.
+#
+# The sleep timeout set in the launcher's Settings lives in
+# /mnt/storage/kindling/settings.conf (KINDLING_IDLE_TIMEOUT=<seconds>); the
+# launcher restarts this service after changing it.  The file is on the
+# user-writable FAT partition, so it is parsed (digits only), not sourced.
+exec 2>&1
+
+SETTINGS=/mnt/storage/kindling/settings.conf
+# setting <NAME>: print the last NAME=<digits> value from $SETTINGS, if any.
+setting() {
+	sed -n 's/^[[:space:]]*'"$1"'=["'\'']\{0,1\}\([0-9][0-9]*\)["'\'']\{0,1\}[[:space:]]*$/\1/p' "$SETTINGS" | tail -n 1
+}
+if [ -f "$SETTINGS" ]; then
+	# KINDLING_IDLE_WHEN_PLUGGED=1: idle-suspend even with USB/charger
+	# connected (default: not, so USB networking / SSH stays up).
+	for name in KINDLING_IDLE_TIMEOUT KINDLING_IDLE_WHEN_PLUGGED; do
+		v=$(setting $name)
+		if [ -n "$v" ]; then
+			eval "$name=\$v"
+			export "$name"
+		fi
+	done
+fi
+
+exec /usr/bin/kindling-powerd

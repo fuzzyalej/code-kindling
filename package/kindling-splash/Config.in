@@ -1,0 +1,11 @@
+config BR2_PACKAGE_KINDLING_SPLASH
+	bool "kindling-splash"
+	select BR2_PACKAGE_LIBKINDLE_EINK
+	help
+	  Boot splash: the ASCII art of assets/splash.txt in a built-in
+	  1-bit monospace font (no FreeType or font file at run time),
+	  with boot steps filled in live (kindling-splash --step).
+	  Drawn by runit stage 1; also renders kindling/splash.png for
+	  the early boot hook (kindling-early-splash).
+
+	  src/kindling-splash

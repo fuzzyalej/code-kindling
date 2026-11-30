@@ -1,0 +1,45 @@
+#!/bin/sh
+# kindling-early-splash: leave the boot splash on the user partition as
+# kindling/splash.png, for the NEXT boot's early hook.
+#
+# With /etc/upstart/kindling-early.conf installed, emergency.sh --early runs
+# before our image is even mounted, so it cannot use kindling-splash. It
+# draws this PNG with the stock eips instead (8-bit grayscale 758x1024, the
+# same format as the stock splash.png), a few seconds before stage 1.
+#
+# Re-rendered only when the image version changes (kindling/splash.png.ver),
+# written to a temp file and renamed, so a half-written PNG is never drawn.
+# Run in the background by runit stage 1; never fatal.
+#
+# Usage: kindling-early-splash [STORAGE]     (default /mnt/storage)
+# Env (tests): KINDLING_SPLASH_BIN, KINDLING_RELEASE_FILE
+
+STORAGE="${1:-/mnt/storage}"
+DIR="$STORAGE/kindling"
+SPLASH="${KINDLING_SPLASH_BIN:-/usr/bin/kindling-splash}"
+RELEASE="${KINDLING_RELEASE_FILE:-/etc/kindling-release}"
+PNG="$DIR/splash.png"
+TMP="$DIR/splash.tmp.png"   # must end in .png: kindling-splash picks the format by name
+
+[ -d "$DIR" ] || exit 0
+[ -x "$SPLASH" ] || exit 0
+
+ver="$(sed -n 's/^git: //p' "$RELEASE" 2>/dev/null | head -n 1)"
+[ -n "$ver" ] || ver=unknown
+if [ -s "$PNG" ] && [ "$(cat "$PNG.ver" 2>/dev/null)" = "$ver" ]; then
+    exit 0
+fi
+
+if ! "$SPLASH" -o "$TMP" >/dev/null 2>&1 || [ ! -s "$TMP" ]; then
+    rm -f "$TMP"
+    echo "kindling-early-splash: rendering failed"
+    exit 1
+fi
+if mv -f "$TMP" "$PNG" && echo "$ver" >"$PNG.ver"; then
+    sync
+    echo "kindling-early-splash: wrote $PNG ($ver)"
+    exit 0
+fi
+rm -f "$TMP"
+echo "kindling-early-splash: could not write $PNG"
+exit 1

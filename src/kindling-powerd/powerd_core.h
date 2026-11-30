@@ -1,0 +1,90 @@
+/*
+ * powerd_core.h - pure (I/O-free) helpers for kindling-powerd.
+ *
+ * Everything in here is deterministic and side-effect free so it can be
+ * unit-tested on the build host (tests/powerd/test_core.c).
+ */
+#ifndef KINDLING_POWERD_CORE_H
+#define KINDLING_POWERD_CORE_H
+
+#include <stddef.h>
+
+enum pd_state { PD_AWAKE = 0, PD_SUSPENDING = 1 };
+
+/* Snapshot of everything the status file reports. */
+struct pd_status {
+	int battery;        /* 0..100, or -1 if unknown */
+	int charging;       /* 1 if power_supply status == "Charging" */
+	int charger_online; /* 1 if a charger/USB host supplies power */
+	int frontlight;     /* desired frontlight level 0..100 */
+	enum pd_state state;
+	long long updated;  /* wall-clock epoch seconds */
+};
+
+/*
+ * Parse an integer in [lo, hi] from a sysfs-style buffer ("57\n").
+ * Leading/trailing whitespace is accepted; anything else is rejected.
+ * Values outside the range are clamped when clamp != 0, rejected otherwise.
+ * Returns 0 and stores into *out on success, -1 on failure.
+ */
+int pd_parse_int(const char *buf, int lo, int hi, int clamp, int *out);
+
+/* Battery capacity ("0".."100"); returns -1 if unparsable. Clamped. */
+int pd_parse_capacity(const char *buf);
+
+/*
+ * Battery status string from power_supply "status".
+ * Returns 1 for "Charging", 0 for anything else ("Discharging", "Full",
+ * "Not charging", "Unknown", garbage).
+ */
+int pd_parse_charging(const char *buf);
+
+/* 1 if the status string is "Full" (used as a charger_online fallback). */
+int pd_status_is_full(const char *buf);
+
+/*
+ * Frontlight scaling between the user-facing 0..100 % range and the raw
+ * 0..max_brightness sysfs range. Rounds to nearest. A non-zero percentage
+ * always maps to at least raw 1 so "1%" never silently turns the light off.
+ * max_brightness <= 0 is treated as "raw == percent".
+ */
+int pd_pct_to_raw(int pct, int max_brightness);
+int pd_raw_to_pct(int raw, int max_brightness);
+
+/*
+ * Format the status file body into buf (see powerd.c for the format).
+ * Returns the number of bytes written (excluding NUL) or -1 if it did not fit.
+ */
+int pd_format_status(char *buf, size_t len, const struct pd_status *st);
+
+/*
+ * Idle timer. Times are monotonic milliseconds.
+ * Returns -1 if idle suspend is disabled (timeout_ms <= 0), otherwise the
+ * number of ms until the idle deadline (0 if it has already passed).
+ */
+long long pd_idle_remaining(long long now_ms, long long last_activity_ms,
+			    long long timeout_ms);
+
+/*
+ * Idle timeout in effect given the charger state: timeout_ms normally, -1
+ * (idle suspend off) while a charger / USB host is online, so an idle
+ * suspend never kills a USB-network (SSH) session. idle_when_plugged != 0
+ * (KINDLING_IDLE_WHEN_PLUGGED=1) keeps idle suspend on while plugged in.
+ * The power key is not affected.
+ */
+long long pd_idle_timeout(long long timeout_ms, int charger_online,
+			  int idle_when_plugged);
+
+/*
+ * Combine poll timeouts: returns the smallest non-negative of a and b,
+ * or -1 if both are negative (= wait forever). Result is clamped to INT_MAX.
+ */
+int pd_min_timeout(long long a, long long b);
+
+/*
+ * Parse a duration in (possibly fractional) seconds, e.g. "600" or "0.5",
+ * into milliseconds. Returns 0 on success, -1 on garbage or negative input.
+ */
+int pd_parse_seconds_ms(const char *s, long long *out_ms);
+
+#endif

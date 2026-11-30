@@ -1,0 +1,10 @@
+#!/bin/sh
+# runit service: kindling-launcher (home screen / file manager / settings).
+# Paths are overridable with KINDLING_* variables, see
+# src/kindling-launcher/README.md. Logs go to stdout for runit/svlogd.
+exec 2>&1
+# Last boot step on the splash, just before the launcher takes the screen
+# (its first frame is a single GC16 of the home screen, no blank in between).
+# Does nothing once the splash is gone (a restart); bounded, never fatal.
+[ -x /usr/bin/kindling-splash ] && /usr/bin/kindling-splash --step launcher ok </dev/null >/dev/null 2>&1
+exec /usr/bin/kindling-launcher

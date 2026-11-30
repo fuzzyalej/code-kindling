@@ -1,0 +1,105 @@
+#!/bin/sh
+# runit service: wpa_supplicant on the PW2's Atheros AR6003 (ath6kl_sdio).
+#
+# 1. Load the driver if wlan0 is missing. The stock modules.dep pulls in
+#    compat-wireless cfg80211; fall back to explicit insmod if modprobe can't
+#    (busybox modprobe-small, missing modules.dep). The AR6003 firmware must
+#    be where the stock driver expects it: the stock rootfs keeps it in
+#    /opt/ar6k/target/AR6003/hw2.x/bin (plus /lib/firmware); post-build has
+#    to copy both from board/kindle/pw2/stock-firmware.
+# 2. Pick the config: /mnt/storage/kindling/wpa_supplicant.conf on the user
+#    partition, so saved networks survive rootfs updates (deploy.sh replaces
+#    the whole image). Stage 1 creates/migrates it; if it is still missing it
+#    is created here from the template /etc/wpa_supplicant/wpa_supplicant.conf.
+#    Storage not mounted -> fall back to the template path in the rootfs
+#    (networks saved then are lost at the next update). The file is written
+#    by wpa_supplicant itself (update_config=1: wpa_cli save_config, via
+#    <file>.tmp + rename, which vfat supports) and by the launcher's
+#    wifi.txt import. Delete it to forget all networks.
+#    The driver gets the same parameters the stock wifim job uses on wario,
+#    above all the per-device radio calibration (board_data_file). Without it
+#    the driver falls back to a generic default: on the device the radio then
+#    associated but every WPA 4-way handshake failed ("pre-shared key may be
+#    incorrect"). On the late (bridge) path stock's wifim had already loaded
+#    the driver, so this only showed on the early boot path.
+#    After loading it, wait until the AR6003 firmware is up (its "ath6kl:
+#    ar6003 hw ... sdio fw" banner in the kernel log) plus 2 s. wlan0 appears
+#    before the firmware's WMI is ready ("wmi is not ready"), and a
+#    wpa_supplicant started that early kept failing every 4-way handshake
+#    until it was restarted (reproduced on the device; waiting fixed it).
+# 3. exec wpa_supplicant in the foreground (-D nl80211 first, wext fallback).
+# DHCP is a separate service (/etc/sv/udhcpc).
+exec 2>&1
+
+IFACE=wlan0
+TEMPLATE=/etc/wpa_supplicant/wpa_supplicant.conf
+STORAGE=/mnt/storage
+CONF=$STORAGE/kindling/wpa_supplicant.conf
+CTRL=/var/run/wpa_supplicant
+KDIR=/lib/modules/$(uname -r)/kernel/compat-wireless
+# Stock wifim.conf (wario, not diags): modprobe ath6kl_sdio recovery_enable=1
+# suspend_mode=1 board_data_file=$BOARD_DATA_PATH/AR6003_wfo_calfile.bin
+# (AR6003_wan_calfile.bin on 3G models; the PW2 here is WiFi-only).
+BOARD_DATA=/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin
+ATH6KL_ARGS="recovery_enable=1 suspend_mode=1"
+if [ -f "$BOARD_DATA" ]; then
+	ATH6KL_ARGS="$ATH6KL_ARGS board_data_file=$BOARD_DATA"
+else
+	echo "WARNING: $BOARD_DATA missing: loading ath6kl_sdio without the radio calibration (WPA handshakes may fail)"
+fi
+
+FW_BANNER='ath6kl: ar6003 hw .* sdio fw'
+fw_banners() { dmesg 2>/dev/null | grep -c "$FW_BANNER"; }
+
+if [ ! -d /sys/class/net/$IFACE ]; then
+	n0=$(fw_banners)
+	echo "loading ath6kl_sdio $ATH6KL_ARGS"
+	# shellcheck disable=SC2086 # ATH6KL_ARGS is a word list
+	if ! modprobe ath6kl_sdio $ATH6KL_ARGS 2>&1; then
+		echo "modprobe ath6kl_sdio failed; trying insmod"
+		for m in "$KDIR/compat/compat.ko" "$KDIR/net/wireless/cfg80211.ko"; do
+			[ -f "$m" ] && insmod "$m" 2>&1
+		done
+		m="$KDIR/drivers/net/wireless/ath/ath6kl/ath6kl_sdio.ko"
+		# shellcheck disable=SC2086
+		[ -f "$m" ] && insmod "$m" $ATH6KL_ARGS 2>&1
+	fi
+	i=0
+	while [ ! -d /sys/class/net/$IFACE ] && [ $i -lt 15 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	# Firmware ready: a new banner (at most 10 s; a wrapped kernel log just
+	# means we wait the full 10 s), then 2 s to settle.
+	i=0
+	while [ "$(fw_banners)" -le "${n0:-0}" ] && [ $i -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ $i -ge 10 ] && echo "no AR6003 firmware banner after 10 s; starting anyway"
+	sleep 2
+fi
+if [ ! -d /sys/class/net/$IFACE ]; then
+	echo "$IFACE did not appear; retrying in 60s"
+	sleep 60
+	exit 1
+fi
+
+if ! mountpoint -q "$STORAGE" 2>/dev/null || ! mkdir -p "${CONF%/*}" 2>/dev/null; then
+	echo "$STORAGE not mounted: using $TEMPLATE (networks saved now are lost at the next update)"
+	CONF=$TEMPLATE
+fi
+if [ ! -s "$CONF" ]; then
+	mkdir -p "${CONF%/*}"
+	if [ "$CONF" != "$TEMPLATE" ] && [ -s "$TEMPLATE" ]; then
+		cp "$TEMPLATE" "$CONF"
+	else
+		printf 'ctrl_interface=%s\nupdate_config=1\n' "$CTRL" > "$CONF"
+	fi
+	chmod 600 "$CONF" 2>/dev/null  # no-op on vfat
+fi
+echo "using $CONF"
+mkdir -p "$CTRL"
+ip link set $IFACE up 2>/dev/null || ifconfig $IFACE up
+
+exec wpa_supplicant -i $IFACE -c "$CONF" -D nl80211,wext

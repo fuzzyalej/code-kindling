@@ -1,0 +1,48 @@
+#!/bin/sh
+# Emulates the STOCK busybox 1.28.3 timeout: timeout [-t SECS] [-s SIG] PROG ARGS
+# (busybox >= 1.30 and coreutils take SECS as a positional argument, so for
+# them "timeout -t 45 ..." is an error). Like busybox, the signal goes to the
+# one PID that runs PROG, not to its children.
+# Knobs:
+#   STUB_TIMEOUT_NEW=1     behave like busybox >= 1.30 / coreutils (reject -t)
+#   STUB_TIMEOUT_NOKILL=1  a timeout that returns 0 without running or killing
+#   STUB_TIMEOUT_BUMP=<s>  afterwards, advance $STUB_UPTIME_FILE by <s> seconds
+#                          (a kill that came far too late)
+"$(dirname "$0")/_record" timeout "$@"
+if [ "${STUB_TIMEOUT_NEW:-0}" = 1 ]; then
+    case "$1" in -t) echo "timeout: invalid option -- 't'" >&2; exit 1 ;; esac
+fi
+secs=10; sig=TERM
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -t) secs="$2"; shift 2 ;;
+        -s) sig="$2"; shift 2 ;;
+        -*) echo "timeout: invalid option -- '$1'" >&2; exit 1 ;;
+        *)  break ;;
+    esac
+done
+[ $# -gt 0 ] || { echo "Usage: timeout [-t SECS] [-s SIG] PROG ARGS" >&2; exit 1; }
+[ "${STUB_TIMEOUT_NOKILL:-0}" = 1 ] && exit 0
+# Like busybox (which execs PROG), print nothing of our own: PROG keeps the
+# real stderr (fd 3), the shell's "Killed" notice goes to /dev/null.
+exec 3>&2
+"$@" 2>&3 3>&- &
+pid=$!
+exec 2>/dev/null
+# The watcher's own sleep dies with it (no stray sleeps left behind).
+( trap 'kill "$s" 2>/dev/null; exit 0' TERM
+  sleep "$secs" & s=$!
+  wait "$s" && kill -s "$sig" "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 3>&- &
+watcher=$!
+wait "$pid"
+rc=$?
+# TERM lets the watcher take its sleep with it; KILL in case TERM is ignored
+# (inherited from a caller that ignores it).
+kill "$watcher" 2>/dev/null
+kill -KILL "$watcher" 2>/dev/null
+exec 2>&3 3>&-
+if [ -n "${STUB_TIMEOUT_BUMP:-}" ] && [ -n "${STUB_UPTIME_FILE:-}" ] && [ -s "$STUB_UPTIME_FILE" ]; then
+    awk -v b="$STUB_TIMEOUT_BUMP" '{ printf "%.2f %s\n", $1 + b, $2 }' "$STUB_UPTIME_FILE" >"$STUB_UPTIME_FILE.$$" &&
+        mv -f "$STUB_UPTIME_FILE.$$" "$STUB_UPTIME_FILE"
+fi
+exit "$rc"

@@ -1,0 +1,19 @@
+
+# ============================================================================
+# QEMU (vexpress-a9) additions: appended to kindle_pw2_defconfig by
+# `make qemu-defconfig` to produce configs/kindle_pw2_qemu_defconfig.
+# Same userspace as the device; adds a kernel + DTB for the emulated board
+# and builds qemu-system-arm for the host.
+# ============================================================================
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_CODE_KINDLING_PATH)/board/kindle/pw2/rootfs-overlay $(BR2_EXTERNAL_CODE_KINDLING_PATH)/board/qemu/rootfs-overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_CODE_KINDLING_PATH)/board/kindle/pw2/post-build.sh"
+BR2_ROOTFS_POST_SCRIPT_ARGS="-usbnet -wpa_supplicant -wpa_actions -udhcpc qemunet getty-ttyAMA0"
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.6.163"
+BR2_LINUX_KERNEL_DEFCONFIG="vexpress"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_CODE_KINDLING_PATH)/board/qemu/linux.fragment"
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="arm/vexpress-v2p-ca9"
+BR2_PACKAGE_HOST_QEMU=y
+BR2_PACKAGE_HOST_QEMU_SYSTEM_MODE=y

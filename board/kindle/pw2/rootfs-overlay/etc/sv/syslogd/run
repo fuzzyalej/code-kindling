@@ -1,0 +1,5 @@
+#!/bin/sh
+# busybox syslogd, foreground, logging to a 64KB in-RAM ring buffer
+# (no flash writes).  Read the log with `logread` / `logread -f`.
+exec 2>&1
+exec syslogd -n -C64

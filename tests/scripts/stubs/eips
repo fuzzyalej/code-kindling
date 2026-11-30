@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stub eips. STUB_EIPS_RC=<n>: exit code (drawing failed).
+"$(dirname "$0")/_record" eips "$@"
+exit "${STUB_EIPS_RC:-0}"

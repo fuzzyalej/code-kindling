@@ -1,0 +1,112 @@
+/*
+ * util.h — pure helpers of kindling-launcher (no display, no FreeType).
+ * Everything here is unit-tested on the host (tests/launcher).
+ */
+#ifndef KL_UTIL_H
+#define KL_UTIL_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#ifndef KINDLING_VERSION
+#define KINDLING_VERSION "dev" /* set by the Makefile from git describe */
+#endif
+
+#define KL_ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+
+/* ---- strings ---------------------------------------------------------- */
+
+/* Copy src into dst (size n > 0), always NUL-terminated. Returns 1 if src was
+ * truncated, else 0. */
+int kl_strlcpy(char *dst, const char *src, size_t n);
+/* snprintf that returns 0 on success and -1 if the output was truncated. */
+int kl_snprintf(char *dst, size_t n, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+/* ASCII case-insensitive comparison (locale independent; bytes >= 0x80 are
+ * compared as-is). */
+int kl_strcasecmp(const char *a, const char *b);
+/* Strip trailing '\n', '\r', ' ', '\t' in place. */
+void kl_rstrip(char *s);
+
+/* ---- small files ------------------------------------------------------ */
+
+/* Read up to n-1 bytes of path into buf (NUL-terminated). Returns bytes read
+ * or -1 (buf = "") on error. */
+ssize_t kl_read_file(const char *path, char *buf, size_t n);
+/* Read the first integer of a file. Returns 0 on success, -1 on error. */
+int kl_read_int(const char *path, long *out);
+/* Write data atomically: <path>.tmp + fsync + rename. 0 / -1 (errno). */
+int kl_write_file_atomic(const char *path, const char *data, size_t len);
+
+/* ---- formatting --------------------------------------------------------- */
+
+/* "0 B", "999 B", "1.0 KB", "12.3 MB", "1.2 GB" (1024-based, one decimal
+ * below 100, none above). */
+void kl_human_size(uint64_t bytes, char *buf, size_t n);
+/* "3d 4h 5m", "4h 5m", "5m" (seconds >= 0). */
+void kl_format_uptime(long seconds, char *buf, size_t n);
+
+/* ---- pagination ---------------------------------------------------------- */
+
+/* Number of pages for n items at per_page per page (at least 1). */
+int kl_page_count(int n, int per_page);
+/* page clamped into [0, page_count-1]. */
+int kl_page_clamp(int page, int n, int per_page);
+
+/* ---- readable formats ---------------------------------------------------- */
+
+typedef enum {
+    KL_FMT_NONE = 0,
+    KL_FMT_EPUB, KL_FMT_PDF, KL_FMT_CBZ, KL_FMT_CBR, KL_FMT_DJVU, KL_FMT_TXT,
+    KL_FMT_MOBI, KL_FMT_FB2, KL_FMT_AZW, KL_FMT_AZW3,
+    KL_FMT_COUNT
+} kl_format_t;
+
+/* Format of a file name by extension (case-insensitive), KL_FMT_NONE if not
+ * a readable book. */
+kl_format_t kl_format_of(const char *name);
+/* Upper-case badge label ("EPUB"), "" for KL_FMT_NONE. */
+const char *kl_format_label(kl_format_t f);
+
+/* ---- powerd status file -------------------------------------------------- */
+
+typedef struct {
+    int battery;        /* 0..100, -1 unknown */
+    int charging;       /* 0/1, -1 unknown */
+    int charger_online; /* 0/1, -1 unknown */
+    int frontlight;     /* 0..100, -1 unknown */
+    char state[16];     /* "awake", "suspending", "" */
+    long updated;       /* epoch, 0 unknown */
+} kl_status_t;
+
+/* Parse powerd's key=value status text (unknown keys and junk ignored,
+ * out-of-range values -> unknown). Returns number of keys recognised. */
+int kl_parse_status(const char *text, kl_status_t *st);
+
+/* /proc/net/wireless: link "level" (dBm, negative) of iface. Returns 0 and
+ * sets *dbm, or -1 if iface is not listed. Values > 0 (old drivers report
+ * 256+dBm or a 0..100 quality) are normalised to dBm. */
+int kl_parse_wireless_level(const char *text, const char *iface, int *dbm);
+/* dBm -> 0..4 bars. */
+int kl_signal_bars(int dbm);
+
+/* ---- settings.conf (shell-sourceable KEY=VALUE) ------------------------- */
+
+/* Look up KEY in conf text. Copies the value (unquoted if wrapped in "" or
+ * '') to out. Returns 0 if found, -1 otherwise. */
+int kl_conf_get(const char *text, const char *key, char *out, size_t n);
+/* Produce new conf text with KEY=VALUE replaced (first occurrence; later
+ * duplicates dropped) or appended; other lines are preserved. value must be
+ * shell-safe ([A-Za-z0-9_.-/]*; anything else returns -1). Returns 0 or -1
+ * (invalid key/value or out too small). */
+int kl_conf_set(const char *text, const char *key, const char *value,
+                char *out, size_t n);
+
+/* Sleep timeout cycle: 300 -> 600 -> 1800 -> 0 (never) -> 300. Unknown values
+ * go to 600. */
+long kl_sleep_next(long seconds);
+/* "5 min", "10 min", "30 min", "Never", "N s". */
+void kl_sleep_label(long seconds, char *buf, size_t n);
+
+#endif

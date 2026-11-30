@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stub busybox usleep USECS. Sleeps only 10 ms of real time (keeps the
+# early-mode polling loops fast), and advances the fake /proc/uptime
+# ($STUB_UPTIME_FILE) by USECS, so uptime-based deadlines pass as if the
+# full time had been slept. STUB_USLEEP_REAL=1: really sleep USECS.
+if [ "${STUB_USLEEP_REAL:-0}" = 1 ]; then
+    sleep "$(awk -v u="${1:-0}" 'BEGIN { printf "%.3f", u / 1000000 }')"
+else
+    sleep 0.01 2>/dev/null
+fi
+f="${STUB_UPTIME_FILE:-}"
+if [ -n "$f" ] && [ -s "$f" ] && [ "${1:-0}" != 0 ]; then
+    awk -v u="$1" '{ printf "%.2f %s\n", $1 + u / 1000000, $2 }' "$f" >"$f.$$" 2>/dev/null &&
+        mv -f "$f.$$" "$f" 2>/dev/null
+fi
+exit 0

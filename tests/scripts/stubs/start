@@ -1,0 +1,27 @@
+#!/bin/sh
+# Gate job (system_setup, early mode; see _gate) with STUB_GATE_FILE:
+#   stop/waiting -> a new instance: "starting system_setup" runs the hook
+#   again ($STUB_GATE_HOOK_CMD, recorded as "hook --early"), then it starts;
+#   stop/starting (still held) -> start/starting (goal back to start);
+#   goal already start -> "already running", rc 1.
+#   STUB_GATE_START_FAIL=1: no effect, rc 1.
+"$(dirname "$0")/_record" start "$@"
+. "$(dirname "$0")/_gate"
+for job in "$@"; do :; done
+case "$job" in kgt-*) exec "$(dirname "$0")/_fakejobs" start "$@" ;; esac
+if [ "$job" = system_setup ] && [ -n "${STUB_GATE_FILE:-}" ]; then
+    [ "${STUB_GATE_START_FAIL:-0}" = 1 ] && { echo "start: Unable to connect to Upstart" >&2; exit 1; }
+    case "$(gate_get)" in
+        stop/waiting)
+            if [ -n "${STUB_GATE_HOOK_CMD:-}" ]; then
+                "$(dirname "$0")/_record" hook --early
+                # shellcheck disable=SC2086 # a command line
+                $STUB_GATE_HOOK_CMD </dev/null >/dev/null 2>&1
+            fi
+            gate_set start/starting ;;
+        stop/*) gate_set start/starting ;;
+        *)      echo "start: Job is already running: $job" >&2; exit 1 ;;
+    esac
+    echo "$job start/starting"
+fi
+exit 0

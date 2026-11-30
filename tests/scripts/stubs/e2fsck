@@ -1,0 +1,14 @@
+#!/bin/sh
+# Stub e2fsck (used via KINDLING_E2FSCK). Knobs:
+#   STUB_E2FSCK_RC=<n>        exit code
+#   STUB_E2FSCK_TOUCH=<file>  write "1" to <file> (simulates a USB plug / OTA
+#                             appearing while the handoff runs its checks)
+#   STUB_E2FSCK_HANG=1        e2fsck takes forever (exec sleep 30)
+"$(dirname "$0")/_record" e2fsck "$@" "E2FSCK_CONFIG=${E2FSCK_CONFIG:-}"
+[ -n "${E2FSCK_CONFIG:-}" ] && cp "$E2FSCK_CONFIG" "$(dirname "$STUB_LOG")/e2fsck.conf.seen" 2>/dev/null
+if [ -n "${STUB_E2FSCK_TOUCH:-}" ]; then
+    mkdir -p "$(dirname "$STUB_E2FSCK_TOUCH")"
+    echo 1 >"$STUB_E2FSCK_TOUCH"
+fi
+[ "${STUB_E2FSCK_HANG:-0}" = 1 ] && exec sleep 30
+exit "${STUB_E2FSCK_RC:-0}"

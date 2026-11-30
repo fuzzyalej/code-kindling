@@ -1,0 +1,60 @@
+#!/bin/sh
+# Code Kindling /sbin/init — works whether or not we are PID 1.
+#
+# The normal dual-boot path does NOT use this: the boot switcher
+# (scripts/emergency.sh) chroots in and runs /etc/runit/1, 2, 3 itself while
+# the stock upstart stays PID 1.  This script covers the other cases:
+#
+#  * PID 1 (kernel booted the rootfs directly, e.g. QEMU, or a future cold
+#    boot): hand over to the real runit via /sbin/runit-init.
+#  * Not PID 1 (manual chroot / testing): emulate runit(8), which refuses to
+#    run unless it is PID 1: stage 1, stage 2 (restarted if it crashes),
+#    stage 3.  Stage 3 ends with reboot -f / poweroff -f on its own.
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+
+if [ "$$" -eq 1 ]; then
+	exec /sbin/runit-init "$@"
+fi
+
+case "$1" in
+	0) exec /sbin/poweroff ;;
+	6) exec /sbin/reboot ;;
+esac
+
+/etc/runit/1
+rc=$?
+
+stage2=
+stop_requested=
+trap 'stop_requested=1; [ -n "$stage2" ] && kill -TERM "$stage2" 2>/dev/null' TERM INT
+trap '' HUP
+
+if [ "$rc" -ne 100 ]; then
+	while [ -z "$stop_requested" ]; do
+		/etc/runit/2 &
+		stage2=$!
+		# wait returns early when a trapped signal arrives; loop until
+		# stage 2 is really gone.
+		while :; do
+			wait "$stage2"
+			rc=$?
+			kill -0 "$stage2" 2>/dev/null || break
+		done
+		stage2=
+		[ -n "$stop_requested" ] && break
+		# A reboot/poweroff request (kindling-shutdown) ends stage 2 with
+		# TERM after leaving a flag; otherwise, like runit, restart it if
+		# it exited 111 or was killed by a signal.
+		[ -e /run/runit/reboot ] || [ -e /run/runit/poweroff ] && break
+		if [ "$rc" -eq 111 ] || [ "$rc" -gt 128 ]; then
+			echo "init: stage 2 exited ($rc), restarting" >&2
+			sleep 1
+			continue
+		fi
+		break
+	done
+fi
+
+exec /etc/runit/3

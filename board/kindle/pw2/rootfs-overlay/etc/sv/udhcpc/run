@@ -1,0 +1,28 @@
+#!/bin/sh
+# runit service: DHCP client for wlan0 (busybox udhcpc, foreground), run only
+# while wpa_supplicant is associated (wpa_state=COMPLETED).
+#
+# Not associated (no network configured, out of range, wrong key): drop any
+# address left from an old lease and sleep quietly instead of broadcasting
+# DHCP discovers forever. The wpa_actions service (wpa_cli -a
+# /etc/wpa_supplicant/action.sh) restarts this service on CONNECTED and
+# DISCONNECTED, so the state is re-checked right away; the long sleep is only
+# a safety net. The launcher's `sv restart /etc/sv/udhcpc` after switching
+# networks goes through the same check.
+#
+# Associated: udhcpc gets and renews the lease. If no DHCP server answers it
+# sends 3 discovers, then pauses 30 s (-A), to keep the log quiet. Interface
+# configuration (address, route, resolv.conf) is done by busybox's default
+# script, /usr/share/udhcpc/default.script.
+exec 2>&1
+
+IFACE=wlan0
+CTRL=/var/run/wpa_supplicant
+[ -d /sys/class/net/$IFACE ] || exec sleep 30
+
+state=$(wpa_cli -p $CTRL -i $IFACE status 2>/dev/null | sed -n 's/^wpa_state=//p')
+if [ "$state" != COMPLETED ]; then
+	interface=$IFACE /usr/share/udhcpc/default.script deconfig >/dev/null 2>&1
+	exec sleep 600
+fi
+exec udhcpc -f -i $IFACE -t 3 -T 3 -A 30 -x hostname:"$(hostname)"

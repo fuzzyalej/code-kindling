@@ -1,0 +1,164 @@
+# kindling-powerd
+
+Power management daemon for Code Kindling on the Kindle Paperwhite 2. It runs on the stock `3.0.35-lab126` kernel with the Maxim MAX77696 PMIC, and replaces Amazon's `powerd`.
+
+It does four things:
+
+- Monitors the battery and charger and publishes the result in a **status file**.
+- Applies the frontlight level written to a **control file**.
+- Suspends to RAM when the power key is pressed or the idle timeout runs out. The idle timeout does not apply while a charger or USB host is connected (`charger_online=1`), so an SSH session over USB networking is not cut off; the power key still suspends. On resume it restores the frontlight and sends `wake` on the **events FIFO**.
+- Treats input events and touches of the **activity file** as user activity.
+
+It runs under runit (`/etc/sv/kindling-powerd/run`) and logs to stderr. The run script takes `KINDLING_IDLE_TIMEOUT` and `KINDLING_IDLE_WHEN_PLUGGED` (digits only) from `/mnt/storage/kindling/settings.conf` if present. `-v` turns on verbose logging.
+
+## Build and test
+
+```sh
+make                                  # native build -> build/kindling-powerd
+make CROSS_COMPILE=arm-linux-gnueabihf-   # or CC=... ; CFLAGS/LDFLAGS honoured
+make test                             # host unit tests + integration test
+make sanitize                         # same, built with ASan + UBSan
+make install DESTDIR=$TARGET_DIR      # -> $DESTDIR/usr/bin/kindling-powerd
+```
+
+The tests live in `tests/powerd/`:
+
+- `test_core.c` unit-tests the pure helpers: parsing, brightness scaling, status formatting, idle maths.
+- `test_integration.sh` builds a fake sysfs tree (phases: power key, idle + activity file, no idle suspend while plugged in, `KINDLING_IDLE_WHEN_PLUGGED=1`) in a temp dir and runs the daemon against it with `KINDLING_*` overrides. It needs `python3`, which it uses to emit a binary `struct input_event`.
+
+## Interfaces
+
+### Status file: `$KINDLING_STATUS` (default `/tmp/kindling-status`)
+
+The daemon writes the file atomically: it writes `<path>.tmp`, then `rename()`s it into place. Each line is a `key=value` pair:
+
+```
+battery=87             # 0..100, -1 if unreadable
+charging=1             # 1 iff power_supply status == "Charging"
+charger_online=1       # max77696-charger/online (fallback: Charging || Full)
+frontlight=40          # desired / remembered level, 0..100 %
+state=awake            # awake | suspending
+updated=1795958246     # epoch seconds of this write
+```
+
+The file is rewritten every `KINDLING_POLL_INTERVAL` seconds, and immediately whenever the frontlight or the state changes. Readers must ignore keys they don't know.
+
+### Frontlight control: `$KINDLING_FRONTLIGHT` (default `/tmp/kindling-frontlight`)
+
+The file holds one integer from 0 to 100 (percent). Values outside that range are clamped and garbage is ignored. The daemon watches the file's directory with inotify. If inotify is unavailable, it re-reads the file once a second.
+
+The percentage is scaled to `0..max_brightness`, rounding to nearest. Any non-zero percentage gives a raw value of at least 1.
+
+If the control file doesn't exist at startup, the daemon adopts the current hardware level as the remembered level.
+
+The daemon tries these hardware paths in order (each under `$KINDLING_SYSROOT`):
+
+1. `/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-bl.0/backlight/max77696-bl/{brightness,max_brightness}`
+2. `/sys/class/backlight/max77696-bl/{brightness,max_brightness}`. This is the alias KOReader uses on the PW2.
+3. `/sys/devices/virtual/misc/frontlight`. If it is a directory, the daemon writes `<dir>/brightness`; otherwise it writes the node itself. It writes the **percentage** unscaled. This format is **unverified**.
+
+### Events FIFO: `$KINDLING_EVENTS` (default `/run/kindling-events`)
+
+The daemon creates the FIFO with mode `0666` if it is missing. For each event it opens the FIFO with `O_WRONLY|O_NONBLOCK`, writes one line and closes it. If nobody is reading (`ENXIO`), the event is dropped.
+
+| line      | meaning |
+|-----------|---------|
+| `suspend` | About to write to `/sys/power/state`. Informational only; the daemon does not wait for an acknowledgement. |
+| `wake`    | The suspend write returned (resumed or aborted). The launcher should do a full e-ink refresh. |
+
+Readers should open the FIFO `O_RDWR`, or re-open it after EOF, because each event is a separate open/close. They must ignore unknown lines.
+
+### Activity file: `$KINDLING_ACTIVITY` (default `/run/kindling-activity`)
+
+These things reset the idle timer:
+
+- any event from an opened input device (touch screen, keys);
+- any change to this file's mtime, or the file appearing or disappearing.
+
+The launcher just runs `touch` on it (or calls `utimensat`). The contents are ignored. The daemon checks the file on every loop wakeup, and always before an idle suspend, so the check costs nothing extra.
+
+## Environment
+
+| variable | default | meaning |
+|----------|---------|---------|
+| `KINDLING_SYSROOT` | `""` | prefix for every `/sys` path, including `/sys/power/state` |
+| `KINDLING_STATUS` | `/tmp/kindling-status` | status file |
+| `KINDLING_FRONTLIGHT` | `/tmp/kindling-frontlight` | frontlight control file |
+| `KINDLING_EVENTS` | `/run/kindling-events` | events FIFO |
+| `KINDLING_ACTIVITY` | `/run/kindling-activity` | activity file |
+| `KINDLING_IDLE_TIMEOUT` | `600` | idle-suspend seconds (fractional allowed; `0` disables) |
+| `KINDLING_IDLE_WHEN_PLUGGED` | `0` | `1` = idle-suspend even while `charger_online=1` (the old behaviour). By default there is no idle suspend while plugged in. |
+| `KINDLING_POLL_INTERVAL` | `60` | battery refresh seconds (fractional allowed) |
+| `KINDLING_SUSPEND_STATE` | `mem` | string written to `/sys/power/state` |
+| `KINDLING_INPUT_DIR` | `/dev/input` | directory scanned for `event*` |
+| `KINDLING_POWER_DEV` | unset | power-key device opened in addition to the scan, without capability checks. It may be a FIFO carrying `struct input_event`, which is how the tests use it. |
+
+## Behaviour
+
+- **Input scan.** The daemon opens every `event*` device whose `EVIOCGBIT` capabilities include `EV_KEY` or `EV_ABS`.
+  - Devices that report `KEY_POWER` are power keys. All opened devices count as activity sources.
+  - If no device is found, the daemon carries on and rescans every poll interval.
+  - It rescans when a device errors out, and on `SIGHUP`.
+- **Plugged in.** While `charger_online=1` the idle timer is off (unless `KINDLING_IDLE_WHEN_PLUGGED=1`). The charger state is re-read before every idle suspend, so a cable plugged in since the last poll still prevents it. Unplugging counts as activity: the full idle timeout starts again from the moment the daemon notices (within one poll interval).
+- **Suspend sequence.** A suspend starts on a `KEY_POWER` press with value 1 (repeats, value 2, are ignored; this works plugged in or not) or when the idle timeout runs out. The daemon then:
+  1. sets `state=suspending` and sends `suspend`;
+  2. turns the frontlight off;
+  3. calls `sync()`;
+  4. writes `mem\n` to `/sys/power/state`. The write blocks until resume.
+- **After the write returns:**
+  1. restore the frontlight;
+  2. drain pending input;
+  3. ignore power-key presses for 2 s, which swallows the wake press;
+  4. reset the idle timer;
+  5. re-read the battery;
+  6. set `state=awake` and send `wake`.
+
+  A failed write (for example `EBUSY` when a wakeup event aborts the suspend) is logged, and the daemon runs the same resume path.
+- **Signals.** `SIGTERM`/`SIGINT` restore the remembered frontlight level and exit 0. `SIGPIPE` is ignored. Transient errors never make the daemon exit. The main loop does not allocate memory.
+- **Clock.** Idle timing uses `CLOCK_MONOTONIC`, which does not advance during suspend.
+- **Battery fallback.** If the max77696 `capacity` file is unreadable, the daemon falls back to `/sys/devices/system/wario_battery/wario_battery0/battery_capacity`, the Lab126 driver that KOReader reads on the PW2.
+
+## What is known about suspend on PW2 / 3.0.35-lab126
+
+**Verified on our device** (2026-11-29, see `docs/DEVICE-FACTS.md`): `echo mem > /sys/power/state` suspends and resumes (about 0.7 s), and `g_ether` re-enumerates after resume. Observed: an idle suspend while connected over USB networking killed the SSH session, hence no idle suspend while plugged in.
+
+The research below was done 2026-11-29, before that.
+
+**Confirmed from the KOReader source** (`frontend/device/kindle/device.lua`, `powerd.lua`):
+
+- KOReader never writes `/sys/power/state` itself. It leaves suspend to Amazon's `powerd`:
+  - To trigger a suspend it simulates the power button (`lipc-set-prop com.lab126.powerd powerButton 1`, or `powerd_test -p`).
+  - It listens for lipc events: `goingToScreenSaver`, `outOfScreenSaver`, `readyToSuspend`, `wakeupFromSuspend`, `charging`, `notCharging`.
+  - It sets timed wakeups with `rtcWakeup <s>`, which powerd only accepts in the `readyToSuspend` state.
+- PW2 paths in KOReader:
+  - frontlight: `/sys/class/backlight/max77696-bl/brightness`
+  - battery status: `/sys/class/power_supply/max77696-battery/status`
+  - capacity: `/sys/devices/system/wario_battery/wario_battery0/battery_capacity`
+  - charging: `/sys/devices/system/wario_charger/wario_charger0/charging`
+  - cover hall sensor: `/sys/devices/system/wario_hall/wario_hall0/hall_enable`
+- KOReader's brightness scale is 0..24, set through the lipc `flIntensity` property. It writes raw sysfs only to turn the light off, and it marks the PW2 `canTurnFrontlightOff = no`. The raw `max_brightness` is not documented.
+- KOReader auto-detects input devices. The PW2 touch screen is usually `/dev/input/event1`. The power button reaches KOReader only through powerd events, so KOReader's code doesn't show which input device carries it.
+
+**Community reports** (MobileRead; anecdotal):
+
+- `/sys/power/state` offers `standby mem`.
+- A user on a Paperwhite ran `echo mem > /sys/power/state` from cron while Amazon powerd was still running. The device suspended, and both the power button and USB plug-in woke it. An open SSH session stopped it from waking cleanly.
+  <https://www.mobileread.com/forums/showthread.php?p=2784963>
+- An older report on an unspecified Kindle says `echo mem` left the device "almost completely dead", with no USB wake, and only a reboot brought it back.
+  <https://www.mobileread.com/forums/showthread.php?p=2524719>
+- On a PW1, a timed wake worked with `rtcwake -d /dev/rtc1 -m no -s N` followed by `echo mem`. The RTC was **rtc1**, not rtc0. Battery readings were stale for 3–10 s after resume.
+  <https://www.mobileread.com/forums/showthread.php?p=4320956>
+- Amazon powerd's state machine, measured on a Kindle Touch and reported to match the PW2/PW3: active (~10 min) → screensaver (~60 s) → readyToSuspend (~5 s) → suspended. It stays in the screensaver state while charging.
+  <https://www.mobileread.com/forums/showthread.php?p=2610501>
+- **Unconfirmed:** that Amazon firmware wakes the PW2 by RTC every few minutes while it is suspended. No source was found.
+
+## Needs on-device verification
+
+1. Check that `cat /sys/power/state` lists `mem`, and that `echo mem > /sys/power/state` actually suspends **with Amazon powerd stopped**. Also check that the power button wakes the device, and whether USB plug-in does too. If `mem` is unreliable, try `KINDLING_SUSPEND_STATE=standby`.
+2. Find the power-key input device: check `/proc/bus/input/devices` for something like `max77696-onkey` or gpio-keys. Confirm it reports `KEY_POWER` (116) with values 1/0, and see whether a press is delivered after resume. The 2 s debounce assumes it is.
+3. Read `max_brightness` of `max77696-bl`, and check whether brightness 0 really turns the light off, given KOReader's `canTurnFrontlightOff = no`. Find out what `/sys/devices/virtual/misc/frontlight` actually contains, since the fallback writes a percentage there.
+4. Confirm that `max77696-charger/online` exists, and how it relates to `max77696-uic`.
+5. Check that the EPDC (`mxc_epdc_fb`) survives suspend/resume without Amazon powerd, and that a full refresh on `wake` is enough.
+6. Check the wake sources: which RTC (`rtc0` or `rtc1`) can wake the device, and whether `/sys/class/rtc/rtcN/wakealarm` works. This matters for a future periodic battery check or a deep-sleep timer.
+7. Check Wi-Fi and USB networking (`g_ether`) across suspend. An active USB/SSH session may block or break resume.
+8. Check whether battery values are stale right after resume. The daemon already re-reads the battery 5 s after resume; check that this is enough.

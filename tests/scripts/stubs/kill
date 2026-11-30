@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stub kill (used via KINDLING_KILL). With STUB_PROC=<dir>, killed pids'
+# fake /proc entries disappear (on -KILL, or on -TERM unless STUB_TERM_IGNORED=1).
+"$(dirname "$0")/_record" kill "$@"
+sig="$1"; shift
+for p in "$@"; do
+    if [ "$sig" = -KILL ] || [ "${STUB_TERM_IGNORED:-0}" != 1 ]; then
+        [ -n "${STUB_PROC:-}" ] && rm -rf "${STUB_PROC:?}/$p"
+    fi
+done
+exit 0

@@ -1,0 +1,9 @@
+# Code Kindling BR2_EXTERNAL packages. Add one "source" line per package.
+menu "Code Kindling packages"
+source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/runit/Config.in"
+source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/libkindle-eink/Config.in"
+source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/kindling-powerd/Config.in"
+source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/kindling-launcher/Config.in"
+source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/kindling-splash/Config.in"
+source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/kindling-koreader-compat/Config.in"
+endmenu

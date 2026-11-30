@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stub lipc-get-prop. STUB_LIPC_CHARGING=1: powerd isCharging = 1.
+"$(dirname "$0")/_record" lipc-get-prop "$@"
+case "$*" in
+    *isCharging*) echo "${STUB_LIPC_CHARGING:-0}" ;;
+esac
+exit 0

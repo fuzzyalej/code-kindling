@@ -1,0 +1,34 @@
+#!/bin/sh
+# STUB_OTA_AFTER_STOP=<file>: an OTA "starts" once services are stopped (see status).
+# Gate job (system_setup, early mode; see _gate) with STUB_GATE_FILE:
+#   held (start/starting) -> stop/starting (goes to stop/waiting on release);
+#   running -> stop/waiting (the stack it started keeps running);
+#   goal already stop -> "already stopped", rc 1.
+#   STUB_GATE_STOP_IGNORED=1: no effect, rc 0. STUB_GATE_STOP_RC=<n>: no effect, rc <n>.
+#   STUB_GATE_STOP_LATE=<n>: upstart is stalled: the request is queued, nothing
+#     changes now; it is processed at the <n>-th status call of system_setup
+#     after the gate was released (see status; re-review N1, case x1b).
+#     STUB_GATE_STOP_HANG=1: and this stop call itself hangs (until killed).
+"$(dirname "$0")/_record" stop "$@"
+. "$(dirname "$0")/_gate"
+[ -n "${STUB_OTA_AFTER_STOP:-}" ] && : >"$STUB_OTA_AFTER_STOP"
+for job in "$@"; do :; done
+case "$job" in kgt-*) exec "$(dirname "$0")/_fakejobs" stop "$@" ;; esac
+if [ "$job" = system_setup ] && [ -n "${STUB_GATE_FILE:-}" ]; then
+    [ "${STUB_GATE_STOP_IGNORED:-0}" = 1 ] && { echo "$job $(gate_get)"; exit 0; }
+    [ -n "${STUB_GATE_STOP_RC:-}" ] && { echo "stop: Unable to connect to Upstart" >&2; exit "$STUB_GATE_STOP_RC"; }
+    if [ -n "${STUB_GATE_STOP_LATE:-}" ]; then
+        echo "$STUB_GATE_STOP_LATE" >"$STUB_GATE_FILE.late"
+        [ "${STUB_GATE_STOP_HANG:-0}" = 1 ] && exec sleep 30
+        echo "$job $(gate_get)"
+        exit 0
+    fi
+    case "$(gate_get)" in
+        start/starting) gate_set stop/starting ;;
+        start/*)        gate_set stop/waiting ;;
+        *)              echo "stop: Job has already been stopped: $job" >&2; exit 1 ;;
+    esac
+    : >"$STUB_GATE_FILE.stopped"
+    echo "$job $(gate_get)"
+fi
+exit 0

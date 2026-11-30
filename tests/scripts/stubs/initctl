@@ -1,0 +1,6 @@
+#!/bin/sh
+"$(dirname "$0")/_record" initctl "$@"
+case "$1" in
+    version) echo "init (upstart 0.6.6)" ;;
+esac
+exit 0

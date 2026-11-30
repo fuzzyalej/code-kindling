@@ -1,0 +1,13 @@
+config BR2_PACKAGE_RUNIT
+	bool "runit"
+	depends on BR2_USE_MMU # fork()
+	help
+	  runit is a cross-platform Unix init scheme with service
+	  supervision. Installs runit, runit-init, runsvdir, runsv,
+	  sv, chpst, svlogd, runsvchdir and utmpset into /sbin.
+
+	  Buildroot 2024.02 does not ship a runit package (only the
+	  busybox applets, which lack runit/runit-init), hence this
+	  BR2_EXTERNAL package.
+
+	  http://smarden.org/runit/

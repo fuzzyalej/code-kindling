@@ -1,0 +1,4 @@
+#!/bin/sh
+"$(dirname "$0")/_record" hostname "$@"
+[ $# = 0 ] && echo kindle
+exit 0

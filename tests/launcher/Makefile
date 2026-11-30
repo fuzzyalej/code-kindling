@@ -1,0 +1,64 @@
+# Host unit tests for kindling-launcher (pure logic only: no display, no
+# FreeType).
+#
+#   make -C tests/launcher test       build + run
+#   make -C tests/launcher sanitize   same, with ASan + UBSan (binaries in san/)
+#   make -C tests/launcher loop       end-to-end event-loop test: the whole
+#                                     launcher linked against a mock-fb
+#                                     libkindle-eink, driven through FIFOs
+#                                     (needs FreeType + python3)
+#   make -C tests/launcher clean
+
+SRC      := ../../src/kindling-launcher
+LIBINC   := ../../src/libkindle-eink/include
+WARN     := -Wall -Wextra -Werror -Wno-format-truncation -std=gnu11
+CFLAGS   ?= -O1 -g
+CPPFLAGS += -I$(SRC) -I$(LIBINC) -I..
+SANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
+
+# Pure modules under test.
+MODS     := util.c paths.c bootgood.c library.c layout.c koreader.c sha1.c wpa_conf.c exec.c wifi.c fsops.c system.c
+MOD_SRCS := $(addprefix $(SRC)/,$(MODS))
+HDRS     := $(wildcard $(SRC)/*.h) ../test-harness.h
+
+TESTS := test_launcher test_koreader test_wpa test_wifi test_fsops test_system test_bootgood
+BUILD ?= .
+BINS  := $(addprefix $(BUILD)/,$(TESTS))
+
+.PHONY: all test sanitize clean loop loop-sanitize
+all: $(BINS)
+
+$(BUILD)/%: %.c $(MOD_SRCS) $(HDRS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(EXTRA) -o $@ $< $(MOD_SRCS)
+
+test: $(BINS)
+	@set -e; for t in $(BINS); do $(RUNENV) ./$$t; done; echo "ALL LAUNCHER TESTS PASSED ($(BUILD))"
+
+sanitize:
+	@$(MAKE) --no-print-directory test BUILD=san EXTRA="$(SANFLAGS)" \
+	    RUNENV="ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1"
+
+# Whole launcher + libkindle-eink compiled with -DKINDLE_FB_MOCK.
+PKG_CONFIG      ?= pkg-config
+FREETYPE_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags freetype2 2>/dev/null || echo -I/usr/include/freetype2)
+FREETYPE_LIBS   ?= $(shell $(PKG_CONFIG) --libs freetype2 2>/dev/null || echo -lfreetype)
+LIBSRC   := ../../src/libkindle-eink
+APP_SRCS := $(filter-out $(SRC)/main.c,$(wildcard $(SRC)/*.c)) $(SRC)/main.c
+MOCK_SRCS := $(APP_SRCS) $(LIBSRC)/kindle-fb.c $(LIBSRC)/kindle-epdc.c $(LIBSRC)/kindle-touch.c \
+	$(LIBSRC)/kindle-font.c
+
+$(BUILD)/launcher-mock: $(MOCK_SRCS) $(HDRS)
+	@mkdir -p $(BUILD)
+	$(CC) -DKINDLE_FB_MOCK -I$(SRC) -I$(LIBINC) -I$(LIBSRC) $(FREETYPE_CFLAGS) $(CFLAGS) $(WARN) \
+	    $(EXTRA) -o $@ $(MOCK_SRCS) $(FREETYPE_LIBS) -lm
+
+loop: $(BUILD)/launcher-mock
+	$(RUNENV) ./test_loop.sh $(BUILD)/launcher-mock
+
+loop-sanitize:
+	@$(MAKE) --no-print-directory loop BUILD=san EXTRA="$(SANFLAGS)" \
+	    RUNENV="ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1"
+
+clean:
+	rm -rf $(TESTS) san out launcher-mock

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stub runit sv for host tests / --render-screens. Logs calls to
+# $KL_STUB_LOG; `sv status` reports "run" unless $KL_STUB_SV_DOWN is set.
+if [ -n "${KL_STUB_LOG:-}" ]; then
+	( IFS='|'; printf 'sv|%s\n' "$*" ) >> "$KL_STUB_LOG"
+fi
+case "$1" in
+status)
+	if [ -n "${KL_STUB_SV_DOWN:-}" ]; then
+		echo "down: $2: 12s, normally up"
+	else
+		echo "run: $2: (pid 123) 456s"
+	fi ;;
+*) echo "ok: run: $2: (pid 124) 0s" ;;
+esac
+exit 0

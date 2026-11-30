@@ -1,0 +1,3 @@
+#!/bin/sh
+"$(dirname "$0")/_record" poweroff "$@"
+exit 0

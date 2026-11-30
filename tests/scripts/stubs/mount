@@ -1,0 +1,30 @@
+#!/bin/sh
+# Stub mount. Env knobs:
+#   STUB_MOUNT_FAIL_LOOP=1     loop mount fails (corrupt image)
+#   STUB_MOUNT_FAIL_BIND=<src> bind of <src> fails
+#   STUB_MOUNT_FAIL_REMOUNT=1  remount fails
+#   STUB_REMOUNT_SLEEP=<secs>  a remount takes this long (finish(): N6 race)
+#   STUB_ROOTFS_TEMPLATE=<dir> contents copied into target on loop mount
+#   STUB_MOUNTS=<file>         fake /proc/mounts: successful mounts are appended
+"$(dirname "$0")/_record" mount "$@"
+for last in "$@"; do :; done
+case " $* " in
+    *remount*)
+        [ -n "${STUB_REMOUNT_SLEEP:-}" ] && sleep "$STUB_REMOUNT_SLEEP"
+        [ "${STUB_MOUNT_FAIL_REMOUNT:-0}" = 1 ] && exit 1
+        exit 0
+        ;;
+    *loop*)
+        [ "${STUB_MOUNT_FAIL_LOOP:-0}" = 1 ] && { echo "mount: wrong fs type" >&2; exit 1; }
+        if [ -n "${STUB_ROOTFS_TEMPLATE:-}" ]; then
+            cp -a "$STUB_ROOTFS_TEMPLATE/." "$last/" || exit 1
+        fi
+        ;;
+    *bind*)
+        if [ -n "${STUB_MOUNT_FAIL_BIND:-}" ]; then
+            case " $* " in *" $STUB_MOUNT_FAIL_BIND "*) exit 1 ;; esac
+        fi
+        ;;
+esac
+[ -n "${STUB_MOUNTS:-}" ] && echo "stub $last stub rw 0 0" >>"$STUB_MOUNTS"
+exit 0

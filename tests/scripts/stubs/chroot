@@ -1,0 +1,30 @@
+#!/bin/sh
+# Stub chroot <root> <cmd...>. Records the PATH it was given. Knobs:
+#   STUB_STAGE1_FAIL=1             stage 1 fails
+#   STUB_STAGE1_HANG=1             stage 1 hangs (exec sleep 30)
+#   STUB_STAGE1_MOUNTS="<mp>..."   stage 1 "mounts" these (paths below root) into $STUB_MOUNTS
+#   STUB_STAGE2_DELETES=<file>     stage 2 deletes this file (old-style counter clear)
+#   STUB_UPTIME_FILE + STUB_STAGE2_UPTIME=<secs>  stage 2 advances the fake uptime
+#   STUB_STAGE3_POWEROFF=1         stage 3 leaves <root>/run/runit/poweroff
+#   STUB_PREFLIGHT_FAIL=sh|launcher pre-flight command fails
+"$(dirname "$0")/_record" chroot "$@" "PATH=$PATH" "SUPERVISED=${KINDLING_SUPERVISED:-}" "EARLY_SPLASH=${KINDLING_EARLY_SPLASH:-}"
+root="$1"
+case "$2" in
+    /etc/runit/1)
+        if [ -n "${STUB_STAGE1_MOUNTS:-}" ] && [ -n "${STUB_MOUNTS:-}" ]; then
+            for m in $STUB_STAGE1_MOUNTS; do echo "tmpfs $root$m tmpfs rw 0 0" >>"$STUB_MOUNTS"; done
+        fi
+        [ "${STUB_STAGE1_FAIL:-0}" = 1 ] && exit 1
+        [ "${STUB_STAGE1_HANG:-0}" = 1 ] && exec sleep 30 ;;
+    /etc/runit/2)
+        [ -n "${STUB_STAGE2_DELETES:-}" ] && rm -f "$STUB_STAGE2_DELETES"
+        [ -n "${STUB_STAGE2_UPTIME:-}" ] && echo "$STUB_STAGE2_UPTIME.42 1.00" >"$STUB_UPTIME_FILE" ;;
+    /etc/runit/3)
+        if [ "${STUB_STAGE3_POWEROFF:-0}" = 1 ]; then mkdir -p "$root/run/runit"; : >"$root/run/runit/poweroff"; fi ;;
+    /bin/sh)
+        [ "${STUB_PREFLIGHT_FAIL:-}" = sh ] && exit 127 ;;
+    /usr/bin/kindling-launcher)
+        [ "${STUB_PREFLIGHT_FAIL:-}" = launcher ] && exit 127
+        echo "kindling-launcher stub" ;;
+esac
+exit 0

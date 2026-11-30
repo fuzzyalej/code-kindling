@@ -1,0 +1,1029 @@
+/*
+ * kindling-powerd - power management daemon for Code Kindling
+ *                   (Kindle Paperwhite 2, stock 3.0.35-lab126 kernel,
+ *                    Maxim MAX77696 PMIC).
+ *
+ * Responsibilities
+ * ----------------
+ *   - Battery / charger monitoring  -> status file (for the launcher)
+ *   - Frontlight control            <- control file (written by settings)
+ *   - Suspend-to-RAM on power key press or idle timeout, and resume handling
+ *
+ * ===========================================================================
+ * Status file  ($KINDLING_STATUS, default /tmp/kindling-status)
+ * ===========================================================================
+ * Rewritten atomically (write "<path>.tmp", then rename()) so readers never
+ * see a torn file. One key=value pair per line, '\n'-terminated, fixed order:
+ *
+ *     battery=NN            battery capacity 0..100, or -1 if unreadable
+ *     charging=0|1          1 iff power_supply status reads "Charging"
+ *     charger_online=0|1    max77696-charger/online (fallback: charging or
+ *                           status "Full" if that file does not exist)
+ *     frontlight=NN         desired/remembered frontlight level, 0..100 %
+ *     state=awake|suspending
+ *     updated=<epoch>       wall-clock time of this write (seconds)
+ *
+ * Readers must ignore unknown keys (new keys may be appended later).
+ * Updated every KINDLING_POLL_INTERVAL seconds, and immediately on frontlight
+ * changes and state transitions.
+ *
+ * ===========================================================================
+ * Frontlight control file  ($KINDLING_FRONTLIGHT, default /tmp/kindling-frontlight)
+ * ===========================================================================
+ * Written by the settings UI: a single integer 0..100 (percent), optional
+ * surrounding whitespace. Out-of-range values are clamped, garbage ignored.
+ * Watched with inotify on its directory (falls back to re-reading every
+ * second if inotify is unavailable). Writers should write a temp file and
+ * rename() it over, or just `echo 50 > file`; both are picked up.
+ * The percentage is scaled to 0..max_brightness of the backlight class
+ * device. If the control file does not exist at startup, the current
+ * hardware brightness is adopted as the remembered level.
+ *
+ * ===========================================================================
+ * Events FIFO  ($KINDLING_EVENTS, default /run/kindling-events)
+ * ===========================================================================
+ * Created with mkfifo(0666) if missing. powerd writes one line per event,
+ * opening the FIFO O_WRONLY|O_NONBLOCK for each event; if nobody is reading
+ * (ENXIO) the event is dropped. Lines:
+ *
+ *     suspend\n   about to suspend (informational, no acknowledgement)
+ *     wake\n      resumed (or a suspend attempt returned); the launcher
+ *                 should do a full e-ink refresh.
+ *
+ * Readers should ignore unknown lines, and either open the FIFO O_RDWR or
+ * re-open it after EOF (each event is a separate open/close by powerd).
+ *
+ * ===========================================================================
+ * Activity file  ($KINDLING_ACTIVITY, default /run/kindling-activity)
+ * ===========================================================================
+ * Idle timer is reset by (a) any event from any opened input device (touch
+ * screen, keys) and (b) any change of this file's mtime (or its appearance /
+ * disappearance). The launcher simply `touch`es it (utimensat) whenever the
+ * user interacts in a way powerd cannot see (e.g. KOReader running its own
+ * input loop is still seen via the touch device, but long-running
+ * "keep awake" tasks can touch it periodically). Contents are ignored.
+ *
+ * ===========================================================================
+ * Environment
+ * ===========================================================================
+ *   KINDLING_SYSROOT        prefix for /sys paths (default "")
+ *   KINDLING_STATUS         status file          (/tmp/kindling-status)
+ *   KINDLING_FRONTLIGHT     frontlight control   (/tmp/kindling-frontlight)
+ *   KINDLING_EVENTS         events FIFO          (/run/kindling-events)
+ *   KINDLING_ACTIVITY       activity file        (/run/kindling-activity)
+ *   KINDLING_IDLE_TIMEOUT   idle suspend seconds (600; 0 disables; fractional ok)
+ *   KINDLING_IDLE_WHEN_PLUGGED  1 = idle-suspend even while charger_online=1
+ *                           (default 0: no idle suspend while plugged in, so
+ *                           USB networking / SSH stays up; power key still
+ *                           suspends)
+ *   KINDLING_POLL_INTERVAL  battery refresh secs (60; fractional ok)
+ *   KINDLING_SUSPEND_STATE  string written to /sys/power/state ("mem")
+ *   KINDLING_INPUT_DIR      input device dir     (/dev/input)
+ *   KINDLING_POWER_DEV      explicit power-key event device; opened in
+ *                           addition to the scan, without capability checks
+ *                           (may be a FIFO carrying struct input_event, used
+ *                           by the host tests)
+ *
+ * Signals: SIGTERM/SIGINT restore the frontlight and exit 0. SIGHUP rescans
+ * input devices. Logs go to stderr; -v enables verbose logging.
+ */
+#define _GNU_SOURCE
+#include "powerd_core.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <linux/input.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/inotify.h>
+#include <sys/ioctl.h>
+#include <sys/signalfd.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MAX_INPUTS 16
+#define POWER_DEBOUNCE_MS 2000
+#define FALLBACK_REREAD_MS 1000
+/* Fuel-gauge values can be stale right after resume: re-read soon. */
+#define RESUME_REFRESH_MS(poll) ((poll) < 5000 ? (poll) : 5000)
+
+#define BATTERY_DIR "/sys/class/power_supply/max77696-battery"
+#define CHARGER_DIR "/sys/class/power_supply/max77696-charger"
+/* Lab126 "wario" platform driver (used by KOReader on PW2) - fallback only. */
+#define WARIO_CAPACITY "/sys/devices/system/wario_battery/wario_battery0/battery_capacity"
+#define BL_PLATFORM \
+	"/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-bl.0/backlight/max77696-bl"
+#define BL_CLASS "/sys/class/backlight/max77696-bl"
+#define FL_MISC "/sys/devices/virtual/misc/frontlight"
+
+/* ------------------------------------------------------------------------ */
+
+struct input_dev {
+	int fd;
+	int is_power; /* reports KEY_POWER */
+	char path[PATH_MAX];
+};
+
+struct config {
+	char sysroot[PATH_MAX];
+	char status[PATH_MAX];
+	char frontlight_ctl[PATH_MAX];
+	char events[PATH_MAX];
+	char activity[PATH_MAX];
+	char input_dir[PATH_MAX];
+	char power_dev[PATH_MAX];
+	char suspend_state[32];
+	long long idle_ms;
+	long long poll_ms;
+	int idle_when_plugged;
+};
+
+static struct config cfg;
+static int verbose;
+
+static struct input_dev inputs[MAX_INPUTS];
+static int n_inputs;
+
+static struct pd_status st = { .battery = -1 };
+static int fl_known;            /* st.frontlight holds a real value */
+static int fl_applied = -1;     /* last percentage written to sysfs */
+static int inotify_fd = -1;
+static char fl_ctl_name[NAME_MAX + 1];
+static int sig_fd = -1;
+
+static long long last_activity_ms;
+static long long power_ignore_until_ms;
+static struct timespec activity_mtime;
+static int activity_exists;
+
+/* ------------------------------------------------------------------------ */
+
+static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void logmsg(const char *fmt, ...)
+{
+	va_list ap;
+
+	fputs("kindling-powerd: ", stderr);
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fputc('\n', stderr);
+}
+
+/*
+ * snprintf wrapper: always NUL-terminates, logs and returns -1 on
+ * truncation (paths come from the environment and may be arbitrarily long).
+ */
+static int fmt(char *dst, size_t len, const char *f, ...)
+	__attribute__((format(printf, 3, 4)));
+static int fmt(char *dst, size_t len, const char *f, ...)
+{
+	va_list ap;
+	int n;
+
+	va_start(ap, f);
+	n = vsnprintf(dst, len, f, ap);
+	va_end(ap);
+	if (n < 0 || (size_t)n >= len) {
+		logmsg("string too long, truncated: %s", dst);
+		return -1;
+	}
+	return n;
+}
+
+#define vlog(...) do { if (verbose) logmsg(__VA_ARGS__); } while (0)
+
+static long long now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void env_str(char *dst, size_t len, const char *name, const char *def)
+{
+	const char *v = getenv(name);
+
+	fmt(dst, len, "%s", v ? v : def);
+}
+
+static void env_secs(long long *dst, const char *name, long long def_ms)
+{
+	const char *v = getenv(name);
+
+	*dst = def_ms;
+	if (v && pd_parse_seconds_ms(v, dst) < 0) {
+		logmsg("ignoring invalid %s=%s", name, v);
+		*dst = def_ms;
+	}
+}
+
+/* Build "$SYSROOT<path>" (+ optional "/<leaf>"). */
+static void sys_path(char *dst, size_t len, const char *path, const char *leaf)
+{
+	if (leaf)
+		fmt(dst, len, "%s%s/%s", cfg.sysroot, path, leaf);
+	else
+		fmt(dst, len, "%s%s", cfg.sysroot, path);
+}
+
+/* Read a small file into buf (NUL-terminated). Returns bytes or -1. */
+static int read_file(const char *path, char *buf, size_t len)
+{
+	int fd, n;
+
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	do {
+		n = (int)read(fd, buf, len - 1);
+	} while (n < 0 && errno == EINTR);
+	close(fd);
+	if (n < 0)
+		return -1;
+	buf[n] = '\0';
+	return n;
+}
+
+/*
+ * Write a string to an existing file (sysfs-style, no create). O_TRUNC
+ * mirrors `echo val > file`; it is harmless on sysfs and keeps regular-file
+ * stand-ins (host tests) clean.
+ */
+static int write_file(const char *path, const char *s)
+{
+	size_t len = strlen(s);
+	ssize_t n;
+	int fd, err;
+
+	fd = open(path, O_WRONLY | O_TRUNC | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	do {
+		n = write(fd, s, len);
+	} while (n < 0 && errno == EINTR);
+	err = errno;
+	close(fd);
+	errno = err;
+	return n == (ssize_t)len ? 0 : -1;
+}
+
+static int read_int_file(const char *path, int *out)
+{
+	char buf[64];
+
+	if (read_file(path, buf, sizeof(buf)) < 0)
+		return -1;
+	return pd_parse_int(buf, INT_MIN, INT_MAX, 0, out);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Battery                                                                   */
+
+static void refresh_battery(void)
+{
+	char path[PATH_MAX], buf[64];
+	int status_ok, v;
+
+	sys_path(path, sizeof(path), BATTERY_DIR, "capacity");
+	st.battery = -1;
+	if (read_file(path, buf, sizeof(buf)) >= 0)
+		st.battery = pd_parse_capacity(buf);
+	if (st.battery < 0) {
+		sys_path(path, sizeof(path), WARIO_CAPACITY, NULL);
+		if (read_file(path, buf, sizeof(buf)) >= 0)
+			st.battery = pd_parse_capacity(buf);
+	}
+
+	sys_path(path, sizeof(path), BATTERY_DIR, "status");
+	status_ok = read_file(path, buf, sizeof(buf)) >= 0;
+	st.charging = status_ok && pd_parse_charging(buf);
+
+	sys_path(path, sizeof(path), CHARGER_DIR, "online");
+	if (read_int_file(path, &v) == 0)
+		st.charger_online = v != 0;
+	else
+		st.charger_online = st.charging ||
+				    (status_ok && pd_status_is_full(buf));
+	vlog("battery=%d charging=%d charger_online=%d", st.battery,
+	     st.charging, st.charger_online);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Status file                                                               */
+
+static void write_status(void)
+{
+	char buf[256], tmp[PATH_MAX + 8];
+	int n, fd;
+	ssize_t w;
+
+	st.updated = (long long)time(NULL);
+	n = pd_format_status(buf, sizeof(buf), &st);
+	if (n < 0)
+		return;
+	fmt(tmp, sizeof(tmp), "%s.tmp", cfg.status);
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) {
+		logmsg("cannot create %s: %s", tmp, strerror(errno));
+		return;
+	}
+	do {
+		w = write(fd, buf, (size_t)n);
+	} while (w < 0 && errno == EINTR);
+	if (w != n) {
+		logmsg("short write to %s", tmp);
+		close(fd);
+		unlink(tmp);
+		return;
+	}
+	close(fd);
+	if (rename(tmp, cfg.status) < 0) {
+		logmsg("rename %s: %s", cfg.status, strerror(errno));
+		unlink(tmp);
+	}
+}
+
+/* ------------------------------------------------------------------------ */
+/* Frontlight                                                                */
+
+/*
+ * Locate the hardware brightness file. Fills path and *max (max_brightness,
+ * or -1 if unknown => raw value written is the percentage). Returns 0/-1.
+ */
+static int fl_locate(char *path, size_t len, int *max)
+{
+	static const char *const bl_dirs[] = { BL_PLATFORM, BL_CLASS };
+	char p[PATH_MAX];
+	struct stat sb;
+	size_t i;
+
+	for (i = 0; i < sizeof(bl_dirs) / sizeof(bl_dirs[0]); i++) {
+		sys_path(p, sizeof(p), bl_dirs[i], "brightness");
+		if (access(p, F_OK) != 0)
+			continue;
+		fmt(path, len, "%s", p);
+		sys_path(p, sizeof(p), bl_dirs[i], "max_brightness");
+		if (read_int_file(p, max) < 0 || *max <= 0)
+			*max = -1;
+		return 0;
+	}
+	/*
+	 * Fallback: the "frontlight" misc device. Its sysfs layout/format is
+	 * unverified (see README): if it is a directory use a "brightness"
+	 * attribute inside it, else write to the node itself; value = percent.
+	 */
+	sys_path(p, sizeof(p), FL_MISC, NULL);
+	if (stat(p, &sb) == 0) {
+		if (S_ISDIR(sb.st_mode)) {
+			sys_path(p, sizeof(p), FL_MISC, "brightness");
+			if (access(p, F_OK) != 0)
+				return -1;
+		}
+		fmt(path, len, "%s", p);
+		*max = -1;
+		return 0;
+	}
+	return -1;
+}
+
+/* Write a percentage to the hardware. Returns 0 on success. */
+static int fl_set_hw(int pct)
+{
+	char path[PATH_MAX], val[16];
+	int max, raw;
+
+	if (fl_locate(path, sizeof(path), &max) < 0) {
+		vlog("no frontlight device found");
+		return -1;
+	}
+	raw = max > 0 ? pd_pct_to_raw(pct, max) : pct;
+	fmt(val, sizeof(val), "%d\n", raw);
+	if (write_file(path, val) < 0) {
+		logmsg("frontlight write %s: %s", path, strerror(errno));
+		return -1;
+	}
+	vlog("frontlight %d%% -> raw %d (%s)", pct, raw, path);
+	return 0;
+}
+
+static int fl_get_hw(void)
+{
+	char path[PATH_MAX];
+	int max, raw;
+
+	if (fl_locate(path, sizeof(path), &max) < 0)
+		return -1;
+	if (read_int_file(path, &raw) < 0)
+		return -1;
+	return max > 0 ? pd_raw_to_pct(raw, max) : pd_raw_to_pct(raw, 100);
+}
+
+/* Re-read the control file; apply if the requested level changed. */
+static void fl_check_control(int force)
+{
+	char buf[64];
+	int pct;
+
+	if (read_file(cfg.frontlight_ctl, buf, sizeof(buf)) < 0)
+		return;
+	if (pd_parse_int(buf, 0, 100, 1, &pct) < 0) {
+		vlog("ignoring invalid frontlight value in %s",
+		     cfg.frontlight_ctl);
+		return;
+	}
+	if (!force && pct == fl_applied)
+		return;
+	st.frontlight = pct;
+	fl_known = 1;
+	if (fl_set_hw(pct) == 0)
+		fl_applied = pct;
+	if (st.state == PD_AWAKE)
+		write_status();
+}
+
+static void fl_init(void)
+{
+	char dir[PATH_MAX];
+	const char *slash;
+
+	if (access(cfg.frontlight_ctl, F_OK) == 0) {
+		fl_check_control(1);
+	} else {
+		int pct = fl_get_hw();
+
+		if (pct >= 0) {
+			st.frontlight = pct;
+			fl_applied = pct;
+			fl_known = 1;
+		}
+	}
+
+	slash = strrchr(cfg.frontlight_ctl, '/');
+	if (slash) {
+		size_t dl = (size_t)(slash - cfg.frontlight_ctl);
+
+		fmt(dir, sizeof(dir), "%.*s", (int)(dl ? dl : 1),
+			 cfg.frontlight_ctl);
+		fmt(fl_ctl_name, sizeof(fl_ctl_name), "%s", slash + 1);
+	} else {
+		fmt(dir, sizeof(dir), ".");
+		fmt(fl_ctl_name, sizeof(fl_ctl_name), "%s",
+			 cfg.frontlight_ctl);
+	}
+	inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	if (inotify_fd < 0) {
+		logmsg("inotify unavailable (%s), polling frontlight control",
+		       strerror(errno));
+		return;
+	}
+	if (inotify_add_watch(inotify_fd, dir,
+			      IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE) < 0) {
+		logmsg("cannot watch %s (%s), polling frontlight control", dir,
+		       strerror(errno));
+		close(inotify_fd);
+		inotify_fd = -1;
+	}
+}
+
+static void handle_inotify(void)
+{
+	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+	ssize_t n;
+	int hit = 0;
+
+	for (;;) {
+		char *p;
+
+		n = read(inotify_fd, buf, sizeof(buf));
+		if (n <= 0)
+			break;
+		for (p = buf; p < buf + n;) {
+			struct inotify_event *ev = (struct inotify_event *)p;
+
+			if (ev->len && strcmp(ev->name, fl_ctl_name) == 0)
+				hit = 1;
+			if (ev->mask & IN_Q_OVERFLOW)
+				hit = 1;
+			p += sizeof(*ev) + ev->len;
+		}
+	}
+	if (hit)
+		fl_check_control(0);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Input devices                                                             */
+
+#define BITS_PER_LONG_ (sizeof(long) * 8)
+#define NLONGS(x) (((x) + BITS_PER_LONG_ - 1) / BITS_PER_LONG_)
+#define TEST_BIT(b, arr) (((arr)[(b) / BITS_PER_LONG_] >> ((b) % BITS_PER_LONG_)) & 1UL)
+
+static void close_inputs(void)
+{
+	int i;
+
+	for (i = 0; i < n_inputs; i++)
+		close(inputs[i].fd);
+	n_inputs = 0;
+}
+
+static void add_input(int fd, int is_power, const char *path)
+{
+	if (n_inputs >= MAX_INPUTS) {
+		close(fd);
+		return;
+	}
+	inputs[n_inputs].fd = fd;
+	inputs[n_inputs].is_power = is_power;
+	fmt(inputs[n_inputs].path, sizeof(inputs[n_inputs].path), "%s",
+		 path);
+	n_inputs++;
+	logmsg("input %s%s", path, is_power ? " (power key)" : "");
+}
+
+static void scan_inputs(void)
+{
+	DIR *d;
+	struct dirent *de;
+	char path[PATH_MAX];
+	struct stat sb;
+
+	close_inputs();
+
+	if (cfg.power_dev[0]) {
+		int fd, flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC;
+
+		/* FIFO stand-in: O_RDWR so we never see EOF/POLLHUP. */
+		if (stat(cfg.power_dev, &sb) == 0 && S_ISFIFO(sb.st_mode))
+			flags = O_RDWR | O_NONBLOCK | O_CLOEXEC;
+		fd = open(cfg.power_dev, flags);
+		if (fd < 0)
+			logmsg("cannot open %s: %s", cfg.power_dev,
+			       strerror(errno));
+		else
+			add_input(fd, 1, cfg.power_dev);
+	}
+
+	d = opendir(cfg.input_dir);
+	if (!d) {
+		vlog("cannot open %s: %s", cfg.input_dir, strerror(errno));
+		return;
+	}
+	while ((de = readdir(d)) != NULL) {
+		unsigned long evbits[NLONGS(EV_MAX + 1)];
+		unsigned long keybits[NLONGS(KEY_MAX + 1)];
+		int fd, is_power = 0, wanted = 0;
+
+		if (strncmp(de->d_name, "event", 5) != 0)
+			continue;
+		fmt(path, sizeof(path), "%s/%s", cfg.input_dir,
+			 de->d_name);
+		if (cfg.power_dev[0] && strcmp(path, cfg.power_dev) == 0)
+			continue;
+		fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (fd < 0) {
+			vlog("cannot open %s: %s", path, strerror(errno));
+			continue;
+		}
+		memset(evbits, 0, sizeof(evbits));
+		memset(keybits, 0, sizeof(keybits));
+		if (ioctl(fd, EVIOCGBIT(0, sizeof(evbits)), evbits) < 0) {
+			close(fd);
+			continue;
+		}
+		if (TEST_BIT(EV_KEY, evbits)) {
+			wanted = 1;
+			if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)),
+				  keybits) >= 0 &&
+			    TEST_BIT(KEY_POWER, keybits))
+				is_power = 1;
+		}
+		if (TEST_BIT(EV_ABS, evbits))
+			wanted = 1; /* touch screen: activity only */
+		if (!wanted) {
+			close(fd);
+			continue;
+		}
+		add_input(fd, is_power, path);
+	}
+	closedir(d);
+}
+
+/* Discard everything pending on all inputs (used after resume). */
+static void drain_inputs(void)
+{
+	struct input_event ev[32];
+	int i;
+
+	for (i = 0; i < n_inputs; i++)
+		while (read(inputs[i].fd, ev, sizeof(ev)) > 0)
+			;
+}
+
+/*
+ * Read events from one device. Returns 1 if a power-key press was seen,
+ * -1 if the device went away, 0 otherwise. Any event counts as activity.
+ */
+static int handle_input(struct input_dev *in)
+{
+	struct input_event ev[64];
+	int power = 0;
+
+	for (;;) {
+		ssize_t n = read(in->fd, ev, sizeof(ev));
+		size_t i, cnt;
+
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			if (errno == EAGAIN)
+				break;
+			logmsg("read %s: %s", in->path, strerror(errno));
+			return -1;
+		}
+		if (n == 0)
+			return -1;
+		cnt = (size_t)n / sizeof(ev[0]);
+		if (cnt)
+			last_activity_ms = now_ms();
+		for (i = 0; i < cnt; i++) {
+			if (ev[i].type == EV_KEY && ev[i].code == KEY_POWER &&
+			    ev[i].value == 1) {
+				if (now_ms() < power_ignore_until_ms)
+					vlog("power key debounced");
+				else
+					power = 1;
+			}
+		}
+		if ((size_t)n < sizeof(ev))
+			break;
+	}
+	return power;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Activity file                                                             */
+
+/* Returns 1 if the activity file changed since the last call. */
+static int check_activity_file(void)
+{
+	struct stat sb;
+	int exists = stat(cfg.activity, &sb) == 0;
+	int changed = 0;
+
+	if (exists != activity_exists)
+		changed = 1;
+	else if (exists && (sb.st_mtim.tv_sec != activity_mtime.tv_sec ||
+			    sb.st_mtim.tv_nsec != activity_mtime.tv_nsec))
+		changed = 1;
+	activity_exists = exists;
+	if (exists)
+		activity_mtime = sb.st_mtim;
+	return changed;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Events FIFO                                                               */
+
+static void ensure_events_fifo(void)
+{
+	struct stat sb;
+
+	if (stat(cfg.events, &sb) == 0) {
+		if (!S_ISFIFO(sb.st_mode))
+			logmsg("%s exists but is not a FIFO", cfg.events);
+		return;
+	}
+	if (mkfifo(cfg.events, 0666) < 0 && errno != EEXIST)
+		vlog("mkfifo %s: %s", cfg.events, strerror(errno));
+	else
+		chmod(cfg.events, 0666); /* undo umask: any UI may read */
+}
+
+static void send_event(const char *line)
+{
+	int fd;
+	ssize_t n;
+
+	ensure_events_fifo();
+	fd = open(cfg.events, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) {
+		if (errno != ENXIO)
+			vlog("open %s: %s", cfg.events, strerror(errno));
+		else
+			vlog("no reader for event '%s'", line);
+		return;
+	}
+	do {
+		n = write(fd, line, strlen(line));
+	} while (n < 0 && errno == EINTR);
+	if (n < 0)
+		vlog("write %s: %s", cfg.events, strerror(errno));
+	close(fd);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Suspend / resume                                                          */
+
+static void do_suspend(const char *why)
+{
+	char path[PATH_MAX], val[40];
+	int remembered = st.frontlight;
+
+	logmsg("suspending (%s)", why);
+	st.state = PD_SUSPENDING;
+	write_status();
+	send_event("suspend\n");
+
+	if (fl_known)
+		fl_set_hw(0);
+	sync();
+
+	sys_path(path, sizeof(path), "/sys/power/state", NULL);
+	fmt(val, sizeof(val), "%s\n", cfg.suspend_state);
+	/* Blocks until the system resumes (or the kernel aborts suspend). */
+	if (write_file(path, val) < 0)
+		logmsg("suspend via %s failed: %s", path, strerror(errno));
+	else
+		logmsg("resumed");
+
+	/* Restore and reset. Pick up any frontlight change made meanwhile. */
+	if (fl_known) {
+		st.frontlight = remembered;
+		if (fl_set_hw(remembered) == 0)
+			fl_applied = remembered;
+	}
+	drain_inputs();
+	power_ignore_until_ms = now_ms() + POWER_DEBOUNCE_MS;
+	last_activity_ms = now_ms();
+	check_activity_file();
+	st.state = PD_AWAKE;
+	refresh_battery();
+	fl_check_control(0);
+	write_status();
+	send_event("wake\n");
+}
+
+/* ------------------------------------------------------------------------ */
+
+static void load_config(void)
+{
+	env_str(cfg.sysroot, sizeof(cfg.sysroot), "KINDLING_SYSROOT", "");
+	env_str(cfg.status, sizeof(cfg.status), "KINDLING_STATUS",
+		"/tmp/kindling-status");
+	env_str(cfg.frontlight_ctl, sizeof(cfg.frontlight_ctl),
+		"KINDLING_FRONTLIGHT", "/tmp/kindling-frontlight");
+	env_str(cfg.events, sizeof(cfg.events), "KINDLING_EVENTS",
+		"/run/kindling-events");
+	env_str(cfg.activity, sizeof(cfg.activity), "KINDLING_ACTIVITY",
+		"/run/kindling-activity");
+	env_str(cfg.input_dir, sizeof(cfg.input_dir), "KINDLING_INPUT_DIR",
+		"/dev/input");
+	env_str(cfg.power_dev, sizeof(cfg.power_dev), "KINDLING_POWER_DEV",
+		"");
+	env_str(cfg.suspend_state, sizeof(cfg.suspend_state),
+		"KINDLING_SUSPEND_STATE", "mem");
+	env_secs(&cfg.idle_ms, "KINDLING_IDLE_TIMEOUT", 600 * 1000LL);
+	env_secs(&cfg.poll_ms, "KINDLING_POLL_INTERVAL", 60 * 1000LL);
+	{
+		const char *v = getenv("KINDLING_IDLE_WHEN_PLUGGED");
+
+		cfg.idle_when_plugged = v && *v && strcmp(v, "0") != 0;
+	}
+	if (cfg.poll_ms <= 0)
+		cfg.poll_ms = 1000;
+}
+
+static void usage(void)
+{
+	fputs("usage: kindling-powerd [-v]\n"
+	      "  Power management daemon for Code Kindling. Configuration via\n"
+	      "  KINDLING_* environment variables (see README.md).\n",
+	      stderr);
+}
+
+static int setup_signals(void)
+{
+	sigset_t set;
+
+	signal(SIGPIPE, SIG_IGN);
+	sigemptyset(&set);
+	sigaddset(&set, SIGTERM);
+	sigaddset(&set, SIGINT);
+	sigaddset(&set, SIGHUP);
+	if (sigprocmask(SIG_BLOCK, &set, NULL) < 0)
+		return -1;
+	sig_fd = signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC);
+	return sig_fd < 0 ? -1 : 0;
+}
+
+/* Returns 1 if we should exit. */
+static int handle_signals(void)
+{
+	struct signalfd_siginfo si;
+	int quit = 0;
+
+	while (read(sig_fd, &si, sizeof(si)) == (ssize_t)sizeof(si)) {
+		if (si.ssi_signo == SIGHUP) {
+			logmsg("SIGHUP: rescanning inputs");
+			scan_inputs();
+			fl_check_control(1);
+		} else {
+			quit = 1;
+		}
+	}
+	return quit;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Idle suspend vs. charger                                                  */
+
+/* Idle timeout in effect now (-1 = none: plugged in, see pd_idle_timeout). */
+static long long idle_timeout(void)
+{
+	return pd_idle_timeout(cfg.idle_ms, st.charger_online,
+			       cfg.idle_when_plugged);
+}
+
+/*
+ * refresh_battery() + charger transitions: unplugging counts as activity, so
+ * a device left idle while plugged in does not suspend the moment the cable
+ * comes out; it gets a full idle timeout from then on.
+ */
+static void refresh_battery_tracked(void)
+{
+	int was_online = st.charger_online;
+
+	refresh_battery();
+	if (was_online != st.charger_online) {
+		logmsg("charger %s", st.charger_online ? "connected" :
+		       "disconnected");
+		if (!st.charger_online)
+			last_activity_ms = now_ms();
+	}
+}
+
+/*
+ * Called when the idle deadline passed. The charger state can be up to one
+ * poll interval old, so re-read it before suspending. Returns 1 if the idle
+ * suspend should go ahead.
+ */
+static int idle_recheck_charger(void)
+{
+	int was_online = st.charger_online;
+
+	if (cfg.idle_when_plugged)
+		return 1;
+	refresh_battery_tracked();
+	if (was_online != st.charger_online)
+		write_status();
+	return idle_timeout() >= 0 &&
+	       pd_idle_remaining(now_ms(), last_activity_ms,
+				 idle_timeout()) == 0;
+}
+
+int main(int argc, char **argv)
+{
+	struct pollfd pfd[MAX_INPUTS + 2];
+	long long next_refresh;
+	int i, opt;
+
+	while ((opt = getopt(argc, argv, "vh")) != -1) {
+		switch (opt) {
+		case 'v':
+			verbose = 1;
+			break;
+		case 'h':
+			usage();
+			return 0;
+		default:
+			usage();
+			return 2;
+		}
+	}
+
+	setvbuf(stderr, NULL, _IOLBF, 0);
+	load_config();
+	if (setup_signals() < 0) {
+		logmsg("signal setup failed: %s", strerror(errno));
+		return 1;
+	}
+	logmsg("starting (idle %llds%s, poll %llds, suspend '%s', sysroot '%s')",
+	       cfg.idle_ms / 1000,
+	       cfg.idle_when_plugged ? "" : " on battery only",
+	       cfg.poll_ms / 1000, cfg.suspend_state, cfg.sysroot);
+
+	ensure_events_fifo();
+	scan_inputs();
+	if (n_inputs == 0)
+		logmsg("no input devices found; power key unavailable");
+	fl_init();
+	check_activity_file();
+	refresh_battery();
+	st.state = PD_AWAKE;
+	write_status();
+
+	last_activity_ms = now_ms();
+	next_refresh = now_ms() + cfg.poll_ms;
+
+	for (;;) {
+		int nfds = 0, idx_inotify = -1, idx_inputs, timeout, r;
+		int power = 0, rescan = 0;
+		long long now = now_ms(), idle_rem;
+
+		pfd[nfds].fd = sig_fd;
+		pfd[nfds++].events = POLLIN;
+		if (inotify_fd >= 0) {
+			idx_inotify = nfds;
+			pfd[nfds].fd = inotify_fd;
+			pfd[nfds++].events = POLLIN;
+		}
+		idx_inputs = nfds;
+		for (i = 0; i < n_inputs; i++) {
+			pfd[nfds].fd = inputs[i].fd;
+			pfd[nfds++].events = POLLIN;
+		}
+
+		idle_rem = pd_idle_remaining(now, last_activity_ms,
+					     idle_timeout());
+		timeout = pd_min_timeout(next_refresh > now ?
+					 next_refresh - now : 0, idle_rem);
+		if (inotify_fd < 0)
+			timeout = pd_min_timeout(timeout, FALLBACK_REREAD_MS);
+
+		r = poll(pfd, (nfds_t)nfds, timeout);
+		if (r < 0 && errno != EINTR) {
+			logmsg("poll: %s", strerror(errno));
+			sleep(1); /* never spin, never exit */
+			continue;
+		}
+
+		if (r > 0 && (pfd[0].revents & POLLIN) && handle_signals())
+			break;
+		if (r > 0 && idx_inotify >= 0 && pfd[idx_inotify].revents)
+			handle_inotify();
+		if (inotify_fd < 0)
+			fl_check_control(0);
+
+		for (i = 0; r > 0 && i < n_inputs; i++) {
+			short re = pfd[idx_inputs + i].revents;
+			int h;
+
+			if (!re)
+				continue;
+			if (re & (POLLERR | POLLNVAL)) {
+				rescan = 1;
+				continue;
+			}
+			h = handle_input(&inputs[i]);
+			if (h < 0)
+				rescan = 1;
+			else if (h > 0 && inputs[i].is_power)
+				power = 1;
+		}
+		if (rescan) {
+			logmsg("input device lost, rescanning");
+			scan_inputs();
+		}
+
+		if (check_activity_file()) {
+			vlog("activity file touched");
+			last_activity_ms = now_ms();
+		}
+
+		now = now_ms();
+		if (now >= next_refresh) {
+			refresh_battery_tracked();
+			write_status();
+			next_refresh = now + cfg.poll_ms;
+			if (n_inputs == 0)
+				scan_inputs();
+		}
+
+		if (power) {
+			do_suspend("power key");
+			next_refresh = now_ms() + RESUME_REFRESH_MS(cfg.poll_ms);
+		} else if (pd_idle_remaining(now, last_activity_ms,
+					     idle_timeout()) == 0 &&
+			   idle_recheck_charger()) {
+			do_suspend("idle timeout");
+			next_refresh = now_ms() + RESUME_REFRESH_MS(cfg.poll_ms);
+		}
+	}
+
+	logmsg("exiting");
+	if (fl_known)
+		fl_set_hw(st.frontlight);
+	close_inputs();
+	return 0;
+}

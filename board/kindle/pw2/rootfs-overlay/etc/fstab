@@ -1,0 +1,11 @@
+# Code Kindling: runit stage 1 mounts everything explicitly (and tolerates
+# mounts inherited from the dual-boot switcher); this file documents the
+# layout and lets `mount /mnt/storage` work by hand.
+# <file system>  <mount pt>    <type>  <options>                                    <dump> <pass>
+proc             /proc         proc    nosuid,nodev,noexec                           0 0
+sysfs            /sys          sysfs   nosuid,nodev,noexec                           0 0
+devpts           /dev/pts      devpts  gid=5,mode=620                                0 0
+tmpfs            /dev/shm      tmpfs   mode=1777,nosuid,nodev                        0 0
+tmpfs            /run          tmpfs   mode=0755,nosuid,nodev,size=8m                0 0
+tmpfs            /tmp          tmpfs   mode=1777,nosuid,nodev,size=32m               0 0
+/dev/mmcblk0p4   /mnt/storage  vfat    noauto,rw,noatime,utf8,shortname=mixed,flush  0 0

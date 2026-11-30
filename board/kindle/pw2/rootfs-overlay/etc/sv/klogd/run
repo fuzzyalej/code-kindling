@@ -1,0 +1,4 @@
+#!/bin/sh
+# Forward kernel messages to syslogd.
+exec 2>&1
+exec klogd -n

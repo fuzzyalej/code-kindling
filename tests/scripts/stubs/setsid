@@ -1,0 +1,8 @@
+#!/bin/sh
+# Records only; the detached handoff is tested separately with KINDLING_DETACH=0.
+# STUB_SETSID_RUN=1: really run the command in the background (concurrency test).
+"$(dirname "$0")/_record" setsid "$@"
+if [ "${STUB_SETSID_RUN:-0}" = 1 ]; then
+    "$@" &
+fi
+exit 0

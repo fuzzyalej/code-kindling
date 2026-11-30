@@ -1,0 +1,11 @@
+#!/bin/sh
+# Host C compiler wrapper used when the host gcc is >= 15.
+# gcc 15+ defaults to C23, which breaks many older host packages that
+# Buildroot 2024.02 builds (m4, ncurses, ...: bool/true/false keywords,
+# unprototyped declarations).  Default to gnu17 unless a -std= is given.
+for a in "$@"; do
+	case "$a" in
+		-std=*) exec gcc "$@" ;;
+	esac
+done
+exec gcc -std=gnu17 "$@"

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Back off briefly if powerd died unexpectedly, so a crash loop does not
+# spin the CPU (runit restarts the service after this script exits).
+[ "$1" = 0 ] || sleep 2
+exit 0
