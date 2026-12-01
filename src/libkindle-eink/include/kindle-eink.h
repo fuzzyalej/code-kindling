@@ -90,6 +90,8 @@ typedef struct {
 /* Framebuffer                                                         */
 /* ------------------------------------------------------------------ */
 
+#define KINDLE_FB_RECENT 8 /* submissions remembered for kindle_fb_wait_recent */
+
 /* Fields are read-only for callers; use the functions below to draw. */
 typedef struct kindle_fb {
     int fd;            /* /dev/fb0, or -1 for memory framebuffers */
@@ -104,6 +106,11 @@ typedef struct kindle_fb {
     int is_mmap;       /* internal */
     uint32_t next_marker; /* internal: last marker handed out */
     kindle_refresh_record_t last_refresh;
+    /* internal: the last KINDLE_FB_RECENT submissions (marker, CLOCK_MONOTONIC
+     * ms), for kindle_fb_wait_recent */
+    uint32_t recent_marker[KINDLE_FB_RECENT];
+    long long recent_ms[KINDLE_FB_RECENT];
+    unsigned recent_next;
 } kindle_fb_t;
 
 /* Open the display framebuffer (/dev/fb0, or $KINDLE_FB_DEV).
@@ -151,6 +158,17 @@ uint32_t kindle_fb_refresh_ex(kindle_fb_t *fb, kindle_rect_t r,
  * Returns 0 on success (or nothing pending), -1 on ioctl error. */
 int kindle_fb_wait(kindle_fb_t *fb);
 int kindle_fb_wait_marker(kindle_fb_t *fb, uint32_t marker);
+/* Wait for marker only while it may still be running: when it was
+ * submitted less than max_age_ms ago (one of the last KINDLE_FB_RECENT
+ * submissions), block as kindle_fb_wait_marker (the ioctl returns at once
+ * for an update that has already completed); otherwise return at once
+ * without the ioctl, so a caller passing a bound >= the longest update it
+ * submits (e.g. 700 ms for GL16/GC16 page updates) never waits for a
+ * completed update and never blocks longer than that update still runs.
+ * Returns 0 waited (marker recorded in last_refresh.waited_marker /
+ * wait_count, also on memory framebuffers), 1 not waited (too old,
+ * unknown, or marker 0), -1 on ioctl error. */
+int kindle_fb_wait_recent(kindle_fb_t *fb, uint32_t marker, int max_age_ms);
 
 /* ------------------------------------------------------------------ */
 /* Touch input + gestures (kindle-touch.c)                             */
@@ -303,6 +321,37 @@ int kindle_fb_text_clip(kindle_fb_t *fb, int x, int y, const char *text,
  * subpart (WHATWG/Unicode practice: a truncated sequence is one U+FFFD,
  * a bad lead byte is one byte); never reads past the NUL. */
 uint32_t kindle_utf8_next(const char **s);
+
+/* ---- Sleep screen (kindle-sleep.c) ------------------------------------------
+ * Punk graffiti: one slogan of assets/sleep-slogans.txt in big figlet
+ * lettering (pre-rendered into kindle-sleep-art.h), drawn black on white
+ * with a built-in 1-bit 12x24 cell font (no FreeType, no font file). The
+ * launcher and the reader show the next slogan on every suspend; the
+ * rotation is shared through a small state file (the index of the slogan
+ * shown last, one decimal line). */
+
+/* Number of slogans (>= 1), and slogan i's text (NULL if out of range). */
+int kindle_sleep_count(void);
+const char *kindle_sleep_slogan(int i);
+
+/* The shared rotation file: $KINDLING_SLEEP_STATE if set, else
+ * ${KINDLING_STORAGE:-/mnt/storage}/kindling/sleep-slogan. 0, or -1 if it
+ * does not fit in buf. */
+int kindle_sleep_state_path(char *buf, size_t n);
+
+/* Advance the rotation and return the index to show now: the one after the
+ * index in state_path (NULL = kindle_sleep_state_path()), written back
+ * atomically (temp file + rename). The file wins, so the launcher and the
+ * reader take turns in one rotation. A missing or unreadable file continues
+ * from the index this process returned last (0 at first), so the rotation
+ * still advances when the file cannot be written. The directory is never
+ * created (storage not mounted: nothing is written). Never fails: always
+ * 0 .. kindle_sleep_count() - 1. */
+int kindle_sleep_next(const char *state_path);
+
+/* Draw the sleep screen of slogan `slogan` (taken modulo the count) into
+ * fb, centred. No refresh: the caller refreshes the whole screen (GC16). */
+void kindle_sleep_draw(kindle_fb_t *fb, int slogan);
 
 #ifdef __cplusplus
 }

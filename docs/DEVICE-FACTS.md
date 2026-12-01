@@ -55,6 +55,8 @@ Stock FW 5.12.2.2 booted with the USB escape, USBNetwork on.
 | busybox timeout | `timeout -t 2 -s KILL` kills the shell under it after 2 s, rc 137 | the hook's 45 s bound |
 | Stock boot milestones (`/tmp/milestones`) | system_setup done `sys99` 13.3 s, X start/ready 15.6/21.0 s, framework start 33.4 s, `framework_ready` (bridge hook) 71.7 s | early boot timing |
 | eips | `/usr/sbin/eips -f -g` draws `opt/amazon/low_level_screens/splash.png` and our `kindling/splash.png` upright and not inverted (rc 0, `update_mode=FULL, wave_mode=2 inverted=0`; checked by eye). Not on an ssh shell's PATH | early splash (Q6) |
+| `/var/local/eink/images` | `splash.png`, `critbatt.png`, `splash_bar.png` are **symlinks** to `/opt/amazon/low_level_screens/<same name>` (2026-12-01), so f_display's "localized" splash.png is p1's file, not an override. A real, distinct file there (or any `splash.raw{,.gz}`) still wins. Stock busybox 1.28.3 `readlink` has `-f` (usage text decoded from the p1 dump, not run) | boot splash swap, early splash restore |
+| Boot splash swap (2026-12-01) | `scripts/install-boot-splash.sh` from stock USBNetwork: p1 `low_level_screens/splash.png` = ours (md5 6c9ce852…, 777339 B), Amazon's kept as `splash.png.amazon` (md5 a0208c77…), `/` back to ro; re-run printed "already installed". Next early boot (emergency.sh 2bcd6b8): `kindling/splash.png is already on screen (identical to …splash.png): no redraw` at 13.6 s, stage 1 DU row update, stage 2 at 15.2 s. Sleep screen: graffiti slogans in image 4d25da6 | install-boot-splash.sh, early splash |
 | Gate rehearsal (`rehearse-early-gate.sh`) | 39 pass, 0 fail with dummy jobs on the real init: `start on starting X` holds X in start/starting (pre-start not run); `stop --no-wait` while held → stop/starting → stop/waiting, no pre-/post-start ("started" never happens); start again after a held stop works; the timeout's SIGKILL releases the held job (21 s with a 20 s timeout); the holder stopping the target from inside then exiting → stop/waiting, no pre-start; 450 status calls in the stop transition never printed nothing; `.conf.tmp` ignored, renamed `.conf` loaded by inotify; cleanup left no files and / ro | early boot (Q1-Q4) |
 
 ## Early boot on the device (2026-11-30, staged plan steps 3-7)
@@ -69,3 +71,99 @@ Hook installed on p1 (`/etc/upstart/kindling-early.conf`, md5 48a0726a55e5d99289
 | 6. USB cable in at boot (twice) | `USB/charger connected at boot (max77696-charger/online=1)` at `up=12.84`: the charger reads 1 by 12.8 s (Q5); deleting and recreating `kindling/boot.flag` from the USB drive works |
 | 7. happy path | hook 12.9-13.5 s, e2fsck clean, pre-flight ok, the hook stops system_setup while holding it (`stop --no-wait` rc 0 → `stop/starting` → `stop/waiting`), runit stage 1 at 14.4-14.8 s, **stage 2 at 14.8-15.3 s (late path: ~77 s)**. system_setup, devcap, dbus, x, lab126_gui, framework, volumd all `stop/waiting`; no dbus-daemon/Xorg/cvm/lipc-daemon/pillowd/volumd/wifid (stock udevd runs: it starts before the hook). governor `ondemand`. Splash: `splash already up, 5 step row(s) updated (DU)` (eips left our exact pixels: no second flash). Memory 33 MB used (late path 37.5 MB). SSH over WiFi key-only within ~30 s of power-on. Update applied inside the early hook (rootfs.ext3.new → trial → cleared). User view: Kindle logo twice (~2 s each), ASCII splash ~2 s, launcher; no Amazon progress bar or stock UI |
 | WiFi cold start (Q7) | first early boots: associated but every 4-way handshake failed (`WRONG_KEY`; stored PSK verified correct). Cause: wpa_supplicant started the moment wlan0 appeared, before the AR6003 firmware's WMI was ready (`ath6kl: wmi is not ready` 0.3 s later, firmware banner `ar6003 hw 2.1.1 sdio fw 3.4.0.225.3.SMARTPHONE api 4` 0.5 s later); it kept failing until restarted. Reproduced by unloading the driver and letting the service load it. Fix (583ee1a): load ath6kl_sdio with stock wifim's parameters (`recovery_enable=1 suspend_mode=1 board_data_file=/opt/ar6k/target/AR6003/hw2.1.1/bin/AR6003_wfo_calfile.bin`), wait for the firmware banner + 2 s, then start wpa_supplicant: COMPLETED on the first handshake at boot |
+
+## kindling-reader spike (MuPDF 1.22) (2026-11-30)
+
+`tests/on-device/reader-spike.c` + `reader-spike-run.sh`, 60 runs from
+`/mnt/storage/kindling/spike/`. Runs 1–59 use `reader-spike-bundled`
+(static, MuPDF 1.22.0 with its bundled third-party libs); run 60 uses the
+rootfs `libmupdf.so` (Buildroot `BR2_PACKAGE_MUPDF`). Launcher stopped. Times in ms
+(CLOCK_MONOTONIC), 758×1024 gray pixmap, 20 turns per run. EPUB runs use
+`fontface-justify.css` / `fontface-ragged.css` (Literata via `@font-face`)
+unless marked Charis (no `@font-face`: builtin Charis SIL). Justify and
+ragged gave the same numbers within noise, so they are merged below.
+War and Peace (PG #2600, EPUB 3, 368 spine items, ~567k words) starts at
+`--start-chapter 3 --start-page 1`.
+
+| Book, mode, size | open | first page | turn median / max | chapter layout max | pages | paginate (s) | VmHWM (MB) |
+|------|------|------|------|------|------|------|------|
+| War and Peace, GL16, 36 | 40–48 | 112–123 | 30 / 111 | 162; **1 294** (run 49, first W&P run) | 7 219 | 23.7–25.2 | 51.0 |
+| War and Peace, REAGL, 36 | 51–55 | 112 | 30–31 / 107 | 162 | 7 219 | 23.7 | 51.0 |
+| War and Peace, GL16, 52 | 53–58 | 104 | 17.5 / 26 | 163–170 | 20 633 | 23.7–23.9 | 51.0 |
+| War and Peace, REAGL, 52 | 52–54 | 103 | 17.5 / 24 | 161–163 | 20 633 | 23.5–23.8 | 51.0 |
+| War and Peace, GL16, 36, `--store-mb 24` | 43 | 113 | 31 / 110 | 162 | 7 219 | 23.7 | **33.4** |
+| War and Peace, GL16, 36, Charis (control) | 53–58 | 59–64 | 23–24 / 62 | 262–268 | 6 833 | 9.0–9.2 | 47.8 |
+| War and Peace, GL16, 36, rootfs libmupdf (run 60) | 55 | 200 | 33 / 113 | 171 | 7 219 | 25.2 | 52.2 |
+| long.epub (40 × 4 000 words), 36 | 5.2–5.8 | 237–247 | 15.3–15.5 / 19 | 214–461 | 2 573 | 6.8–9.5 | 18.5 |
+| long.epub, 52 | 5.3 | 237–239 | 6.7–6.9 / 9 | 215–304 | 7 861 | 6.8–7.0 | 18.5 |
+| long.epub, 36, Charis | 5.3 | 105–106 | 10 / 23 | 88–106 | 2 452 | 1.8–2.0 | 15.2 |
+| small.epub, 36 / 52 | 2.3–2.5 | 122–145 | 15 / 7 | 94–101 | 41 / 119 | 0.1 | 6.7 |
+| small.epub, 36, Charis | 2.3 | 76 | 10 / 44 | – | 39 | – | 3.5 |
+| notoc.epub, 36 / 52 | 1.8–2.2 | 88–101 | 15 / 7 | 66 (52) | 20 / 60 | 0.07 | 6.6 |
+| doc.pdf (3 Letter pages) | 1.4–2.4 | 20–26 | 2 / 2 | – | 3 | – | 3.5 |
+| comic.cbz (600×900 PNG) | 1.0 | 152–159 | 172 / 173 | – | 3 | – | 3.4 |
+| big.cbz (one 4000×6000 PNG) | 0.5–1.6 | 845–886 | – | – | 1 | – | 49.1 |
+| brokenpage.cbz | 1.0 | 151 | page 2: `turn_error=…premature end of data in png image`, the run continues | – | 3 | – | 3.4 |
+| broken.epub (truncated zip) | `error=cannot find end of central directory`, exit 1 | | | | | | 1.3 |
+
+`layout_ms` (`fz_layout_document`) was 0.0–0.1 for every book: no
+whole-book layout on open.
+
+| Item | Value | Used by |
+|------|-------|---------|
+| Refresh, submit | blit + `MXCFB_SEND_UPDATE` returned: median 3.6–3.7 ms for a full 758×1024 page (1.5 ms for CBZ), max 3.7–12 ms, rare outliers up to 33 ms | reader turn path |
+| Refresh, until update-complete | GL16 483–486 ms; REAGL 529 ms (size 36 text), 522 ms (size 52), 514 ms (PDF), 505 ms (CBZ); first page GC16 489–493 ms | reader |
+| Fonts | MuPDF 1.22's EPUB engine never calls the `fz_install_load_system_font_funcs` callback (no `font_request=` at all). `@font-face { src: url(/absolute/path.ttf) }` in the user CSS works: start page `page_fonts=Literata Regular:326` | reader fonts |
+| Literata cost | layout through HarfBuzz with Literata is ~2.6× Charis: War and Peace paginate 23.7 s vs 9.1 s, first page 112 vs 60 ms, turn 30 vs 24 ms | reader (no whole-book pagination) |
+| Hyphenation | 1.22 ignores `hyphens: auto`; it only breaks at soft hyphens (`&shy;`). Justified text is unhyphenated | reader CSS |
+| `fz_bookmark` (EPUB) | a raw `fz_html_flow *` into the cached chapter layout. Lookup lays out every chapter: War and Peace relayout + lookup 10.4–23.7 s; at size 36 with Literata the mark fails even in the *same* layout (`-1,-1`); small.epub fails at the empty chapter. Not usable for saved positions | reader positions |
+| Gutenberg chapter openings | `div.chapter { page-break-before: always }` as each chapter's first box makes page 0 of every chapter blank (1 blank page per 20 turns in War and Peace) | reader (skip blank pages?) |
+| Rootfs libmupdf (Buildroot, `USE_SYSTEM_LIBS`, harfbuzz 8.3.1 + freetype 2.13.3) | EPUB text with the builtin fonts is laid out as garbage: invisible text, War and Peace 32 494 pages, small.epub 137 (reproduced on the host with qemu-arm). With Literata via `@font-face` it renders correctly (run 60). PDF text is fine | Task 2 (bundled build) |
+| Rootfs with MuPDF | +51.8 MB (`du -sk output/target` 103 252 → 155 024): `libmupdf.so` 48 MB (no SONAME), harfbuzz + harfbuzz-subset 2.3 MB, jpeg/turbojpeg 0.6, gumbo 0.35, openjp2 0.33, lcms2 0.33 (unused by MuPDF), mutool + muraster 0.38. 33.3 MB free on `/` | Task 2 |
+| `/mnt/storage` | mounted `noexec`: the spike ran after `mount -o remount,exec /mnt/storage` (reverts on reboot) | dev workflow |
+| Idle suspend during long runs | powerd idle-suspended the device once mid-run with the launcher stopped; touching the activity file every 30 s prevented it | dev workflow |
+
+GATE (War and Peace, size 36):
+
+| Check | Verdict |
+|------|------|
+| G1 open | **PASS**: open 40–55 + layout 0 + first page 112–123 ms ≈ 0.18 s (≤ 2 000); small.epub ≈ 0.13 s, within 1 000 ms |
+| G2 turn | **PASS on tap-to-visible-change** (render 30 ms median + submit 3.6 ms = ~34 ms; max 111 + 8 ms at a chapter crossing). The plan's literal formula (`turn_ms_median + refresh_ms_median` ≤ 300) is 30 + 486 = 516 ms and fails: the update-complete wait is panel time, not on the turn path, so the criterion was redefined as tap → submit |
+| G3 chapter crossing | **PASS with a note**: 161–171 ms in 9 of 10 War and Peace runs; one 1 294 ms (run 49, the first War and Peace run: cold page cache); long.epub up to 461 ms |
+| G4 memory | **PASS**: VmHWM 51.0 MB with the default store, 33.4 MB with `--store-mb 24` (≤ 64 MB) |
+| G5 text | **PASS** via `@font-face` (Literata on the page, checked by eye). No hyphenation in 1.22; the owner chose ragged-right after comparing on the panel |
+| G6 size | **FAIL**: 33.3 MB free (< 40 MB) before the reader's fonts are added |
+
+Decisions:
+
+| Decision | Value |
+|------|------|
+| Turn refresh mode | GL16 (completes ~40 ms sooner than REAGL; no visible reason to prefer REAGL) |
+| Text setting | ragged-right (`text-align: left`), no hyphenation |
+| Font mechanism | `@font-face` rules with absolute paths in the user CSS |
+| MuPDF version | stays 1.22.0 (G1, G3 and G5 pass without a bump) |
+| Store | `RD_STORE_MB_DEFAULT` = 24 |
+| MuPDF build (Task 2) | br2-external package building MuPDF 1.22 with its bundled third-party libs (the system harfbuzz/freetype build garbles text in the builtin fonts that publisher CSS can still hit); drop CJK/Noto and most builtin fonts, keep what PDFs need (Base14); install no apps; `BR2_PACKAGE_MUPDF` off |
+| Noto | dropped (with CJK), Base14 kept |
+| Size added | +51.8 MB with Buildroot's package; to be re-measured after Task 2's trimmed build |
+| Positions | own format (e.g. chapter index + offset within the chapter), designed in Task 5/7; not `fz_bookmark` |
+| Blank pages | the reader should consider skipping fully blank pages (note only) |
+
+## kindling-reader on the device (2026-11-30, image a7a521d)
+
+Checked by the owner on the panel, with `KINDLING_DEBUG=1` logs from the device:
+
+| Check | Result |
+|------|------|
+| Open, turns, menu, sizes 28–52, Literata/Inter, Contents jump, reopen on the same page, Library | work; owner: "everything works flawlessly" |
+| Fast turns | first build (262c71a): text of several pages overlapped (a GL16 submitted over one still running, ~490 ms). Fixed: queued taps are netted into one turn (`turn: 3 gestures -> +3`), and a turn waits for the last submitted update if it is <700 ms old |
+| Progress mark | first build: invisible (2 px at `h-4`, under the bezel). Now 3 px, KINDLE_GRAY(9), top 24 px above the bottom edge: visible and faint |
+| Margins | 56/64/80 px read as too wide at 52 px; now 32 (sides) / 40 (top) / 56 (bottom), layout version 2. War and Peace's 20 % body margin sits in `@media screen`, which MuPDF 1.22 ignores |
+| Position label | one format: `Chapter 4 · 12%`, plus ` · page 50 of 6386` once the count for the current size+face exists |
+| In-book links | War and Peace's own contents page: a tap follows the link (`link: …#link2HCH0001 -> 2/2`); unresolvable links fall back to the tap zones |
+| Page count (helper) | War and Peace: 368 chapters, 4 683 pages at 32 px in 23.4–26.5 s; Frankenstein: 488 pages in 3.4 s. Re-counted per size/face, then cached |
+| Memory | reader VmHWM 6.7 MB (War and Peace, one chapter laid out); `--paginate` helper 18.6 MB at 8 s |
+| Idle CPU | 0 ticks in 20 s with a page shown (after the count finished) |
+| Sleep/wake | sleep screen from the reader; wake redraws a clean page. Power-key sleep used to wake at once (all UIs): the PMIC onkey-release IRQ fired inside the kernel's suspend, stretched to ~0.45 s by the sleep screen's GC16 still in flight. Fixed in kindling-powerd: suspend on release, 1 s settle (`KINDLING_SUSPEND_DELAY_MS`), key-up check. After the fix: `irq pending` count 0, `onkey_press`/`onkey_rel` 3/3 |
+| Formats | EPUB, PDF, CBZ, FB2, XPS open in the reader; `broken.epub` shows "Cannot open book" (exit 2, "cannot find end of central directory") |
+| Refresh | GL16 turns + GC16 every 6th kept; the owner accepted the turn effect (REAGL not needed) |

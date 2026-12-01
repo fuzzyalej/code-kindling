@@ -7,7 +7,7 @@
  * ----------------
  *   - Battery / charger monitoring  -> status file (for the launcher)
  *   - Frontlight control            <- control file (written by settings)
- *   - Suspend-to-RAM on power key press or idle timeout, and resume handling
+ *   - Suspend-to-RAM on power key release or idle timeout, and resume handling
  *
  * ===========================================================================
  * Status file  ($KINDLING_STATUS, default /tmp/kindling-status)
@@ -46,7 +46,9 @@
  * opening the FIFO O_WRONLY|O_NONBLOCK for each event; if nobody is reading
  * (ENXIO) the event is dropped. Lines:
  *
- *     suspend\n   about to suspend (informational, no acknowledgement)
+ *     suspend\n   about to suspend (informational, no acknowledgement);
+ *                 /sys/power/state is written KINDLING_SUSPEND_DELAY_MS
+ *                 later so the UI's sleep screen refresh can finish.
  *     wake\n      resumed (or a suspend attempt returned); the launcher
  *                 should do a full e-ink refresh.
  *
@@ -78,6 +80,9 @@
  *                           suspends)
  *   KINDLING_POLL_INTERVAL  battery refresh secs (60; fractional ok)
  *   KINDLING_SUSPEND_STATE  string written to /sys/power/state ("mem")
+ *   KINDLING_SUSPEND_DELAY_MS  settle time between the "suspend" event and
+ *                           the /sys/power/state write, so the UI's sleep
+ *                           screen refresh finishes first (1000; 0..5000)
  *   KINDLING_INPUT_DIR      input device dir     (/dev/input)
  *   KINDLING_POWER_DEV      explicit power-key event device; opened in
  *                           addition to the scan, without capability checks
@@ -111,6 +116,12 @@
 
 #define MAX_INPUTS 16
 #define POWER_DEBOUNCE_MS 2000
+/* Released after a longer hold: not a "sleep" tap (long hold = reboot). */
+#define POWER_LONG_HOLD_MS 3000
+/* Max wait for the key to come up before writing /sys/power/state. */
+#define POWER_UP_WAIT_MS 3000
+#define SUSPEND_DELAY_DEFAULT_MS 1000
+#define SUSPEND_DELAY_MAX_MS 5000
 #define FALLBACK_REREAD_MS 1000
 /* Fuel-gauge values can be stale right after resume: re-read soon. */
 #define RESUME_REFRESH_MS(poll) ((poll) < 5000 ? (poll) : 5000)
@@ -143,6 +154,7 @@ struct config {
 	char suspend_state[32];
 	long long idle_ms;
 	long long poll_ms;
+	long long suspend_delay_ms;
 	int idle_when_plugged;
 };
 
@@ -161,6 +173,14 @@ static int sig_fd = -1;
 
 static long long last_activity_ms;
 static long long power_ignore_until_ms;
+/*
+ * Power key pressed (outside the debounce window) and not yet released.
+ * The suspend starts on the release: the PMIC's onkey-release interrupt is
+ * a wake source, so a release landing inside the kernel's suspend would
+ * abort it or wake the device straight away.
+ */
+static int power_armed;
+static long long power_down_ms;
 static struct timespec activity_mtime;
 static int activity_exists;
 
@@ -619,7 +639,10 @@ static void scan_inputs(void)
 	closedir(d);
 }
 
-/* Discard everything pending on all inputs (used after resume). */
+/*
+ * Discard everything pending on all inputs (used after resume). Also
+ * disarms the power key, so the release of the wake press never suspends.
+ */
 static void drain_inputs(void)
 {
 	struct input_event ev[32];
@@ -628,11 +651,36 @@ static void drain_inputs(void)
 	for (i = 0; i < n_inputs; i++)
 		while (read(inputs[i].fd, ev, sizeof(ev)) > 0)
 			;
+	power_armed = 0;
 }
 
 /*
- * Read events from one device. Returns 1 if a power-key press was seen,
- * -1 if the device went away, 0 otherwise. Any event counts as activity.
+ * 1 if EVIOCGKEY reports KEY_POWER down on any power-key device. 0 if it is
+ * up, or if no device answers the ioctl (e.g. the FIFO stand-in of the host
+ * tests): then we cannot tell and go ahead.
+ */
+static int power_key_down(void)
+{
+	unsigned long keys[NLONGS(KEY_MAX + 1)];
+	int i;
+
+	for (i = 0; i < n_inputs; i++) {
+		if (!inputs[i].is_power)
+			continue;
+		memset(keys, 0, sizeof(keys));
+		if (ioctl(inputs[i].fd, EVIOCGKEY(sizeof(keys)), keys) < 0)
+			continue;
+		if (TEST_BIT(KEY_POWER, keys))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Read events from one device. Returns 1 if a power-key release completed a
+ * suspend request (press outside the debounce window, released within
+ * POWER_LONG_HOLD_MS), -1 if the device went away, 0 otherwise. Any event
+ * counts as activity.
  */
 static int handle_input(struct input_dev *in)
 {
@@ -657,10 +705,25 @@ static int handle_input(struct input_dev *in)
 		if (cnt)
 			last_activity_ms = now_ms();
 		for (i = 0; i < cnt; i++) {
-			if (ev[i].type == EV_KEY && ev[i].code == KEY_POWER &&
-			    ev[i].value == 1) {
-				if (now_ms() < power_ignore_until_ms)
+			long long t;
+
+			if (!in->is_power || ev[i].type != EV_KEY ||
+			    ev[i].code != KEY_POWER)
+				continue;
+			t = now_ms();
+			if (ev[i].value == 1) {
+				if (t < power_ignore_until_ms) {
 					vlog("power key debounced");
+				} else {
+					vlog("power key down");
+					power_armed = 1;
+					power_down_ms = t;
+				}
+			} else if (ev[i].value == 0 && power_armed) {
+				power_armed = 0;
+				if (t - power_down_ms > POWER_LONG_HOLD_MS)
+					logmsg("power key held %lld ms, not suspending",
+					       t - power_down_ms);
 				else
 					power = 1;
 			}
@@ -735,27 +798,72 @@ static void send_event(const char *line)
 /* ------------------------------------------------------------------------ */
 /* Suspend / resume                                                          */
 
+static void sleep_ms(long long ms)
+{
+	struct timespec ts;
+
+	if (ms <= 0)
+		return;
+	ts.tv_sec = (time_t)(ms / 1000);
+	ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+	while (nanosleep(&ts, &ts) < 0 && errno == EINTR)
+		;
+}
+
+/*
+ * Wait until the power key is up (bounded). Returns 0 if it is up (or its
+ * state is unknown), -1 if it was still held after POWER_UP_WAIT_MS.
+ */
+static int wait_power_key_up(void)
+{
+	long long deadline = now_ms() + POWER_UP_WAIT_MS;
+
+	if (!power_key_down())
+		return 0;
+	vlog("power key down, waiting for release before suspend");
+	while (now_ms() < deadline) {
+		sleep_ms(50);
+		if (!power_key_down())
+			return 0;
+	}
+	return -1;
+}
+
 static void do_suspend(const char *why)
 {
 	char path[PATH_MAX], val[40];
 	int remembered = st.frontlight;
+	long long settle_until;
 
+	power_armed = 0;
 	logmsg("suspending (%s)", why);
 	st.state = PD_SUSPENDING;
 	write_status();
 	send_event("suspend\n");
+	settle_until = now_ms() + cfg.suspend_delay_ms;
 
 	if (fl_known)
 		fl_set_hw(0);
 	sync();
 
+	/*
+	 * Let the UI's sleep screen refresh finish: the EPDC driver's suspend
+	 * waits for an update in flight, which stretches the kernel's device
+	 * suspend phase (and its window for wakeup interrupts) to ~0.45 s.
+	 */
+	sleep_ms(settle_until - now_ms());
+
 	sys_path(path, sizeof(path), "/sys/power/state", NULL);
 	fmt(val, sizeof(val), "%s\n", cfg.suspend_state);
-	/* Blocks until the system resumes (or the kernel aborts suspend). */
-	if (write_file(path, val) < 0)
+	if (wait_power_key_up() < 0) {
+		/* Long hold: reboot territory, never suspend mid-hold. */
+		logmsg("power key held, suspend cancelled");
+	} else if (write_file(path, val) < 0) {
+		/* Blocks until the system resumes (or the kernel aborts). */
 		logmsg("suspend via %s failed: %s", path, strerror(errno));
-	else
+	} else {
 		logmsg("resumed");
+	}
 
 	/* Restore and reset. Pick up any frontlight change made meanwhile. */
 	if (fl_known) {
@@ -795,6 +903,16 @@ static void load_config(void)
 		"KINDLING_SUSPEND_STATE", "mem");
 	env_secs(&cfg.idle_ms, "KINDLING_IDLE_TIMEOUT", 600 * 1000LL);
 	env_secs(&cfg.poll_ms, "KINDLING_POLL_INTERVAL", 60 * 1000LL);
+	{
+		const char *v = getenv("KINDLING_SUSPEND_DELAY_MS");
+		int ms;
+
+		cfg.suspend_delay_ms = SUSPEND_DELAY_DEFAULT_MS;
+		if (v && pd_parse_int(v, 0, SUSPEND_DELAY_MAX_MS, 1, &ms) == 0)
+			cfg.suspend_delay_ms = ms;
+		else if (v)
+			logmsg("ignoring invalid KINDLING_SUSPEND_DELAY_MS=%s", v);
+	}
 	{
 		const char *v = getenv("KINDLING_IDLE_WHEN_PLUGGED");
 
@@ -918,10 +1036,11 @@ int main(int argc, char **argv)
 		logmsg("signal setup failed: %s", strerror(errno));
 		return 1;
 	}
-	logmsg("starting (idle %llds%s, poll %llds, suspend '%s', sysroot '%s')",
+	logmsg("starting (idle %llds%s, poll %llds, suspend '%s' after %lld ms, sysroot '%s')",
 	       cfg.idle_ms / 1000,
 	       cfg.idle_when_plugged ? "" : " on battery only",
-	       cfg.poll_ms / 1000, cfg.suspend_state, cfg.sysroot);
+	       cfg.poll_ms / 1000, cfg.suspend_state, cfg.suspend_delay_ms,
+	       cfg.sysroot);
 
 	ensure_events_fifo();
 	scan_inputs();

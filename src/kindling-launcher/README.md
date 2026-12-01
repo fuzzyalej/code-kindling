@@ -3,7 +3,7 @@
 `kindling-launcher` is the Code Kindling user interface for the Kindle
 Paperwhite 2 (758x1024, 8bpp e-ink, touch). It draws a status bar, a
 library (home) screen, a file manager and the settings screens straight to the
-framebuffer with libkindle-eink. Tapping a book runs KOReader.
+framebuffer with libkindle-eink. Tapping a book runs kindling-reader (EPUB, PDF, CBZ, FB2, XPS) or KOReader (the rest).
 
 It runs as the runit service `/etc/sv/kindling-launcher`. Logs go to stdout.
 
@@ -33,11 +33,12 @@ Tests live in `tests/launcher/`:
 |---|---|
 | `test_launcher` | string/size/uptime formatting, pagination, formats, powerd status parsing, `/proc/net/wireless`, settings.conf, library scan (depth, skips, symlinks, non-UTF-8, long names, limit), layout and hit testing |
 | `test_koreader` | launch with a fake KOReader: argv/cwd/env, missing install, exec failure (127), signal, the exit-85 restart loop, crash.log trimming (before every start and after exit), removal of OTA leftovers |
+| `test_reader_launch` | the routing table (`reader_handles`), launch with a fake kindling-reader: argv, exit codes 2/3, signal (139), exec failure (127), missing/non-executable binary, error texts |
 | `test_wpa` | SHA-1, HMAC-SHA1, PBKDF2 (RFC 6070, IEEE 802.11i), SSID/PSK escaping, network blocks, conf de-duplication, wifi.txt parser, wpa_cli output parsers, cross-check against the host's `wpa_passphrase` |
 | `test_wifi` | `kl_run()` (no shell, output capture, timeout, exec failure); wpa_cli command sequences and the full wifi.txt import, using the stubs in `stubs/` |
 | `test_fsops` | path confinement (`..`, symlink escapes, protected `kindling/`), listing, New Folder naming, recursive delete |
 | `test_system` | frontlight sources and priority, settings.conf + powerd restart, `sv` status/up/down, system info, boot flag, frontlight hit testing |
-| `test_loop.sh` | the real event loop. The whole launcher is linked against a mock-fb libkindle-eink and fed `struct input_event` through a FIFO. It checks the activity file, tap → KOReader launch, suspend/wake lines, long-press → Delete, the protected folder, and SIGTERM |
+| `test_loop.sh` | the real event loop. The whole launcher is linked against a mock-fb libkindle-eink and fed `struct input_event` through a FIFO. It checks the activity file, tap → kindling-reader (EPUB) / KOReader (MOBI) launch, the reader's "Cannot open book" dialog, suspend/wake lines, long-press → Delete, the protected folder, and SIGTERM |
 
 `render.sh` builds fixture storage, a fake sysfs and stub tools, then runs
 `kindling-launcher --render-screens DIR` to dump every screen and dialog as
@@ -68,7 +69,7 @@ PGM (plus PNG when ImageMagick is installed) for visual review.
 **Home** lists every readable book under `/mnt/storage` and
 `/mnt/storage/documents`, sorted by name without regard to case:
 
-- Formats: epub, pdf, cbz, cbr, djvu, txt, mobi/prc, fb2, azw, azw3.
+- Formats: epub, pdf, cbz, cbr, djvu, txt, mobi/prc, fb2, azw, azw3, xps/oxps.
 - Scanning goes up to 3 levels deep.
 - Skipped: hidden entries, `*.sdr`, and the top-level `kindling/`, `system/`,
   `extensions/` and `koreader/` folders.
@@ -101,6 +102,7 @@ there.
 | `KINDLING_ACTIVITY` | `/run/kindling-activity` | touched on every gesture |
 | `KINDLING_FONT` | `/usr/share/kindling/fonts/DejaVuSans.ttf`, then `/usr/share/fonts/dejavu/DejaVuSans.ttf` | UI font |
 | `KINDLING_KOREADER` | `/opt/koreader` | KOReader install |
+| `KINDLING_READER` | `/usr/bin/kindling-reader` | our reader binary |
 | `KINDLING_WPA_CONF` | `<storage>/kindling/wpa_supplicant.conf` (falls back to `/etc/wpa_supplicant/wpa_supplicant.conf`, logged, if `<storage>/kindling` is missing) | the config wpa_supplicant uses (`/etc/sv/wpa_supplicant/run`) |
 | `KINDLING_RELEASE` | `/etc/kindling-release` | version shown in Settings and `--version` (`git:` line), else the compile-time `KINDLING_VERSION` |
 | `KINDLING_WPA_CLI` / `KINDLING_WPA_CTRL` / `KINDLING_WIFI_IFACE` | `wpa_cli` / `/var/run/wpa_supplicant` / `wlan0` | |
@@ -113,7 +115,10 @@ there.
 
 - **Events FIFO.** The launcher opens it `O_RDWR|O_NONBLOCK`, so it never
   sees EOF, and polls it alongside the touchscreen.
-  - `suspend` draws a "Sleeping" screen (GC16).
+  - `suspend` draws the graffiti sleep screen (GC16): the next slogan of
+    `assets/sleep-slogans.txt`, a different one on every suspend; the
+    rotation is shared with the reader (libkindle-eink README, "Sleep
+    screen").
   - `wake` drops the touches that woke the device and redraws everything with
     GC16.
   - While KOReader runs, the FIFO isn't read. Queued lines are discarded once
@@ -168,6 +173,29 @@ PID 1, so a plain `reboot` only signals upstart.
   exits, and runit restarts it.
 - If the touchscreen goes away, the launcher keeps running and reopens it
   every few seconds.
+## Tapping a book
+
+The format (by extension) decides which program opens the book:
+
+| format | opened by |
+|---|---|
+| EPUB, PDF, CBZ, FB2, XPS (`xps`, `oxps`) | `/usr/bin/kindling-reader BOOK` |
+| CBR, DJVU, MOBI/PRC, AZW, AZW3, TXT | KOReader |
+
+If `kindling-reader` is missing or not executable, the launcher logs it and
+uses KOReader instead. Both are started the same way: "Opening…" notice, the
+touchscreen is closed, the program runs, then the framebuffer is mapped again,
+the screen is fully redrawn and the touchscreen is reopened. Only KOReader gets
+the exit-85 restart loop; the reader has no restart code.
+
+If the reader exits non-zero, the "Cannot open book" dialog says
+`kindling-reader could not open: <name>` plus a reason: exit 2 (damaged or
+unsupported file, the reader opens the document before it touches the
+display, so the launcher's "Opening…" screen is still up and gets redrawn),
+exit 3 (display), 127 (can't exec), or a signal (128+n). A dialog
+("KOReader failed to open: …") also appears when KOReader fails. There is no "Open with
+KOReader" entry.
+
 ## KOReader
 
 `scripts/fetch-koreader.sh` downloads the latest stable `koreader-kindlepw2-*.zip`
@@ -288,7 +316,7 @@ with human-readable sizes and the book format.
 
 - Tap a folder to open it. Tap `..` to go up. You can never go above the storage
   root.
-- Tap a book to open it in KOReader. Tapping any other file explains why it
+- Tap a book to open it (see Tapping a book). Tapping any other file explains why it
   can't be opened.
 - **+ Folder** creates `New Folder`, `New Folder 2`, and so on. There is no
   keyboard yet, so rename it over scp.

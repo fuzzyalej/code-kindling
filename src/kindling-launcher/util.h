@@ -60,6 +60,7 @@ typedef enum {
     KL_FMT_NONE = 0,
     KL_FMT_EPUB, KL_FMT_PDF, KL_FMT_CBZ, KL_FMT_CBR, KL_FMT_DJVU, KL_FMT_TXT,
     KL_FMT_MOBI, KL_FMT_FB2, KL_FMT_AZW, KL_FMT_AZW3,
+    KL_FMT_XPS,
     KL_FMT_COUNT
 } kl_format_t;
 

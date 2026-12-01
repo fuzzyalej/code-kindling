@@ -1,0 +1,19 @@
+config BR2_PACKAGE_KINDLING_MUPDF
+	bool "kindling-mupdf"
+	depends on BR2_INSTALL_LIBSTDCPP # harfbuzz
+	depends on BR2_TOOLCHAIN_HAS_SYNC_4 # harfbuzz
+	depends on BR2_TOOLCHAIN_GCC_AT_LEAST_4_9 # harfbuzz
+	help
+	  MuPDF 1.22.0 built for the kindling reader: bundled third-party
+	  libraries (freetype, harfbuzz, gumbo, jbig2dec, openjpeg,
+	  libjpeg, lcms2, zlib), no CJK/Noto fonts, no JavaScript, no
+	  apps. Installed to staging only (libmupdf.a, libmupdf-third.a,
+	  headers): the reader links it statically. Link flags:
+	  package/kindling-mupdf/README.md.
+
+	  https://mupdf.com
+
+comment "kindling-mupdf needs a toolchain w/ C++, gcc >= 4.9"
+	depends on BR2_TOOLCHAIN_HAS_SYNC_4
+	depends on !BR2_INSTALL_LIBSTDCPP || \
+		!BR2_TOOLCHAIN_GCC_AT_LEAST_4_9

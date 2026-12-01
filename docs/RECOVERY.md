@@ -14,11 +14,12 @@ in USB drive mode; delete `kindling/boot.flag`.**
 | Code Kindling hangs, crashes, or has no working display/touch | Hold power ~20 s to force a reboot. A boot only counts as good once the launcher has run 60 s, drawn a full screen and received a touch; after **3** boots that didn't get there the switcher renames `kindling/boot.flag` to `boot.flag.disabled` by itself and stock boots. |
 | You want stock back now | From Code Kindling SSH: `rm /mnt/storage/kindling/boot.flag && reboot`. From stock SSH: `rm /mnt/us/kindling/boot.flag`. |
 | A new image (deploy.sh) misbehaves | Reboot (hold power 20 s if needed) **without touching the screen**: its first boot never reached "boot good", so the next boot restores `rootfs.ext3.old` automatically (`update.trial`). |
-| Stock rootfs (p1) broken | Code Kindling and the switcher never write p1, so this should not happen through them. If it does: the usual recovery, `idme --postmode diags && reboot` into diags (p2) and `dd if=/mnt/us/kindling/stock-backup.img of=/dev/mmcblk0p1 bs=1M`, **needs a working shell, which a broken p1 usually doesn't give you** (circular). Keep a copy of `kindling/stock-backup.img` **off the device** (`scp` it to your computer right after `backup-stock.sh`) and be prepared to restore via the Kindle's USB download/serial recovery mode, which is outside this project. |
+| Stock rootfs (p1) broken | Code Kindling and the switcher never write p1 (only the optional host-run install scripts below add or swap one file each), so this should not happen through them. If it does: the usual recovery, `idme --postmode diags && reboot` into diags (p2) and `dd if=/mnt/us/kindling/stock-backup.img of=/dev/mmcblk0p1 bs=1M`, **needs a working shell, which a broken p1 usually doesn't give you** (circular). Keep a copy of `kindling/stock-backup.img` **off the device** (`scp` it to your computer right after `backup-stock.sh`) and be prepared to restore via the Kindle's USB download/serial recovery mode, which is outside this project. |
 | Remove Code Kindling completely | Delete `/mnt/us/emergency.sh` and `/mnt/us/kindling/`. If the jailbreak came with its own `emergency.sh`, `setup-first-time.sh` kept it as `kindling/emergency.sh.orig`; move it back. |
 | Locked out of SSH (key-only mode, key lost or wrong) | Plug in USB, hold power ~20 s (stock, USB drive mode). Delete or fix `kindling/authorized_keys` on the drive. Without it, stage 1 also removes `/root/.ssh/authorized_keys` at the next Code Kindling boot, and dropbear goes back to root password login (`kindling`), **over the USB cable only**. |
 | SSH over WiFi doesn't answer | Only works in key-only mode (`kindling/authorized_keys` present): check `cat /run/kindling/ssh-mode` (`key`) and `kindling-firewall status` (`open`) over USB. Otherwise the stock firewall drops new connections on wlan0. |
 | Early boot hook installed and misbehaving (stock boot delayed, odd early switch) | Rename `/mnt/us/emergency.sh` from USB drive mode: the hook and the bridge then do nothing. Remove the hook with `scripts/uninstall-early-boot.sh` (stock SSH), `mntroot rw; rm -f /etc/upstart/kindling-early.conf; mntroot ro` (stock shell) or `chroot /proc/1/root /bin/sh -c 'mntroot rw; rm -f /etc/upstart/kindling-early.conf; mntroot ro'` (Code Kindling shell). See [the early boot design](specs/2026-11-29-early-boot-design.md#manual-recovery). |
+| Boot splash swapped (`scripts/install-boot-splash.sh`): the Code Kindling splash also shows on stock boots, or you want the Amazon splash back | Cosmetic only: nothing boots differently. Undo with `scripts/uninstall-boot-splash.sh` (stock SSH): it copies `/opt/amazon/low_level_screens/splash.png.amazon` back over `splash.png`, checks the md5, then deletes the backup. By hand from a stock shell: `cd /opt/amazon/low_level_screens; mntroot rw; cp splash.png.amazon splash.png.tmp && mv splash.png.tmp splash.png && sync; md5sum splash.png splash.png.amazon` (same md5 twice, `a0208c77…` on FW 5.12.2.2) `&& rm splash.png.amazon; mntroot ro` (from Code Kindling's shell: inside `chroot /proc/1/root`). **Undo it before any Amazon OTA update.** If `splash.png.amazon` is gone too, take `splash.png` out of the p1 backup on a PC: `debugfs -R "dump /opt/amazon/low_level_screens/splash.png splash.png" stock-backup.img`, then copy it back as above. |
 | Early boot hook: stock hangs at the Amazon splash on **every** boot, cable or not | The hook's gate was never released. Nothing in software reaches this state (USB drive mode, USB networking and WiFi all start after the gate): only the serial console. The hook is bounded (45 s SIGKILL, no FUSE) to make this impossible, and `scripts/rehearse-early-gate.sh` checks the mechanism on your unit before you install; **run it first**. |
 | Early boot hook: Code Kindling stopped starting early, boot.log says `user partition suspect` | Stock reported the FAT on p4 as damaged (`/var/local/system/FSCK_FAIL_STARTUP`, `/var/local/USERSTORE_READONLY`, or `/mnt/base-us` mounted read-only). Early mode stays on stock (and the bridge does not switch that boot) so the stock side can deal with it. Back up the drive, let stock repair it (or `dosfsck` it on a PC), then from stock SSH remove the flag file once the drive is healthy. |
 | `/` (p1) may be read-write after an interrupted install/uninstall/rehearsal | `mntroot ro` from a stock shell, or a clean `reboot`. **Don't hold the power button** while it is read-write (p1 is `barrier=0,data=writeback`). The scripts trap signals and always try to remount read-only themselves; they tell you when they couldn't confirm it. |
@@ -174,7 +175,7 @@ the switch.
 
 `scripts/install-early-boot.sh` adds `/etc/upstart/kindling-early.conf` to the
 stock root. That is the only file Code Kindling ever puts on p1, and nothing
-else there is changed. It is a `task` started on `starting system_setup`:
+else there is changed (apart from the optional boot splash swap below). It is a `task` started on `starting system_setup`:
 p4, /var/local, display, touch and the battery check are ready, and nothing of
 the Amazon UI stack (dbus, X, lab126, powerd, volumd, framework) has started.
 Upstart holds `system_setup` until the task ends. The task runs `timeout -t 45
@@ -206,6 +207,41 @@ about 14–16 s after power-on instead of after `framework_ready`.
   plan in the design doc.
 * Design, event graph, failure-mode table, timings and the on-device test
   plan: [specs/2026-11-29-early-boot-design.md](specs/2026-11-29-early-boot-design.md).
+
+### Optional: the boot splash swap (one file replaced on p1)
+
+The stock upstart `display` job draws
+`/opt/amazon/low_level_screens/splash.png` at ≈10.5 s, long before anything of
+ours runs (`f_display splash`; a localized
+`/var/local/eink/images/splash.{raw,raw.gz,png}` would win over it, the
+installer warns if one exists. On stock, `splash.png` there is just a symlink
+to the low_level_screens file: that is not an override and is not warned
+about). `scripts/install-boot-splash.sh` (stock SSH)
+puts our ASCII splash (`kindling/splash.png`, 758×1024 8-bit gray, written by
+`kindling-early-splash`; or `--png FILE`) in that file's place, so every boot
+shows the Code Kindling splash from the first frame instead of 2–3 s later.
+When p1's copy is byte-identical to `kindling/splash.png`, the early hook
+does not draw it a second time (no extra flash at ≈12.6 s); after an image
+update changed the splash, it does, until the installer is re-run.
+
+* The Amazon file is backed up **once** as `splash.png.amazon` next to it
+  (never overwritten afterwards; a first install refuses a `splash.png` that is
+  not the known Amazon one unless `--force`). The swap itself is temp file +
+  md5 + rename + sync + md5, with `mntroot rw … ro` (also on failure or a
+  dropped session). Same `--check-only` / `--dry-run` as the early hook
+  installer; re-running is a no-op when the md5 matches.
+* emergency.sh, when early mode hands a boot back to stock, redraws
+  `splash.png.amazon` in preference to `splash.png`, so that path still looks
+  stock. The stock boot itself (USB cable in, `boot.flag` absent) now shows
+  our splash, with Amazon's progress bar (`splash_bar.png`, early_progress)
+  drawn over it, until the Amazon UI's own splash takes over (≈22 s):
+  cosmetic.
+* p1 keeps a copy: after an image update changes `kindling/splash.png`
+  (`splash.png.ver`), re-run the installer to refresh it.
+* Undo: `scripts/uninstall-boot-splash.sh` (restores from the backup, md5
+  checked, then removes the backup), or by hand: see the TL;DR table. **Undo
+  it before any Amazon OTA update**: an update that checks or patches p1
+  files may refuse a modified `splash.png`.
 
 ## Safety contract
 
@@ -414,7 +450,11 @@ tests/scripts/run.sh                 # busybox sh if available, else dash/sh
 TEST_SH=dash tests/scripts/run.sh
 ```
 
-`run.sh` also runs `tests/scripts/early-boot.sh`. That file tests the early
+`run.sh` also runs `tests/scripts/boot-splash.sh` (the boot splash swap:
+install/uninstall against a fake p1 through the stub `ssh`, the one-time
+backup, bad PNGs, dropped sessions, and emergency.sh preferring
+`splash.png.amazon` when it redraws the stock splash) and
+`tests/scripts/early-boot.sh`. That file tests the early
 boot hook: the job's script under `sh -e` against missing, unmarked, broken
 and hanging emergency.sh files, every early-mode failure row (including the
 review's S1/S2 reproductions: `status` failing after the stop, the gate

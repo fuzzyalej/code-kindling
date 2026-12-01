@@ -37,7 +37,7 @@ LDLIBS   += $(LIB) $(FREETYPE_LIBS) -lm
 
 PREFIX ?= /usr
 BIN    := kindling-launcher
-SRCS   := main.c bootgood.c ui.c layout.c statusbar.c home.c filemgr.c fsops.c koreader.c settings.c system.c wifiscreen.c wifi.c wpa_conf.c sha1.c exec.c util.c paths.c library.c
+SRCS   := main.c bootgood.c ui.c layout.c statusbar.c home.c filemgr.c fsops.c koreader.c reader.c settings.c system.c wifiscreen.c wifi.c wpa_conf.c sha1.c exec.c util.c paths.c library.c
 OBJS   := $(SRCS:.c=.o)
 HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h
 

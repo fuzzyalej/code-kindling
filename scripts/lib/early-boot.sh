@@ -383,7 +383,8 @@ else fail "C9 no power_supply node reads 1 with the cable in (charger='$c1' uic=
 dmesg 2>/dev/null | grep -i 'Main Charger' | head -n 2 | sed 's/^/INFO C9 dmesg: /'
 
 # C10. splash drawing (Q6): changes the screen, so not run here
-echo "MANUAL C10 eips -f -g /opt/amazon/low_level_screens/splash.png; echo rc=\$?   (expect the stock splash upright, rc=0)"
+s=/opt/amazon/low_level_screens/splash.png; [ -f "$R$s.amazon" ] && s="$s.amazon"
+echo "MANUAL C10 eips -f -g $s; echo rc=\$?   (expect the Amazon splash upright, rc=0)"
 
 # C11. backups
 if [ -f "$R/mnt/base-us/kindling/stock-backup.img" ]; then

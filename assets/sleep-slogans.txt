@@ -1,0 +1,20 @@
+# Sleep-screen slogans: the launcher and the reader show the next one on
+# every suspend (src/libkindle-eink, kindle_sleep_next()).
+#
+# One slogan per line, lower case reads best in the figlet fonts. Optional
+# caption after a "|" (default: the slogan itself, spelled out small under
+# the big lettering). Lines starting with "#" and blank lines are ignored.
+#
+# After editing: make -C src/libkindle-eink art  (needs figlet on the host;
+# the generated kindle-sleep-art.h is committed). The generator fails if a
+# slogan cannot fit the 758x1024 screen; split long words or shorten it.
+fuzzyalej rocks
+reading is the gym of the head
+read more watch less
+offline is punk
+no ads no cloud
+own your books
+ink not algorithms | no feed . no algorithm . just ink
+one more chapter
+zines not feeds
+unplug and read

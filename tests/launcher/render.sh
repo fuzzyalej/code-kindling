@@ -6,6 +6,8 @@
 # Builds a fixture storage tree, fake sysfs/procfs and stub wpa_cli / sv
 # commands in a temp dir, runs `kindling-launcher --render-screens`, and
 # converts the PGMs to PNG when ImageMagick (convert) or pnmtopng exist.
+# Shots include the dialogs for a missing/failed KOReader and a failed kindling-reader
+# (reader-open-failed).
 # Needs a font: $KINDLING_FONT, else tests/fonts/DejaVuSans.ttf.
 set -eu
 
@@ -51,7 +53,7 @@ FONT=${KINDLING_FONT:-$HERE/../fonts/DejaVuSans.ttf}
 env KINDLING_STORAGE="$S" KINDLING_SYSROOT="$SYS" KINDLING_STATUS="$T/status" \
 	KINDLING_FRONTLIGHT="$T/frontlight" KINDLING_FONT="$FONT" \
 	KINDLING_WPA_CLI="$HERE/stubs/wpa_cli" KINDLING_SV="$HERE/stubs/sv" \
-	KINDLING_WPA_CONF="$T/wpa_supplicant.conf" KINDLING_KOREADER="$T/no-koreader" \
+	KINDLING_WPA_CONF="$T/wpa_supplicant.conf" KINDLING_KOREADER="$T/no-koreader" KINDLING_READER="$T/no-reader" \
 	"$BIN" --render-screens "$OUT"
 
 if command -v convert >/dev/null 2>&1; then

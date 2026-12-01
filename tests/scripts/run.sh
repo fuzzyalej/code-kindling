@@ -953,4 +953,8 @@ echo "passed assertions: $PASS, failed: $FAIL"
 export TEST_SH
 EARLY_RC=0
 sh "$HERE/early-boot.sh" || EARLY_RC=1
-[ "$FAIL" = 0 ] && [ "$EARLY_RC" = 0 ]
+# The boot splash swap (install/uninstall-boot-splash.sh, the stock-splash
+# restore preference) too.
+SPLASH_RC=0
+sh "$HERE/boot-splash.sh" || SPLASH_RC=1
+[ "$FAIL" = 0 ] && [ "$EARLY_RC" = 0 ] && [ "$SPLASH_RC" = 0 ]

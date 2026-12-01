@@ -11,6 +11,7 @@
  */
 #include <errno.h>
 #include <string.h>
+#include <time.h>
 
 #ifndef KINDLE_FB_MOCK
 #include <sys/ioctl.h>
@@ -19,6 +20,13 @@
 #include "kindle-eink.h"
 #include "kindle-internal.h"
 #include "kindle-mxcfb.h"
+
+static long long mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 static const struct {
     uint32_t waveform;
@@ -106,6 +114,9 @@ uint32_t kindle_fb_refresh_ex(kindle_fb_t *fb, kindle_rect_t r,
     rec->waveform = wf;
     rec->flags = upd.flags;
     rec->marker = marker;
+    unsigned slot = fb->recent_next++ % KINDLE_FB_RECENT;
+    fb->recent_marker[slot] = marker;
+    fb->recent_ms[slot] = mono_ms();
     return marker;
 }
 
@@ -153,4 +164,20 @@ int kindle_fb_wait(kindle_fb_t *fb)
     if (!fb)
         return -1;
     return kindle_fb_wait_marker(fb, fb->last_refresh.marker);
+}
+
+int kindle_fb_wait_recent(kindle_fb_t *fb, uint32_t marker, int max_age_ms)
+{
+    if (!fb)
+        return -1;
+    if (marker == 0)
+        return 1;
+    for (int i = 0; i < KINDLE_FB_RECENT; i++) {
+        if (fb->recent_marker[i] != marker)
+            continue;
+        if (mono_ms() - fb->recent_ms[i] >= max_age_ms)
+            return 1; /* long done: no ioctl */
+        return kindle_fb_wait_marker(fb, marker) == 0 ? 0 : -1;
+    }
+    return 1;
 }

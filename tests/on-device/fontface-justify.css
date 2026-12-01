@@ -1,0 +1,14 @@
+/* reader spike: justified + hyphens: auto, Literata loaded through @font-face with absolute
+ * paths (MuPDF 1.22's EPUB engine never calls the system-font callback;
+ * it only knows builtin fonts and @font-face). Inter is declared too.
+ * Device path: /mnt/storage/kindling/spike/fonts. */
+@font-face { font-family: Literata; src: url(/mnt/storage/kindling/spike/fonts/Literata-Regular.ttf); }
+@font-face { font-family: Literata; font-weight: bold; src: url(/mnt/storage/kindling/spike/fonts/Literata-Bold.ttf); }
+@font-face { font-family: Literata; font-style: italic; src: url(/mnt/storage/kindling/spike/fonts/Literata-Italic.ttf); }
+@font-face { font-family: Literata; font-weight: bold; font-style: italic; src: url(/mnt/storage/kindling/spike/fonts/Literata-BoldItalic.ttf); }
+@font-face { font-family: Inter; src: url(/mnt/storage/kindling/spike/fonts/Inter-Regular.ttf); }
+@font-face { font-family: Inter; font-weight: bold; src: url(/mnt/storage/kindling/spike/fonts/Inter-Bold.ttf); }
+@font-face { font-family: Inter; font-style: italic; src: url(/mnt/storage/kindling/spike/fonts/Inter-Italic.ttf); }
+@font-face { font-family: Inter; font-weight: bold; font-style: italic; src: url(/mnt/storage/kindling/spike/fonts/Inter-BoldItalic.ttf); }
+body { font-family: Literata, serif; }
+p { text-align: justify; hyphens: auto; -webkit-hyphens: auto; }

@@ -1,0 +1,20 @@
+config BR2_PACKAGE_KINDLING_READER
+	bool "kindling-reader"
+	depends on BR2_INSTALL_LIBSTDCPP # kindling-mupdf (bundled harfbuzz)
+	depends on BR2_TOOLCHAIN_HAS_SYNC_4 # kindling-mupdf
+	depends on BR2_TOOLCHAIN_GCC_AT_LEAST_4_9 # kindling-mupdf
+	select BR2_PACKAGE_KINDLING_MUPDF
+	select BR2_PACKAGE_FREETYPE # libkindle-eink headers
+	select BR2_PACKAGE_LIBKINDLE_EINK
+	select BR2_PACKAGE_KINDLING_READER_FONTS
+	help
+	  Code Kindling e-book reader (EPUB, PDF, CBZ, FB2, XPS) on MuPDF 1.22,
+	  drawing straight to the e-ink framebuffer with libkindle-eink.
+	  Links kindling-mupdf statically: the binary is AGPL-3.0+.
+
+	  src/kindling-reader
+
+comment "kindling-reader needs a toolchain w/ C++, gcc >= 4.9"
+	depends on BR2_TOOLCHAIN_HAS_SYNC_4
+	depends on !BR2_INSTALL_LIBSTDCPP || \
+		!BR2_TOOLCHAIN_GCC_AT_LEAST_4_9

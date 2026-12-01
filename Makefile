@@ -38,6 +38,8 @@ help:
 	@echo "  buildroot-setup      clone Buildroot $(BUILDROOT_TAG) into ./buildroot"
 	@echo "  kindle-build         build rootfs for the Kindle PW2 -> output/images/rootfs.ext3"
 	@echo "  kindle-menuconfig    tweak the device config (then: make kindle-savedefconfig)"
+	@echo "  host-mupdf           MuPDF $(KINDLING_MUPDF_VERSION) for the host tests -> output/host-mupdf"
+	@echo "  test                 every host test suite (builds host-mupdf for test-mupdf-link)"
 	@echo "  qemu-build           build vexpress-a9 kernel + same userspace -> output-qemu/images"
 	@echo "  qemu-smoke           boot QEMU (PID 1 and non-PID-1 modes): runit, dropbear, ssh, poweroff"
 	@echo "  qemu-run             boot the QEMU image (needs qemu-system-arm)"
@@ -130,7 +132,9 @@ $(OUTPUT_DIR)/host/lib/libfreetype.so: | $(BUILDROOT_DIR)/Makefile host-tools
 	$(BR_MAKE) O=$(OUTPUT_DIR) host-freetype
 
 .PHONY: test test-eink test-powerd test-launcher test-splash test-png test-scripts test-koreader-compat
-test: test-eink test-powerd test-launcher test-splash test-png test-scripts test-koreader-compat
+test: test-eink test-powerd test-launcher test-splash test-png test-scripts test-koreader-compat \
+      test-reader \
+      test-mupdf-link
 	@echo "=== all host test suites passed ==="
 
 test-eink: $(TEST_FT_DEP)
@@ -163,6 +167,78 @@ test-scripts:
 	sh $(TOPDIR)/tests/scripts/splash-steps.sh
 	sh $(TOPDIR)/tests/scripts/wifi-services.sh
 	sh $(TOPDIR)/tests/scripts/ssh-firewall.sh
+
+# ---- MuPDF for the reader ---------------------------------------------------
+# Same version and compile options as the target package kindling-mupdf
+# (package/kindling-mupdf/xcflags.mk): bundled third-party libraries, static.
+# host-mupdf builds it for the host tests into output/host-mupdf; Buildroot
+# only downloads the tarball (and host-lzip if the host has no lzip).
+include $(TOPDIR)/package/kindling-mupdf/xcflags.mk
+HOST_MUPDF_DIR    := $(OUTPUT_DIR)/host-mupdf
+HOST_MUPDF_SRC    := $(OUTPUT_DIR)/host-mupdf-src
+MUPDF_TARBALL     ?= $(BUILDROOT_DIR)/dl/mupdf/mupdf-$(KINDLING_MUPDF_VERSION)-source.tar.lz
+HOST_LZIP         := $(if $(shell command -v lzip 2>/dev/null),lzip,$(OUTPUT_DIR)/host/bin/lzip)
+HOST_MUPDF_CFLAGS := -I$(HOST_MUPDF_DIR)/include
+HOST_MUPDF_LIBS   := -L$(HOST_MUPDF_DIR)/lib -lmupdf -lmupdf-third -lm
+
+# MuPDF's own makefiles use FREETYPE_CFLAGS/FREETYPE_LIBS (and more) as internal
+# variables (MuPDF does FREETYPE_CFLAGS += ...); command-line variables (ours, for
+# the system FreeType) reach every
+# sub-make through MAKEFLAGS and the environment and break its bundled build.
+# Run it clean.
+MUPDF_MAKE := env -u MAKEFLAGS -u MFLAGS -u FREETYPE_CFLAGS -u FREETYPE_LIBS $(MAKE)
+
+.PHONY: host-mupdf test-reader test-mupdf-link cross-mupdf-link
+host-mupdf: $(HOST_MUPDF_DIR)/lib/libmupdf.a
+
+$(HOST_MUPDF_DIR)/lib/libmupdf.a: $(TOPDIR)/package/kindling-mupdf/xcflags.mk
+	test -f $(MUPDF_TARBALL) || { $(MAKE) -f $(TOPDIR)/Makefile kindle-config && \
+		$(BR_MAKE) O=$(OUTPUT_DIR) kindling-mupdf-source; }
+	test "$(HOST_LZIP)" = lzip || test -x $(HOST_LZIP) || { $(MAKE) -f $(TOPDIR)/Makefile kindle-config && \
+		$(BR_MAKE) O=$(OUTPUT_DIR) host-lzip; }
+	rm -rf $(HOST_MUPDF_SRC) $(HOST_MUPDF_DIR)
+	mkdir -p $(HOST_MUPDF_SRC)
+	$(HOST_LZIP) -dc $(MUPDF_TARBALL) | tar -x -C $(HOST_MUPDF_SRC) --strip-components=1
+	$(MUPDF_MAKE) -C $(HOST_MUPDF_SRC) -j$(JOBS) $(KINDLING_MUPDF_MAKE_OPTS) CC=gcc CXX=g++ \
+		XCFLAGS="$(KINDLING_MUPDF_XCFLAGS)" libs
+	$(MUPDF_MAKE) -C $(HOST_MUPDF_SRC) $(KINDLING_MUPDF_MAKE_OPTS) CC=gcc CXX=g++ \
+		XCFLAGS="$(KINDLING_MUPDF_XCFLAGS)" prefix=$(HOST_MUPDF_DIR) install-libs
+
+# The reader's host tests (src/kindling-reader, from Task 4 on). The MUPDF_*
+# command-line variables reach tests/reader through MAKEFLAGS and enable
+# test_doc (MuPDF document layer; links no -lfreetype).
+test-reader: $(TEST_FT_DEP) $(HOST_MUPDF_DIR)/lib/libmupdf.a
+	$(TEST_ENV) $(MAKE) -C $(TOPDIR)/src/kindling-reader test $(TEST_FT) \
+		MUPDF_CFLAGS="$(HOST_MUPDF_CFLAGS)" MUPDF_LIBS="$(HOST_MUPDF_LIBS)"
+
+# Link check for the reader: libkindle-eink + MuPDF with ONE FreeType
+# (MuPDF's bundled one; FREETYPE_CFLAGS for the headers only, no -lfreetype).
+# Builds and runs tests/reader/mupdf-link-test.c on the host.
+READER_LINK_DIR := $(OUTPUT_DIR)/reader-link-test
+EINK_SRC        := $(addprefix $(TOPDIR)/src/libkindle-eink/,kindle-fb.c kindle-epdc.c kindle-font.c kindle-sleep.c)
+test-mupdf-link: $(TEST_FT_DEP) $(HOST_MUPDF_DIR)/lib/libmupdf.a
+	mkdir -p $(READER_LINK_DIR)/fixtures
+	python3 -I $(TOPDIR)/tests/reader/make-fixtures.py $(READER_LINK_DIR)/fixtures
+	gcc -O1 -std=gnu11 -Wall -Wextra -Werror -DKINDLE_FB_MOCK \
+		-I$(TOPDIR)/src/libkindle-eink/include -I$(TOPDIR)/src/libkindle-eink \
+		$(FREETYPE_CFLAGS) $(HOST_MUPDF_CFLAGS) \
+		-o $(READER_LINK_DIR)/mupdf-link-test $(TOPDIR)/tests/reader/mupdf-link-test.c \
+		$(EINK_SRC) $(HOST_MUPDF_LIBS)
+	! readelf -d $(READER_LINK_DIR)/mupdf-link-test | grep -i freetype
+	$(READER_LINK_DIR)/mupdf-link-test $(TOPDIR)/tests/fonts/DejaVuSans.ttf \
+		$(READER_LINK_DIR)/fixtures/small.epub $(READER_LINK_DIR)/fixtures/doc.pdf
+
+# The same program cross-compiled with the reader's target link line
+# (KINDLING_MUPDF_TARGET_LIBS, package/kindling-mupdf/README.md); needs a
+# built output/ (staging: libkindle-eink.a + kindling-mupdf). Not run.
+cross-mupdf-link:
+	mkdir -p $(READER_LINK_DIR)
+	$(OUTPUT_DIR)/host/bin/arm-buildroot-linux-gnueabi-gcc -O2 -std=gnu11 -Wall -Wextra -Werror \
+		$(KINDLING_MUPDF_TARGET_CFLAGS) -o $(READER_LINK_DIR)/mupdf-link-test.arm \
+		$(TOPDIR)/tests/reader/mupdf-link-test.c $(KINDLING_MUPDF_TARGET_LIBS)
+	! $(OUTPUT_DIR)/host/bin/arm-buildroot-linux-gnueabi-readelf -d $(READER_LINK_DIR)/mupdf-link-test.arm | grep -i freetype
+	$(OUTPUT_DIR)/host/bin/arm-buildroot-linux-gnueabi-readelf -d $(READER_LINK_DIR)/mupdf-link-test.arm | grep NEEDED
+	ls -l $(READER_LINK_DIR)/mupdf-link-test.arm
 
 clean:
 	rm -rf $(OUTPUT_DIR) $(QEMU_OUTPUT_DIR)

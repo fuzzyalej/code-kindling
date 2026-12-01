@@ -1,0 +1,10 @@
+config BR2_PACKAGE_KINDLING_READER_FONTS
+	bool "kindling-reader-fonts"
+	help
+	  Book fonts for kindling-reader: Literata (serif) and Inter
+	  (sans), Regular/Bold/Italic/BoldItalic static TTFs, SIL OFL
+	  1.1. Installed to /usr/share/kindling/fonts/reader/ as
+	  <Face>-<Style>.ttf plus OFL-Literata.txt and OFL-Inter.txt.
+
+	  https://github.com/googlefonts/literata
+	  https://github.com/rsms/inter

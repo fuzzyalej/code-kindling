@@ -23,15 +23,16 @@ SANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-r
 FB_SRC    := $(LIBDIR)/kindle-fb.c $(LIBDIR)/kindle-epdc.c
 TOUCH_SRC := $(LIBDIR)/kindle-touch.c
 FONT_SRC  := $(LIBDIR)/kindle-font.c
+SLEEP_SRC := $(LIBDIR)/kindle-sleep.c
 HDRS      := $(wildcard $(LIBDIR)/include/*.h $(LIBDIR)/*.h) test-harness.h
 
-TESTS := test-fb test-touch test-font
+TESTS := test-fb test-touch test-font test-sleep
 
 # BUILD selects the output directory (sanitizer binaries go to san/).
 BUILD ?= .
 BINS  := $(addprefix $(BUILD)/,$(TESTS))
 
-.PHONY: all test sanitize on-device clean
+.PHONY: all test sanitize on-device clean sleep-art-check
 all: $(BINS)
 
 $(BUILD)/test-fb: test-fb.c $(FB_SRC) $(HDRS)
@@ -47,8 +48,27 @@ $(BUILD)/test-font: test-font.c $(FONT_SRC) $(FB_SRC) $(HDRS)
 	$(CC) $(CPPFLAGS) $(FREETYPE_CFLAGS) -DTEST_FONT='"$(TEST_FONT)"' $(CFLAGS) $(WARN) $(EXTRA) -o $@ \
 	    test-font.c $(FONT_SRC) $(FB_SRC) $(FREETYPE_LIBS)
 
-test: $(BINS)
+# The sleep screen needs no FreeType (built-in cell font).
+$(BUILD)/test-sleep: test-sleep.c $(SLEEP_SRC) $(FB_SRC) $(HDRS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(EXTRA) -o $@ test-sleep.c $(SLEEP_SRC) $(FB_SRC)
+
+test: $(BINS) sleep-art-check
 	@set -e; for t in $(BINS); do $(RUNENV) ./$$t; done; echo "ALL TESTS PASSED ($(BUILD))"
+
+# The committed generated headers of the sleep screen are up to date: the
+# cell font is the splash's font.h, the art matches assets/sleep-slogans.txt
+# (regenerated only where figlet is installed; else skipped with a note).
+sleep-art-check:
+	cmp $(LIBDIR)/kindle-cellfont.h ../src/kindling-splash/font.h || \
+	    { echo "kindle-cellfont.h is stale: make -C src/libkindle-eink cellfont"; exit 1; }
+	@if command -v figlet >/dev/null 2>&1; then \
+	    python3 -I $(LIBDIR)/tools/gen-sleep-art.py ../assets/sleep-slogans.txt >sleep-art.h.tmp && \
+	    if cmp -s sleep-art.h.tmp $(LIBDIR)/kindle-sleep-art.h; then rm -f sleep-art.h.tmp; \
+	        echo "kindle-sleep-art.h is up to date"; \
+	    else rm -f sleep-art.h.tmp; \
+	        echo "kindle-sleep-art.h is stale: make -C src/libkindle-eink art"; exit 1; fi; \
+	else echo "no figlet: kindle-sleep-art.h staleness check skipped"; fi
 
 # Sanitizer build: same tests, ASan + UBSan, binaries in san/.
 sanitize:
@@ -65,4 +85,4 @@ on-device/%: on-device/%.c $(DEV_LIBSRC) $(HDRS)
 	$(CC) $(DEV_CPPFLAGS) $(FREETYPE_CFLAGS) -O2 $(WARN) -o $@ $< $(DEV_LIBSRC) $(FREETYPE_LIBS)
 
 clean:
-	rm -rf $(TESTS) san on-device/test-epdc on-device/test-touch-calibrate
+	rm -rf $(TESTS) san sleep-art.h.tmp on-device/test-epdc on-device/test-touch-calibrate

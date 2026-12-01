@@ -1,0 +1,3 @@
+/* reader spike: ragged-right body text in Literata */
+body { font-family: Literata, serif; }
+p { text-align: left; hyphens: none; }

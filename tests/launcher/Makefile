@@ -17,11 +17,11 @@ CPPFLAGS += -I$(SRC) -I$(LIBINC) -I..
 SANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
 
 # Pure modules under test.
-MODS     := util.c paths.c bootgood.c library.c layout.c koreader.c sha1.c wpa_conf.c exec.c wifi.c fsops.c system.c
+MODS     := util.c paths.c bootgood.c library.c layout.c koreader.c reader.c sha1.c wpa_conf.c exec.c wifi.c fsops.c system.c
 MOD_SRCS := $(addprefix $(SRC)/,$(MODS))
 HDRS     := $(wildcard $(SRC)/*.h) ../test-harness.h
 
-TESTS := test_launcher test_koreader test_wpa test_wifi test_fsops test_system test_bootgood
+TESTS := test_launcher test_koreader test_reader_launch test_wpa test_wifi test_fsops test_system test_bootgood
 BUILD ?= .
 BINS  := $(addprefix $(BUILD)/,$(TESTS))
 
@@ -46,7 +46,7 @@ FREETYPE_LIBS   ?= $(shell $(PKG_CONFIG) --libs freetype2 2>/dev/null || echo -l
 LIBSRC   := ../../src/libkindle-eink
 APP_SRCS := $(filter-out $(SRC)/main.c,$(wildcard $(SRC)/*.c)) $(SRC)/main.c
 MOCK_SRCS := $(APP_SRCS) $(LIBSRC)/kindle-fb.c $(LIBSRC)/kindle-epdc.c $(LIBSRC)/kindle-touch.c \
-	$(LIBSRC)/kindle-font.c
+	$(LIBSRC)/kindle-font.c $(LIBSRC)/kindle-sleep.c
 
 $(BUILD)/launcher-mock: $(MOCK_SRCS) $(HDRS)
 	@mkdir -p $(BUILD)

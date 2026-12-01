@@ -27,6 +27,9 @@ EPDC, touch, WiFi or USB networking, and no KOReader.
 ```sh
 make kindle-build      # -> output/images/rootfs.ext3 (ext3, 200 MiB, ~115 MiB used)
 make test              # every host test suite (FreeType from pkg-config or Buildroot's host-freetype)
+make host-mupdf        # MuPDF 1.22.0 for the host tests -> output/host-mupdf (part of make test)
+make test-mupdf-link   # libkindle-eink + MuPDF in one program, one FreeType (part of make test)
+make test-reader       # the reader's host tests (src/kindling-reader) against host-mupdf
 make qemu-build        # optional: vexpress-a9 kernel + same userspace + qemu-system-arm
 make qemu-smoke        # boot it twice (runit as PID 1, and as a child like under upstart);
                        # ssh with the password, then key-only with a fresh key
@@ -35,6 +38,13 @@ make qemu-run          # interactive QEMU; ssh -p 2222 root@localhost
 
 * The first build takes about 20 min on a 5-core aarch64 machine. Rebuilds
   take 1–2 min.
+* `host-mupdf` builds MuPDF with the same options as the image's
+  `kindling-mupdf` package (`package/kindling-mupdf/xcflags.mk`): bundled
+  third-party libraries, no CJK/Noto fonts, no JavaScript, static. It takes
+  the source tarball from Buildroot's download directory (downloading it, and
+  `host-lzip` if the host has no `lzip`, on first use). The reader's link
+  flags are in `package/kindling-mupdf/README.md`; `make cross-mupdf-link`
+  checks them against a built `output/`.
 * SSH: without keys, root logs in with the password `kindling`, **over the
   USB cable only** (the stock firewall drops new connections on WiFi). Put
   your public keys in `/mnt/us/kindling/authorized_keys` (stage 1 installs

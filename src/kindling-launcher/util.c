@@ -209,10 +209,11 @@ static const struct {
     {"cbr", KL_FMT_CBR},   {"djvu", KL_FMT_DJVU}, {"djv", KL_FMT_DJVU},
     {"txt", KL_FMT_TXT},   {"mobi", KL_FMT_MOBI}, {"prc", KL_FMT_MOBI},
     {"fb2", KL_FMT_FB2},   {"azw", KL_FMT_AZW},   {"azw3", KL_FMT_AZW3},
+    {"xps", KL_FMT_XPS},   {"oxps", KL_FMT_XPS},
 };
 
 static const char *const kl_labels[KL_FMT_COUNT] = {
-    "", "EPUB", "PDF", "CBZ", "CBR", "DJVU", "TXT", "MOBI", "FB2", "AZW", "AZW3",
+    "", "EPUB", "PDF", "CBZ", "CBR", "DJVU", "TXT", "MOBI", "FB2", "AZW", "AZW3", "XPS",
 };
 
 kl_format_t kl_format_of(const char *name)

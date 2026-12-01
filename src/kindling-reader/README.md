@@ -1,0 +1,199 @@
+# kindling-reader
+
+`kindling-reader` is the Code Kindling e-book reader for the Kindle
+Paperwhite 2 (758x1024, 8bpp e-ink, touch). It opens EPUB, PDF, CBZ, FB2 and XPS with
+MuPDF 1.22 and draws pages straight to the framebuffer with libkindle-eink.
+EPUB text is set in Literata or Inter, ragged-right, in six sizes.
+
+It runs in the foreground with the book as its only argument, the way the
+launcher runs KOReader: it shares the touchscreen (never grabs it) and logs
+to stdout/stderr.
+
+## Build and test
+
+```sh
+make                                      # host build
+make CROSS_COMPILE=arm-linux-gnueabihf-   # cross build (or CC=... AR=...)
+make test                                 # host unit tests (tests/reader)
+make sanitize                             # same, under ASan + UBSan
+make render                               # reader-mock --render of the fixtures -> tests/reader/out
+make install DESTDIR=$TARGET_DIR          # -> /usr/bin/kindling-reader
+```
+
+From the top of the repository, `make test-reader` builds MuPDF for the
+host (`output/host-mupdf`) and runs the reader tests with it, including the
+MuPDF document layer (`test_doc`) and the page view (`test_view`).
+`make -C tests/reader loop` runs the real event loop of `reader-mock` fed
+through FIFOs.
+
+- **MuPDF**: `MUPDF_CFLAGS` / `MUPDF_LIBS`. The image links the static
+  kindling-mupdf from staging (`package/kindling-mupdf/README.md`):
+  `MUPDF_LIBS="-Wl,--gc-sections -lkindle-eink -lmupdf -lmupdf-third -lm"`.
+- **One FreeType.** libkindle-eink's text code links against the FreeType
+  bundled in `libmupdf-third`. `FREETYPE_CFLAGS` is for headers only. Never
+  add `-lfreetype` when `MUPDF_LIBS` is set: the binary must not need
+  `libfreetype.so.6` or `libmupdf.so`.
+- libkindle-eink is built in place by a sub-make, and `util.c` comes from
+  `../kindling-launcher`. Run `make clean` when you switch between host and
+  cross builds.
+- The version string is compiled in from `git describe` (`KINDLING_VERSION=`
+  overrides it).
+- The code only uses APIs that exist in glibc 2.20 (the binary still carries
+  newer symbol versions, GLIBC_2.29-2.38, from the Buildroot glibc it is
+  built against; the real constraint is the kernel 3.0.35 syscall set). Avoid `getrandom`, `reallocarray`,
+  `explicit_bzero`, `memfd_create`, `copy_file_range` and `statx`.
+
+Buildroot: `package/kindling-reader` (binary) and
+`package/kindling-reader-fonts` (Literata 3.103 + Inter 4.1 static TTFs,
+installed as `/usr/share/kindling/fonts/reader/<Face>-<Style>.ttf` with
+`OFL-Literata.txt` and `OFL-Inter.txt`).
+
+## Command line
+
+| command | |
+|---|---|
+| `kindling-reader BOOK` | read BOOK |
+| `kindling-reader --version` | print `kindling-reader <version>` |
+| `kindling-reader --paginate SIZE FACE BOOK` | the background page counter. The reader runs itself this way (`/proc/self/exe`). SIZE is the size index 0..5, FACE `literata` or `inter`. Exit 0: the counts are in BOOK's page-count cache |
+| `kindling-reader --render DIR BOOK [SHOTS]` | host: render screens into a 758x1024 memory framebuffer and write `DIR/<stem>-NN-<name>.pgm`. SHOTS is a comma-separated list from `first`, `next`, `last`, `menu`, `menu-larger`, `menu-inter`, `contents`, `contents-p2`, `sleep`. Settings and position live in a private temporary `KINDLING_STORAGE`; the real `settings.conf` is never written |
+
+Exit codes:
+
+| code | meaning |
+|---|---|
+| 0 | Library tapped, or SIGTERM/SIGINT (position saved) |
+| 1 | bad arguments; `--render`: a PGM could not be written |
+| 2 | the document can't be opened (or reopened after a restyle) |
+| 3 | framebuffer, touchscreen or UI font (`Inter-Regular.ttf`) missing, or the touchscreen keeps failing |
+
+## Reading
+
+- **Tap zones**: left third = previous page, the centre cell = menu,
+  everything else = next page. Swipe left for next, right for previous.
+- **Links**: a tap on an internal link of the page (e.g. the hyperlinked
+  contents page of a Gutenberg book; PDF link annotations too), within 8 px
+  of its box, follows it before any tap zone or the menu cell: the reader
+  jumps there like a Contents entry (GC16, position saved). External links
+  (`http:`, `mailto:`, ...) and internal links that don't resolve (a
+  `#fragment` that isn't there, a file outside the spine) are ignored: the
+  tap acts as usual (turn, menu), also for fast-tap netting. There is no
+  "back". The page's links are loaded with the next-page prerender; a link
+  is resolved the first time a tap hits it.
+- **Menu**: a top bar (Library · title · Contents) and a bottom sheet
+  (text size A−/A+, typeface Literata/Inter, position) over the page. Fixed-layout
+  books (PDF, CBZ, XPS) get the bar with Library and, when
+  the file has an outline, Contents, plus the position only in the sheet. Tap outside to close.
+- **Contents**: the book's table of contents, paged, with the current entry
+  marked.
+- **Progress**: a faint gray line (3 px, `KINDLE_GRAY(9)`) in the bottom
+  margin, its top 24 px above the bottom edge (the PW2 bezel hides the
+  outermost pixels), as long as the position in the book; also on
+  fixed-layout pages. No text. The position text
+  is always `Chapter 4 · 12%` (chapter from the outline, percentage of the
+  book: 0% on the first page, 100% and a full-width mark on the last); once the page counter has finished for the current size and face it
+  continues ` · page 50 of 6386`. Fixed-layout books show `Page N of M`.
+- **Margins**: 32 px left and right, 40 px top, 56 px bottom (the progress
+  mark sits in the bottom margin). They are the only page margins: the user
+  CSS zeroes margin and padding on `html` and `body`; the book's own
+  indentation of inner blocks (blockquotes, poems) is kept.
+- Gutenberg-style blank chapter openings are skipped (up to 2 in a row).
+- The next page is prerendered while no input is queued, so a turn is a
+  blit plus a refresh.
+- **Fast taps**: turn gestures already queued when a turn is handled are
+  netted into one page delta (`next, next, prev, next` = 2 pages forward):
+  only the final page is rendered and refreshed. A non-turn gesture in the
+  queue ends the netting and is handled right after. Blank pages are only
+  skipped after the last step: a blank page crossed on the way counts as a
+  page, so a burst over a blank chapter opening lands one page short of the
+  same taps made one by one (skipping per step would render every page
+  crossed). Reaching the book's end during a burst shows its last page, even
+  if it is blank.
+
+## Refresh policy
+
+| what | mode |
+|---|---|
+| page turn (reflowable) | GL16 (`KINDLING_READER_TURN_MODE=reagl` for REAGL); every 6th turn GC16 (`KINDLING_READER_FULL_EVERY`) |
+| first page, chapter start, jump (contents, in-book link), redraw after wake, any PDF/CBZ page | GC16, full |
+| menu open | DU on the bar and the sheet |
+| menu close, position text update | GL16 / DU on those rows only |
+| sleep screen | GC16, full |
+
+A turn's refresh waits for the last update the view submitted while that
+may still be running (a page, but also the rows a menu close or a position
+text update refreshed): only if it was submitted less than 700 ms ago
+(`RD_TURN_WAIT_MS`), via libkindle-eink's `kindle_fb_wait_recent`
+(`MXCFB_WAIT_FOR_UPDATE_COMPLETE`, which returns at once for an update that
+has already completed). The page is rendered before the wait. Without it a
+GL16 partial submitted over a running one (~490 ms) is merged by the EPDC and
+the text of both pages overlaps. A turn more than 700 ms after the last
+update never waits; menus, contents and jumps never wait themselves (but a
+turn right after closing the menu waits for the menu-close update).
+
+GL16 was chosen on the device (docs/DEVICE-FACTS.md, reader spike): it
+completes ~40 ms sooner than REAGL with no visible difference.
+
+## Environment
+
+All paths can be overridden, which is how the host tests run the reader.
+Variable names shared with the launcher and kindling-powerd have the same
+meaning there.
+
+| variable | default | |
+|---|---|---|
+| `KINDLING_STORAGE` | `/mnt/storage` | user storage root; state goes to `<storage>/kindling/reader` |
+| `KINDLING_EVENTS` | `/run/kindling-events` | powerd events FIFO |
+| `KINDLING_ACTIVITY` | `/run/kindling-activity` | touched on every gesture |
+| `KINDLING_SLEEP_STATE` | `<storage>/kindling/sleep-slogan` | sleep-screen slogan rotation, shared with the launcher (libkindle-eink) |
+| `KINDLING_READER_FONTS` | `/usr/share/kindling/fonts/reader` | book and UI fonts (`<Face>-<Style>.ttf`) |
+| `KINDLING_READER_STORE_MB` | `24` | MuPDF store budget, 4..128 MB (the helper uses the same) |
+| `KINDLING_READER_FULL_EVERY` | `6` | GC16 every N page turns, 1..100 |
+| `KINDLING_READER_TURN_MODE` | `gl16` | `gl16` or `reagl` |
+| `KINDLING_TOUCH_RANGE` | unset | `minx,maxx,miny,maxy` raw touch range override (calibration aid) |
+| `KINDLING_DEBUG` | unset | log events, pages, refreshes and MuPDF warnings (`1`; `0` = off) |
+| `KINDLING_READER_PAGINATE_DELAY_MS` | `0` | **test only**: the page-count helper sleeps this long (0..60000) before counting |
+| `TMPDIR` | `/tmp` | `--render` only: where the private state dir is created |
+| `KINDLE_TOUCH_DEV`, `KINDLE_FB_DEV`, `KINDLE_TOUCH_SWAP_XY`/`INVERT_X`/`INVERT_Y` | | libkindle-eink (see its header) |
+
+## State files
+
+Everything lives in `<storage>/kindling/reader/` (created if missing) and is
+written atomically (tmp + rename). A book's key is the FNV-1a 64 hash of
+`"<size>:"` plus its first 64 KiB, in hex: it follows the content, not the
+path, so renaming or moving a book keeps its position.
+
+| file | format |
+|---|---|
+| `settings.conf` | `SIZE=<0..5>` and `FACE=literata\|inter`. Missing or broken: size 2 (36 px), Literata |
+| `<key>.pos` | `VERSION=1`, `CHAPTER=`, `PAGE=`, `CHFRAC=` (position in the chapter, parts per million), `SIZE=`, `FACE=`, `LAYOUT=`. PAGE is used when size, face and layout version all match; otherwise the reader reopens at CHFRAC |
+| `<key>.pages` | `kindling-reader-pages 1`, then one line per layout: `L<layout> <size_px> <face> <w>x<h> <nchapters> <pages per chapter...>`. The newest 12 layouts are kept |
+
+Sizes are 28, 32, 36, 40, 46 and 52 px. `LAYOUT` is bumped whenever the CSS
+or the margins change, which invalidates stored page numbers and counts.
+
+**Page counter.** Counting every chapter takes ~24 s for War and Peace on
+the device, so after the first page is up and prerendered the reader
+fork+execs itself as `--paginate` (nice 19, its own MuPDF context, no
+inherited fds, killed with the reader via `PR_SET_PDEATHSIG`). The result
+goes to `<key>.pages`; the reader reaps the helper on its 1 s tick and
+reloads the cache. A restyle or exit cancels it (SIGTERM, then SIGKILL).
+
+## Integration with kindling-powerd
+
+- **Events FIFO.** Opened `O_RDWR|O_NONBLOCK` and polled with the
+  touchscreen.
+  - `suspend` draws the launcher's sleep screen (the next graffiti slogan
+    of the shared rotation, GC16) and waits for
+    `wake`, or a touch (checked every 30 s).
+  - `wake` drops the touches that woke the device, closes the menu and
+    redraws the page with GC16.
+- **Activity file.** Touched on every gesture, before it is handled, so the
+  idle timer keeps working.
+
+## Licence
+
+The sources are MIT, like the rest of Code Kindling. The binary links MuPDF
+statically, so `/usr/bin/kindling-reader` as shipped is under the
+AGPL-3.0-or-later; MuPDF's sources are the 1.22.0 release tarball
+(`package/kindling-mupdf`). Literata and Inter are under the SIL Open Font
+License 1.1; the licence texts are installed next to the fonts.

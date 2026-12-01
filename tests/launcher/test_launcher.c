@@ -161,6 +161,9 @@ static void test_formats(void)
     CHECK_EQ_INT(kl_format_of("x.fb2"), KL_FMT_FB2);
     CHECK_EQ_INT(kl_format_of("x.azw"), KL_FMT_AZW);
     CHECK_EQ_INT(kl_format_of("x.azw3"), KL_FMT_AZW3);
+    CHECK_EQ_INT(kl_format_of("a.XPS"), KL_FMT_XPS);
+    CHECK_EQ_INT(kl_format_of("a.oxps"), KL_FMT_XPS);
+    CHECK_EQ_STR(kl_format_label(KL_FMT_XPS), "XPS");
     CHECK_EQ_INT(kl_format_of("x.kfx"), KL_FMT_NONE);
     CHECK_EQ_INT(kl_format_of("epub"), KL_FMT_NONE);
     CHECK_EQ_INT(kl_format_of(".epub"), KL_FMT_NONE);

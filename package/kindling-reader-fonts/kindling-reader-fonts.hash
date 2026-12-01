@@ -1,0 +1,7 @@
+# Locally computed (sha256sum of the GitHub release assets):
+sha256  f7fb973cafb26cf785cbebaeaf51c18f87c15a3bcf4d82a7d4857564db5b056d  3.103.zip
+sha256  9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e  Inter-4.1.zip
+
+# Hash for license files:
+sha256  8742963604cd89dc81437811a850018fc03b2bfad686d7422c8235967c87614e  literata/OFL.txt
+sha256  262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a  inter/LICENSE.txt

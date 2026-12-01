@@ -4,6 +4,9 @@
 #   make CROSS_COMPILE=arm-linux-gnueabihf-
 #   make CC=... AR=... FREETYPE_CFLAGS=... FREETYPE_LIBS=...
 #   make install DESTDIR=... PREFIX=/usr
+#   make art                               kindle-sleep-art.h from
+#                                          ../../assets/sleep-slogans.txt (figlet)
+#   make cellfont                          kindle-cellfont.h = the splash's font.h
 #
 # FreeType flags come from pkg-config ($(PKG_CONFIG), honours
 # PKG_CONFIG_SYSROOT_DIR/PKG_CONFIG_LIBDIR for Buildroot) unless
@@ -29,11 +32,12 @@ CPPFLAGS += -Iinclude
 
 PREFIX ?= /usr
 LIB    := libkindle-eink.a
-SRCS   := kindle-fb.c kindle-epdc.c kindle-touch.c kindle-font.c
+SRCS   := kindle-fb.c kindle-epdc.c kindle-touch.c kindle-font.c kindle-sleep.c
 OBJS   := $(SRCS:.c=.o)
-HDRS   := include/kindle-eink.h kindle-internal.h kindle-mxcfb.h
+HDRS   := include/kindle-eink.h kindle-internal.h kindle-mxcfb.h \
+          kindle-cellfont.h kindle-sleep-art.h
 
-.PHONY: all clean install print-libs
+.PHONY: all clean install print-libs art cellfont
 all: $(LIB)
 
 $(LIB): $(OBJS)
@@ -50,8 +54,17 @@ install: $(LIB)
 	install -m 0644 $(LIB) $(DESTDIR)$(PREFIX)/lib/
 	install -m 0644 include/kindle-eink.h $(DESTDIR)$(PREFIX)/include/
 
+# Generated, committed (Buildroot builds this directory without assets/ and
+# without figlet); tests/Makefile fails when either is stale.
+art:
+	python3 -I tools/gen-sleep-art.py ../../assets/sleep-slogans.txt >kindle-sleep-art.h.tmp
+	mv kindle-sleep-art.h.tmp kindle-sleep-art.h
+
+cellfont:
+	cp ../kindling-splash/font.h kindle-cellfont.h
+
 print-libs:
 	@echo $(FREETYPE_LIBS)
 
 clean:
-	rm -f $(OBJS) $(LIB)
+	rm -f $(OBJS) $(LIB) kindle-sleep-art.h.tmp

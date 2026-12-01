@@ -6,7 +6,7 @@ It does four things:
 
 - Monitors the battery and charger and publishes the result in a **status file**.
 - Applies the frontlight level written to a **control file**.
-- Suspends to RAM when the power key is pressed or the idle timeout runs out. The idle timeout does not apply while a charger or USB host is connected (`charger_online=1`), so an SSH session over USB networking is not cut off; the power key still suspends. On resume it restores the frontlight and sends `wake` on the **events FIFO**.
+- Suspends to RAM when the power key is released (pressed and let go) or the idle timeout runs out. The idle timeout does not apply while a charger or USB host is connected (`charger_online=1`), so an SSH session over USB networking is not cut off; the power key still suspends. On resume it restores the frontlight and sends `wake` on the **events FIFO**.
 - Treats input events and touches of the **activity file** as user activity.
 
 It runs under runit (`/etc/sv/kindling-powerd/run`) and logs to stderr. The run script takes `KINDLING_IDLE_TIMEOUT` and `KINDLING_IDLE_WHEN_PLUGGED` (digits only) from `/mnt/storage/kindling/settings.conf` if present. `-v` turns on verbose logging.
@@ -63,7 +63,7 @@ The daemon creates the FIFO with mode `0666` if it is missing. For each event it
 
 | line      | meaning |
 |-----------|---------|
-| `suspend` | About to write to `/sys/power/state`. Informational only; the daemon does not wait for an acknowledgement. |
+| `suspend` | About to suspend. The daemon writes `/sys/power/state` `KINDLING_SUSPEND_DELAY_MS` later (default 1 s), so a sleep-screen refresh started on this line has time to finish. No acknowledgement is expected. |
 | `wake`    | The suspend write returned (resumed or aborted). The launcher should do a full e-ink refresh. |
 
 Readers should open the FIFO `O_RDWR`, or re-open it after EOF, because each event is a separate open/close. They must ignore unknown lines.
@@ -90,6 +90,7 @@ The launcher just runs `touch` on it (or calls `utimensat`). The contents are ig
 | `KINDLING_IDLE_WHEN_PLUGGED` | `0` | `1` = idle-suspend even while `charger_online=1` (the old behaviour). By default there is no idle suspend while plugged in. |
 | `KINDLING_POLL_INTERVAL` | `60` | battery refresh seconds (fractional allowed) |
 | `KINDLING_SUSPEND_STATE` | `mem` | string written to `/sys/power/state` |
+| `KINDLING_SUSPEND_DELAY_MS` | `1000` | milliseconds between sending `suspend` and writing `/sys/power/state` (clamped to 0..5000), so the UI's sleep screen refresh finishes first. The tests set `0`. |
 | `KINDLING_INPUT_DIR` | `/dev/input` | directory scanned for `event*` |
 | `KINDLING_POWER_DEV` | unset | power-key device opened in addition to the scan, without capability checks. It may be a FIFO carrying `struct input_event`, which is how the tests use it. |
 
@@ -100,20 +101,27 @@ The launcher just runs `touch` on it (or calls `utimensat`). The contents are ig
   - If no device is found, the daemon carries on and rescans every poll interval.
   - It rescans when a device errors out, and on `SIGHUP`.
 - **Plugged in.** While `charger_online=1` the idle timer is off (unless `KINDLING_IDLE_WHEN_PLUGGED=1`). The charger state is re-read before every idle suspend, so a cable plugged in since the last poll still prevents it. Unplugging counts as activity: the full idle timeout starts again from the moment the daemon notices (within one poll interval).
-- **Suspend sequence.** A suspend starts on a `KEY_POWER` press with value 1 (repeats, value 2, are ignored; this works plugged in or not) or when the idle timeout runs out. The daemon then:
+- **Power key.** A suspend starts on the power key's **release**, not its press. This works plugged in or not.
+  - A `KEY_POWER` press (value 1) outside the debounce window arms the key; the release (value 0) while armed starts the suspend. Repeats (value 2) are ignored.
+  - Why: on the PW2 the MAX77696 onkey-release interrupt is a wake source. Suspending on the press let the release land inside the kernel's device-suspend phase, which aborted the suspend (`wakeup irq pending`) or woke the device at once (diagnosed on the device 2026-11-30: the wake source decoded to the PMIC onkey interrupt).
+  - A release more than 3 s after the press does not suspend: a long hold is reboot territory.
+  - Suspending and draining input disarm the key, so the release of the wake press never starts a new suspend.
+- **Suspend sequence.** On a power-key release or when the idle timeout runs out, the daemon:
   1. sets `state=suspending` and sends `suspend`;
   2. turns the frontlight off;
   3. calls `sync()`;
-  4. writes `mem\n` to `/sys/power/state`. The write blocks until resume.
+  4. waits until `KINDLING_SUSPEND_DELAY_MS` (default 1000 ms) have passed since `suspend` was sent. Both UIs draw a full GC16 sleep screen on `suspend`, and the EPDC driver's suspend waits for an update in flight, stretching the kernel's wake-sensitive device-suspend phase from ~0.11 s to ~0.45 s;
+  5. checks with `EVIOCGKEY` that `KEY_POWER` is up on every power-key device. If it is down it waits up to 3 s for the release; if it is still held then, the suspend is cancelled (logged) and the resume path below runs without writing `/sys/power/state`. If the ioctl fails (e.g. the FIFO stand-in of the tests), the daemon goes ahead;
+  6. writes `mem\n` to `/sys/power/state`. The write blocks until resume.
 - **After the write returns:**
   1. restore the frontlight;
-  2. drain pending input;
+  2. drain pending input and disarm the power key;
   3. ignore power-key presses for 2 s, which swallows the wake press;
   4. reset the idle timer;
   5. re-read the battery;
   6. set `state=awake` and send `wake`.
 
-  A failed write (for example `EBUSY` when a wakeup event aborts the suspend) is logged, and the daemon runs the same resume path.
+  A failed write (for example `EBUSY` when a wakeup event aborts the suspend) is logged, and the daemon runs the same resume path. It does not retry.
 - **Signals.** `SIGTERM`/`SIGINT` restore the remembered frontlight level and exit 0. `SIGPIPE` is ignored. Transient errors never make the daemon exit. The main loop does not allocate memory.
 - **Clock.** Idle timing uses `CLOCK_MONOTONIC`, which does not advance during suspend.
 - **Battery fallback.** If the max77696 `capacity` file is unreadable, the daemon falls back to `/sys/devices/system/wario_battery/wario_battery0/battery_capacity`, the Lab126 driver that KOReader reads on the PW2.
@@ -155,7 +163,7 @@ The research below was done 2026-11-29, before that.
 ## Needs on-device verification
 
 1. Check that `cat /sys/power/state` lists `mem`, and that `echo mem > /sys/power/state` actually suspends **with Amazon powerd stopped**. Also check that the power button wakes the device, and whether USB plug-in does too. If `mem` is unreliable, try `KINDLING_SUSPEND_STATE=standby`.
-2. Find the power-key input device: check `/proc/bus/input/devices` for something like `max77696-onkey` or gpio-keys. Confirm it reports `KEY_POWER` (116) with values 1/0, and see whether a press is delivered after resume. The 2 s debounce assumes it is.
+2. Find the power-key input device: check `/proc/bus/input/devices` for something like `max77696-onkey` or gpio-keys. Confirm it reports `KEY_POWER` (116) with values 1/0, and see whether a press is delivered after resume. The 2 s debounce assumes it is; if only the release arrives, the key is not armed, so it is ignored either way.
 3. Read `max_brightness` of `max77696-bl`, and check whether brightness 0 really turns the light off, given KOReader's `canTurnFrontlightOff = no`. Find out what `/sys/devices/virtual/misc/frontlight` actually contains, since the fallback writes a percentage there.
 4. Confirm that `max77696-charger/online` exists, and how it relates to `max77696-uic`.
 5. Check that the EPDC (`mxc_epdc_fb`) survives suspend/resume without Amazon powerd, and that a full refresh on `wake` is enough.

@@ -8,12 +8,17 @@
 #   - status file reports battery/charging/charger values
 #   - writing 50 to the control file sets brightness to 50% of max_brightness
 #   - battery changes are picked up on the next poll
-#   - KEY_POWER press: state=suspending, frontlight 0, "mem" written,
-#     then frontlight restored, state=awake, "wake" on the events FIFO
+#   - KEY_POWER press alone does not suspend; the release does:
+#     state=suspending, frontlight 0, "mem" written, then frontlight
+#     restored, state=awake, "wake" on the events FIFO
+#   - the release of the wake press (pressed while suspended) does not
+#     re-suspend
 #   - a second press within the debounce window is ignored
+#   - a hold longer than 3 s does not suspend
 # Phase B (idle, /sys/power/state is a regular file):
 #   - touching the activity file postpones idle suspend
-#   - idle timeout writes "mem", restores frontlight, emits "wake"
+#   - idle timeout writes "mem" only after KINDLING_SUSPEND_DELAY_MS,
+#     restores frontlight, emits "wake"
 #   - SIGTERM exits 0 and leaves the frontlight at the remembered level
 # Phase C (charger online, /sys/power/state is a regular file):
 #   - no idle suspend while charger_online=1 (power key suspend while plugged
@@ -65,11 +70,15 @@ check() { # check <description> <seconds> <condition>
 status_has() { grep -qx "$1" "$T/run/status" 2>/dev/null; }
 bright() { cat "$BL/brightness" 2>/dev/null; }
 
-# Emit one struct input_event (native layout) to the fake power-key FIFO.
-power_press() {
-	python3 -c 'import struct,sys; sys.stdout.buffer.write(struct.pack("@llHHi",0,0,1,116,1) + struct.pack("@llHHi",0,0,0,0,0))' \
-		> "$T/powerkey"
+# Emit KEY_POWER <value> + SYN_REPORT (native struct input_event layout) to
+# the fake power-key FIFO.
+power_ev() {
+	python3 -c 'import struct,sys; v=int(sys.argv[1]); sys.stdout.buffer.write(struct.pack("@llHHi",0,0,1,116,v) + struct.pack("@llHHi",0,0,0,0,0))' \
+		"$1" > "$T/powerkey"
 }
+power_down() { power_ev 1; }
+power_up() { power_ev 0; }
+power_press() { power_down; sleep 0.1; power_up; }
 
 # Start a reader on the events FIFO that appends each line to $T/events.out.
 start_reader() {
@@ -101,6 +110,7 @@ export KINDLING_ACTIVITY="$T/run/activity"
 export KINDLING_INPUT_DIR="$T/input"
 export KINDLING_POWER_DEV="$T/powerkey"
 export KINDLING_POLL_INTERVAL=0.2
+export KINDLING_SUSPEND_DELAY_MS=0
 
 command -v python3 >/dev/null || { echo "python3 required"; exit 1; }
 
@@ -126,21 +136,39 @@ check "battery refresh picks up 64 / charging" 3 \
 	'status_has battery=64 && status_has charging=1 && status_has charger_online=1'
 
 start_reader
-power_press
-check "power key -> state=suspending" 3 'status_has state=suspending'
+power_down
+sleep 0.6
+if status_has state=awake; then pass "power key press alone does not suspend"
+else fail "suspended on press (before release)"; fi
+power_up
+check "power key release -> state=suspending" 3 'status_has state=suspending'
 check "frontlight off while suspending" 1 '[ "$(bright)" = 0 ]'
+power_down    # the wake press, while the suspend write is still blocked
 STATE=$(timeout 3 cat "$T/sys/power/state")
 if [ "$STATE" = mem ]; then pass "wrote 'mem' to power/state"; else fail "power/state got '$STATE'"; fi
 check "'suspend' then 'wake' on events FIFO" 3 \
 	'grep -qx suspend "$T/events.out" && grep -qx wake "$T/events.out"'
 check "frontlight restored to 100 after resume" 1 '[ "$(bright)" = 100 ]'
 check "state=awake after resume" 1 'status_has state=awake'
+power_up      # release of the wake press: must not re-suspend
+sleep 0.6
+if status_has state=awake; then pass "wake-press release does not re-suspend"
+else fail "wake-press release re-suspended"; fi
 
 power_press   # within the 2 s debounce window: must be ignored
 sleep 0.6
 if status_has state=awake; then pass "power key debounced after resume"; else fail "debounce"; fi
 
 sleep 2
+power_down    # long hold (> 3 s): reboot territory, must not suspend
+sleep 3.3
+power_up
+sleep 0.6
+if status_has state=awake; then pass "power key held > 3 s does not suspend"
+else fail "suspended after a > 3 s hold"; fi
+grep -q "power key held .* not suspending" "$T/powerd-a.log" && pass "log mentions long hold" \
+	|| fail "log mentions long hold"
+
 power_press
 check "power key works again after debounce" 3 'status_has state=suspending'
 timeout 3 cat "$T/sys/power/state" > /dev/null
@@ -158,7 +186,7 @@ echo Discharging > "$BAT/status"; echo 0 > "$CHG/online"   # on battery
 echo 30 > "$T/run/frontlight"
 touch "$T/run/activity"
 
-KINDLING_IDLE_TIMEOUT=1.5 "$BIN" -v 2> "$T/powerd-b.log" &
+KINDLING_SUSPEND_DELAY_MS=1000 KINDLING_IDLE_TIMEOUT=1.5 "$BIN" -v 2> "$T/powerd-b.log" &
 PID=$!
 check "control file applied at startup (30% -> 60)" 3 '[ "$(bright)" = 60 ]'
 
@@ -169,6 +197,9 @@ if [ ! -s "$T/sys/power/state" ]; then pass "activity file postpones idle suspen
 else fail "suspended despite activity"; fi
 
 start_reader
+check "idle timeout -> state=suspending" 4 'status_has state=suspending'
+if [ ! -s "$T/sys/power/state" ]; then pass "power/state not written during the settle delay"
+else fail "power/state written before KINDLING_SUSPEND_DELAY_MS"; fi
 check "idle timeout writes 'mem' to power/state" 4 'grep -qx mem "$T/sys/power/state"'
 check "'wake' arrives on events FIFO" 3 'grep -qx wake "$T/events.out"'
 check "frontlight restored after idle resume" 1 '[ "$(bright)" = 60 ]'

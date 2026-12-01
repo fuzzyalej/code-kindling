@@ -301,14 +301,7 @@ void ui_notice(kl_ui_t *ui, const char *title, const char *msg)
 
 void ui_draw_sleep(kl_ui_t *ui)
 {
-    kindle_fb_clear(ui->fb, KINDLE_WHITE);
-    kindle_rect_t box = {80, ui->h / 2 - 140, ui->w - 160, 280};
-    kindle_fb_rect_outline(ui->fb, box, 4, KINDLE_BLACK);
-    kindle_rect_t t = {box.x, box.y + 50, box.w, 60};
-    ui_text_in(ui, ui->font_l, t, 16, KL_ALIGN_CENTER, "Sleeping", KINDLE_BLACK);
-    kindle_rect_t m = {box.x, box.y + 130, box.w, 40};
-    ui_text_in(ui, ui->font_m, m, 16, KL_ALIGN_CENTER, "Press the power button to wake", KINDLE_GRAY(4));
-    kindle_rect_t b = {0, ui->h - 80, ui->w, 40};
-    ui_text_in(ui, ui->font_s, b, 16, KL_ALIGN_CENTER, "Code Kindling", KINDLE_GRAY(6));
+    /* the next graffiti slogan; the rotation is shared with the reader */
+    kindle_sleep_draw(ui->fb, kindle_sleep_next(NULL));
     ui_full_refresh(ui);
 }

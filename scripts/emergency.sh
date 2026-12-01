@@ -179,7 +179,10 @@
 #     would defeat the hook's SIGKILL bound while it holds the gate.
 #   * Branding: if kindling/splash.png exists (written by Code Kindling's
 #     kindling-early-splash), the stock eips draws it as soon as phase 2
-#     starts; a stock outcome decided by us redraws the stock splash.
+#     starts; a stock outcome decided by us redraws the stock splash
+#     (splash.png.amazon first, if scripts/install-boot-splash.sh swapped it).
+#     With that swap, the stock display job has already drawn our splash
+#     before the gate: then it is not drawn a second time.
 #
 # Every path and external command can be overridden through KINDLING_*
 # environment variables, so tests/scripts/run.sh can run this file in a
@@ -228,6 +231,7 @@ STAGE1_LIMIT="${KINDLING_STAGE1_LIMIT:-120}"       # early mode: runit stage 1 k
 # Jobs that "started system_setup" starts: if either runs, the UI stack started.
 EARLY_STACK_JOBS="${KINDLING_EARLY_STACK_JOBS:-devcap system_setup_after_shpm}"
 EIPS="${KINDLING_EIPS:-eips}"                      # stock e-ink image tool
+CMP="${KINDLING_CMP:-cmp}"                         # busybox 1.28 applet on stock
 GOVERNOR_DELAY="${KINDLING_GOVERNOR_DELAY:-20}"    # s after stage 1 before cpu0 -> ondemand
 STOCK_SPLASH="${KINDLING_STOCK_SPLASH:-/opt/amazon/low_level_screens/splash.png}"
 NEWROOT_PATH="/usr/sbin:/usr/bin:/sbin:/bin"
@@ -1021,12 +1025,71 @@ early_splash_show() {
     _png="$KDIR/splash.png"
     [ -s "$_png" ] || return 0
     command -v "$EIPS" >/dev/null 2>&1 || return 0
+    if early_splash_on_screen "$_png"; then
+        # Same state as after a successful eips: stage 1 is told the splash
+        # is up (DU row updates only), and a stock outcome redraws Amazon's.
+        log "early: $_png is already on screen (identical to $STOCK_SPLASH, drawn by the stock display job): no redraw"
+        rm -f "$EIPS_RC" 2>/dev/null
+        echo 0 >"$EIPS_RC"
+        EIPS_PID=""
+        EARLY_SPLASH=1
+        return 0
+    fi
     log "early: drawing $_png"
     rm -f "$EIPS_RC" 2>/dev/null
     ( "$EIPS" -f -g "$_png" </dev/null >/dev/null 2>&1; echo $? >"$EIPS_RC" ) </dev/null >/dev/null 2>&1 &
     EIPS_PID=$!
     EARLY_SPLASH=1
     return 0
+}
+
+# 0 = files $1 and $2 have the same bytes (cmp, else md5sum; neither: no).
+same_bytes() {
+    [ -s "$1" ] && [ -s "$2" ] || return 1
+    if command -v "$CMP" >/dev/null 2>&1; then
+        "$CMP" -s "$1" "$2"
+        return
+    fi
+    command -v md5sum >/dev/null 2>&1 || return 1
+    _m1="$(md5sum <"$1" 2>/dev/null | cut -d' ' -f1)"
+    [ -n "$_m1" ] && [ "$_m1" = "$(md5sum <"$2" 2>/dev/null | cut -d' ' -f1)" ]
+}
+
+# 0 = $1 is a symlink to $2 (the very path, or resolving to the same file).
+links_to() {
+    [ -L "$1" ] || return 1
+    [ "$(readlink "$1" 2>/dev/null)" = "$2" ] && return 0
+    _l1="$(readlink -f "$1" 2>/dev/null)" || return 1
+    [ -n "$_l1" ] && [ "$_l1" = "$(readlink -f "$2" 2>/dev/null)" ]
+}
+
+# 0 = the localized splash.png $1 is not a real override: on the device
+# /var/local/eink/images/splash.png is a symlink to STOCK_SPLASH
+# (docs/DEVICE-FACTS.md), so f_display draws p1's file through it. A copy
+# with the same bytes shows the same picture too.
+localized_is_stock() {
+    links_to "$1" "$STOCK_SPLASH" || same_bytes "$1" "$STOCK_SPLASH"
+}
+
+# 0 = our splash $1 is on screen already: the stock display job drew p1's
+# splash.png before the gate (system_setup waits for battery_ready, which
+# waits for display_ready), and that file is byte-identical to ours
+# (scripts/install-boot-splash.sh). Not
+# if f_display drew a real localized /var/local/eink/images/splash.* instead
+# (splash.png linking to p1's file does not count), nor
+# with a charger connected: the stock battery job then may have put its
+# low-battery screen (critbatt.png) over the splash and never redraws it
+# (without a charger it powers off instead of reaching the gate).
+early_splash_on_screen() {
+    for _x in raw raw.gz; do
+        [ -e "$VAR_LOCAL/eink/images/splash.$_x" ] && return 1
+    done
+    _x="$VAR_LOCAL/eink/images/splash.png"
+    [ -e "$_x" ] && ! localized_is_stock "$_x" && return 1
+    _why="$WHY"
+    if usb_present; then WHY="$_why"; return 1; fi
+    WHY="$_why"
+    same_bytes "$1" "$STOCK_SPLASH"
 }
 
 # Wait (at most $1 s) for our eips to finish; 0 = it drew the splash.
@@ -1046,9 +1109,16 @@ early_splash_restore() {
     [ "$EARLY_SPLASH" = 1 ] || return 0
     early_splash_done 5
     EARLY_SPLASH=0
-    # Same choice as the stock f_display: a localized screen in /var/local first.
+    # Same choice as the stock f_display: a localized screen in /var/local
+    # first, unless it is just a link to STOCK_SPLASH (as on the device).
+    # scripts/install-boot-splash.sh puts our splash in STOCK_SPLASH's
+    # place and keeps Amazon's as splash.png.amazon: prefer that one, so a
+    # stock boot still looks stock.
     _png="$VAR_LOCAL/eink/images/splash.png"
-    [ -s "$_png" ] || _png="$STOCK_SPLASH"
+    if [ ! -s "$_png" ] || localized_is_stock "$_png"; then
+        _png="$STOCK_SPLASH.amazon"
+        [ -s "$_png" ] || _png="$STOCK_SPLASH"
+    fi
     [ -s "$_png" ] || return 0
     log "early: restoring the stock splash ($_png)"
     "$EIPS" -f -g "$_png" </dev/null >/dev/null 2>&1 &

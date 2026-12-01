@@ -8,7 +8,8 @@
 # carrying struct input_event (KINDLE_TOUCH_DEV), written by python3; powerd
 # events go through the events FIFO. Checks:
 #   1. the activity file is touched on input
-#   2. tapping a book launches (fake) KOReader with that path
+#   2. tapping an EPUB launches the (fake) kindling-reader, a MOBI (fake)
+#      KOReader; a reader exit code 2 draws the dialog
 #   3. "suspend"/"wake" lines on the events FIFO are handled
 #   4. Files: long-press + "Delete" in the confirm dialog removes a file
 #   5. a protected file (kindling/) survives the same gesture
@@ -43,6 +44,7 @@ wait_for() { # wait_for <seconds> <command...>
 S=$T/storage
 mkdir -p "$S/documents" "$S/kindling" "$T/ko"
 : > "$S/documents/Alpha.epub"
+: > "$S/documents/Beta.mobi"
 : > "$S/junk.bin"
 : > "$S/kindling/zz-protected.bin"
 echo 1 > "$S/kindling/boot.attempts"
@@ -50,6 +52,10 @@ echo 1 > "$S/kindling/boot.attempts"
 printf '#!/bin/sh\nprintf "%%s\\n" "$2" > %s/opened\nexit 0\n' "$T" > "$T/ko/luajit"
 chmod +x "$T/ko/luajit"
 : > "$T/ko/reader.lua"
+# Fake kindling-reader: logs its argument; exits with the code in $T/reader.rc.
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> %s/reader.log\nexit $(cat %s/reader.rc)\n' "$T" "$T" > "$T/reader"
+chmod +x "$T/reader"
+echo 0 > "$T/reader.rc"
 mkfifo "$T/touch" "$T/events"
 
 # Writer: keeps the touch FIFO open and turns commands from $T/cmd into
@@ -83,7 +89,7 @@ sleep 0.3
 env KINDLING_DEBUG=1 KINDLING_STORAGE="$S" KINDLING_FONT="$HERE/../fonts/DejaVuSans.ttf" \
 	KINDLE_TOUCH_DEV="$T/touch" KINDLING_TOUCH_RANGE=0,757,0,1023 \
 	KINDLING_EVENTS="$T/events" KINDLING_ACTIVITY="$T/activity" \
-	KINDLING_KOREADER="$T/ko" KINDLING_STATUS="$T/status" KINDLING_FRONTLIGHT="$T/fl" \
+	KINDLING_KOREADER="$T/ko" KINDLING_READER="$T/reader" KINDLING_STATUS="$T/status" KINDLING_FRONTLIGHT="$T/fl" \
 	KINDLING_WPA_CLI="$HERE/stubs/wpa_cli" KINDLING_SV="$HERE/stubs/sv" \
 	KINDLING_WPA_CONF="$T/wpa.conf" KINDLING_SYSROOT="$T/sys" KINDLING_BOOTGOOD_MS=1500 \
 	"$BIN" > "$T/log" 2>&1 &
@@ -97,12 +103,26 @@ check "boot good needs a touch: boot.attempts kept without input" test -e "$S/ki
 # Library row 0: y = status 40 + header 64 + 32
 cmd tap 300 136
 check "activity file touched on input" test -e "$T/activity"
-check "tapping a book launches KOReader with its path" \
-	wait_for 5 grep -qx "$S/documents/Alpha.epub" "$T/opened"
-wait_for 3 grep -q "KOReader exited: 0" "$T/log"
+check "tapping an EPUB runs kindling-reader with its path" \
+	wait_for 5 grep -qx "$S/documents/Alpha.epub" "$T/reader.log"
+check "the EPUB did not go to KOReader" test ! -e "$T/opened"
+wait_for 3 grep -q "kindling-reader exited: 0" "$T/log"
 check "boot good (uptime + refresh + touch) clears boot.attempts" \
 	wait_for 5 test ! -e "$S/kindling/boot.attempts"
 check "boot good clears update.trial" test ! -e "$S/kindling/update.trial"
+
+# Library sorts Alpha.epub, Beta.mobi: row 1 is y = 136 + 64. MOBI -> KOReader.
+cmd tap 300 200
+check "tapping a MOBI still opens KOReader" \
+	wait_for 5 grep -qx "$S/documents/Beta.mobi" "$T/opened"
+wait_for 3 grep -q "KOReader exited: 0" "$T/log"
+# A reader that exits 2 (bad file): log line + "Cannot open book" dialog.
+echo 2 > "$T/reader.rc"
+cmd tap 300 136
+check "reader exit 2 is logged" wait_for 5 grep -q "kindling-reader exited: 2" "$T/log"
+check "reader failure shows the dialog" wait_for 3 grep -q "dialog: Cannot open book" "$T/log"
+cmd tap 379 698
+echo 0 > "$T/reader.rc"
 
 printf 'suspend\n' > "$T/events"
 check "suspend line handled" wait_for 3 grep -q "powerd: suspend" "$T/log"

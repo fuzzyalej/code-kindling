@@ -11,6 +11,9 @@ boot gets through its steps.
   rasterized at 20 px with FreeType's monochrome hinting
   (`tools/gen-font.py`). One 12x24 cell per glyph (printable ASCII; the
   advance at 20 px is exactly 12 px), license in `LICENSE.DejaVu`.
+* libkindle-eink keeps an identical copy, `kindle-cellfont.h`, for the
+  graffiti sleep screen: after `make font` here, run `make -C
+  ../libkindle-eink cellfont` (`make test` fails while they differ).
 * Why a bitmap and not the TTF at run time: pure black/white pixels, so a DU
   refresh (1-bit) shows exactly what GC16 shows; no FreeType, no font file
   and no libfreetype in the image needed for the splash; identical pixels

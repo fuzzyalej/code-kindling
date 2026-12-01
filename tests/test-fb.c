@@ -415,6 +415,29 @@ static void test_wait(void)
     kindle_fb_close(fb);
 }
 
+static void test_wait_recent(void)
+{
+    kindle_fb_t *fb = kindle_fb_open_mem(64, 64, 0, NULL);
+    CHECK_EQ_INT(kindle_fb_wait_recent(fb, 0, 700), 1);
+    uint32_t m = kindle_fb_refresh_ex(fb, (kindle_rect_t){0, 0, 64, 64}, KINDLE_REFRESH_GL16, 0);
+    int c = fb->last_refresh.wait_count;
+    /* just submitted: waited for */
+    CHECK_EQ_INT(kindle_fb_wait_recent(fb, m, 700), 0);
+    CHECK_EQ_INT(fb->last_refresh.wait_count, c + 1);
+    CHECK_EQ_INT(fb->last_refresh.waited_marker, m);
+    /* older than the bound: no wait */
+    CHECK_EQ_INT(kindle_fb_wait_recent(fb, m, 0), 1);
+    CHECK_EQ_INT(fb->last_refresh.wait_count, c + 1);
+    /* unknown marker, or pushed out of the history: no wait */
+    CHECK_EQ_INT(kindle_fb_wait_recent(fb, m + 100, 700), 1);
+    for (int i = 0; i < KINDLE_FB_RECENT; i++)
+        kindle_fb_refresh_ex(fb, (kindle_rect_t){0, 0, 64, 64}, KINDLE_REFRESH_DU, 0);
+    CHECK_EQ_INT(kindle_fb_wait_recent(fb, m, 700), 1);
+    CHECK_EQ_INT(fb->last_refresh.wait_count, c + 1);
+    CHECK_EQ_INT(kindle_fb_wait_recent(NULL, m, 700), -1);
+    kindle_fb_close(fb);
+}
+
 int main(void)
 {
     printf("test-fb\n");
@@ -433,5 +456,6 @@ int main(void)
     RUN(test_refresh_records_mode);
     RUN(test_refresh_clipping);
     RUN(test_wait);
+    RUN(test_wait_recent);
     return TEST_SUMMARY("test-fb");
 }

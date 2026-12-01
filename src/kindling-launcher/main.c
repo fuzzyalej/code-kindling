@@ -21,6 +21,7 @@
 #define _GNU_SOURCE
 #include "bootgood.h"
 #include "koreader.h"
+#include "reader.h"
 #include "paths.h"
 #include "ui.h"
 #include "util.h"
@@ -388,39 +389,50 @@ static void reopen_display(app_t *a)
     a->ui.h = kindle_fb_height(a->ui.fb);
 }
 
-static void show_open_error(app_t *a, const char *path, int rc)
+static void show_open_error(app_t *a, const char *path, int rc, int native)
 {
     const char *name = strrchr(path, '/');
     name = name ? name + 1 : path;
     char reason[512], msg[1024];
-    koreader_strerror(rc, reason, sizeof reason);
-    snprintf(msg, sizeof msg, "KOReader failed to open:\n%s\n\n%s", name, reason);
+    if (native)
+        reader_strerror(rc, reason, sizeof reason);
+    else
+        koreader_strerror(rc, reason, sizeof reason);
+    snprintf(msg, sizeof msg, "%s:\n%s\n\n%s",
+             native ? "kindling-reader could not open" : "KOReader failed to open", name, reason);
+    log_msg("dialog: Cannot open book (%s)", name);
     draw_screen(a);
     ui_full_refresh(&a->ui);
     ui_message(&a->ui, "Cannot open book", msg, 10000);
 }
 
-/* Run KOReader on path; the caller redraws afterwards. */
+/* Run the reader (or KOReader, per format / fallback) on path; the caller redraws afterwards. */
 static void open_file(app_t *a, const char *path)
 {
     log_msg("open: %s", path);
-    if (!koreader_available(koreader_dir())) {
+    const char *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    int native = reader_handles(kl_format_of(name));
+    if (native && !reader_available(reader_bin())) {
+        log_msg("kindling-reader not found at %s, using KOReader", reader_bin());
+        native = 0;
+    }
+    if (!native && !koreader_available(koreader_dir())) {
         log_msg("KOReader not found in %s", koreader_dir());
-        show_open_error(a, path, -1);
+        show_open_error(a, path, -1, 0);
         return;
     }
-    const char *name = strrchr(path, '/');
-    ui_notice(&a->ui, "Opening\xe2\x80\xa6", name ? name + 1 : path);
+    ui_notice(&a->ui, "Opening\xe2\x80\xa6", name);
     kindle_fb_wait(a->ui.fb);
-    /* Hand the touchscreen to KOReader and stop polling while it runs. */
+    /* Hand the touchscreen to the reader and stop polling while it runs. */
     touch_close(a);
-    int rc = koreader_launch(path);
-    log_msg("KOReader exited: %d", rc);
-    reopen_display(a);
+    int rc = native ? reader_launch(reader_bin(), path) : koreader_launch(path);
+    log_msg("%s exited: %d", native ? "kindling-reader" : "KOReader", rc);
+    reopen_display(a); /* a reader that failed early leaves our "Opening" screen */
     fifo_drain(a); /* suspend/wake while reading: we redraw anyway */
     touch_open(a);
     if (rc != 0)
-        show_open_error(a, path, rc);
+        show_open_error(a, path, rc, native);
 }
 
 static void handle_event(app_t *a, const kindle_event_t *ev)
@@ -589,11 +601,14 @@ static int render_screens(app_t *a, const char *dir)
         }
     }
     draw_screen(a);
-    show_open_error(a, "/mnt/storage/documents/Example.epub", -1);
+    show_open_error(a, "/mnt/storage/documents/Example.epub", -1, 0);
     SHOT("koreader-missing");
     draw_screen(a);
-    show_open_error(a, "/mnt/storage/documents/Example.epub", 127);
+    show_open_error(a, "/mnt/storage/documents/Example.epub", 127, 0);
     SHOT("koreader-exec-failed");
+    draw_screen(a);
+    show_open_error(a, "/mnt/storage/documents/Broken.epub", KL_READER_EXIT_OPEN, 1);
+    SHOT("reader-open-failed");
     a->screen = SCREEN_FILES;
     draw_screen(a);
     SHOT("files-root");
