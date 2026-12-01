@@ -1,10 +1,17 @@
 /*
- * home.c — the Library (home) screen: every readable book under the storage
- * root (see library.h for the scan rules), sorted by name, paginated.
+ * home.c — the Home screen: every readable book under the storage root (see
+ * library.h for the scan rules) as a 3 x 3 cover grid, one tab per shelf.
  *
- * Input: tap a row = open in KOReader; swipe left/up = next page, swipe
- * right/down = previous page; the on-screen Prev/Next buttons do the same;
- * "Rescan" re-reads the storage.
+ *   tabs    All + one per shelf with books (natural order); they page
+ *           sideways with ◂ / ▸ arrow tabs, never scroll
+ *   search  "Search…", or the query with a ✕ clear; tapping it opens the
+ *           search (search.c)
+ *   grid    3 x 3 tiles: cover (image or typographic) + name under it
+ *   pager   Prev / Page x / y / Next
+ *
+ * Input: tap a tile = open the book; tap a tab = show that shelf; swipe
+ * left/up = next page, right/down = previous page (the pager does the same).
+ * Home only shows and opens books: no delete, no move, no long-press actions.
  */
 #define _GNU_SOURCE
 #include "paths.h"
@@ -12,116 +19,332 @@
 #include "util.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-#define RESCAN_W 140
+#define TILES (KL_GRID_COLS * KL_GRID_ROWS)
+#define TAB_PAD 20 /* label padding on each side of a tab */
 
-void home_init(home_t *h)
+static const char ARROW_L[] = "\xe2\x97\x82"; /* ◂ */
+static const char ARROW_R[] = "\xe2\x96\xb8"; /* ▸ */
+
+void home_init(home_t *h, kl_covers_t *covers)
 {
     memset(h, 0, sizeof *h);
+    h->covers = covers;
+}
+
+static void tabs_free(home_t *h)
+{
+    for (int i = 0; i < h->ntabs; i++)
+        free(h->tabs[i]);
+    free(h->tabs);
+    h->tabs = NULL;
+    h->ntabs = 0;
 }
 
 void home_free(home_t *h)
 {
+    kl_view_free(&h->view);
+    tabs_free(h);
     kl_library_free(&h->books);
+}
+
+void home_filter_view(home_t *h)
+{
+    kl_view_free(&h->view);
+    if (kl_library_filter(&h->books, h->tab > 0 ? h->tabs[h->tab - 1] : NULL, 0, h->query,
+                          &h->view) < 0)
+        kl_view_free(&h->view);
+}
+
+void home_refilter(home_t *h)
+{
+    char keep[PATH_MAX] = "";
+    if (h->tab > 0 && h->tab <= h->ntabs)
+        kl_strlcpy(keep, h->tabs[h->tab - 1], sizeof keep);
+    tabs_free(h);
+    h->tab = 0;
+
+    kl_shelves_t sh;
+    if (kl_shelves_load(kl_storage_root(), &h->books, &sh) >= 0 && sh.n > 0) {
+        h->tabs = malloc((size_t)sh.n * sizeof *h->tabs);
+        for (int i = 0; h->tabs && i < sh.n; i++) {
+            if (sh.count[i] < 1)
+                continue;
+            char *s = strdup(sh.name[i]);
+            if (!s)
+                break;
+            h->tabs[h->ntabs++] = s;
+            if (keep[0] && strcmp(s, keep) == 0)
+                h->tab = h->ntabs;
+        }
+    }
+    kl_shelves_free(&sh);
+    h->tab_follow = 1; /* tabs may have moved: show the selected tab's page */
+
+    home_filter_view(h);
 }
 
 void home_rescan(home_t *h)
 {
     kl_library_scan(kl_storage_root(), &h->books);
+    if (h->covers)
+        covers_attach(h->covers, &h->books);
     h->scanned = 1;
+    fprintf(stderr, "kindling-launcher: library: %d books%s\n", h->books.n,
+            h->books.truncated ? " (truncated)" : "");
+    home_refilter(h);
 }
 
-kl_list_layout_t home_layout(const kl_ui_t *ui)
+/* ---- tabs geometry ---------------------------------------------------------- */
+
+typedef struct {
+    int n;       /* tabs incl. All */
+    int *w;      /* width of each tab */
+    int *starts; /* first tab of each page */
+    int pages;
+} tabgeom_t;
+
+static const char *tab_label(const home_t *h, int i)
 {
-    return kl_list_layout(kl_content_rect(ui->w, ui->h), KL_HEADER_H, KL_PAGER_H, KL_ROW_H);
+    return i == 0 ? "All" : h->tabs[i - 1];
 }
 
-static kindle_rect_t rescan_rect(const kl_list_layout_t *l)
+static int tabgeom(const home_t *h, kl_ui_t *ui, kindle_rect_t row, tabgeom_t *g)
 {
-    kindle_rect_t hr = kl_list_header(l);
-    kindle_rect_t r = {hr.x + hr.w - KL_MARGIN - RESCAN_W, hr.y + 6, RESCAN_W, hr.h - 12};
+    g->n = h->ntabs + 1;
+    g->w = malloc((size_t)g->n * sizeof *g->w);
+    g->starts = malloc((size_t)g->n * sizeof *g->starts);
+    if (!g->w || !g->starts) {
+        free(g->w);
+        free(g->starts);
+        g->w = g->starts = NULL;
+        g->pages = 0;
+        return -1;
+    }
+    for (int i = 0; i < g->n; i++) {
+        int w = ui_text_width(ui->font_m, tab_label(h, i)) + 2 * TAB_PAD;
+        g->w[i] = w < KL_TAB_ARROW_W ? KL_TAB_ARROW_W : w > KL_TAB_MAX_W ? KL_TAB_MAX_W : w;
+    }
+    g->pages = kl_tabs_paginate(g->w, g->n, row.w, KL_TAB_ARROW_W, g->starts, g->n);
+    return 0;
+}
+
+static void tabgeom_free(tabgeom_t *g)
+{
+    free(g->w);
+    free(g->starts);
+}
+
+static int page_clamp(int p, int pages)
+{
+    return p < 0 ? 0 : p >= pages ? pages - 1 : p;
+}
+
+/* Tab rect of tab i on page p (i must be on that page). */
+static kindle_rect_t tab_rect(const tabgeom_t *g, kindle_rect_t row, int p, int i)
+{
+    int x = row.x + (p > 0 ? KL_TAB_ARROW_W : 0);
+    for (int k = g->starts[p]; k < i; k++)
+        x += g->w[k];
+    kindle_rect_t r = {x, row.y, g->w[i], row.h};
     return r;
 }
 
-static void draw_badge(kl_ui_t *ui, int right, int cy, const char *label)
+static int page_end(const tabgeom_t *g, int p)
 {
-    int tw = ui_text_width(ui->font_s, label);
-    kindle_rect_t b = {right - tw - 16, cy - 14, tw + 16, 28};
-    kindle_fb_rect_outline(ui->fb, b, 2, KINDLE_GRAY(3));
-    ui_text_in(ui, ui->font_s, b, 0, KL_ALIGN_CENTER, label, KINDLE_GRAY(3));
+    return p + 1 < g->pages ? g->starts[p + 1] : g->n;
 }
 
-static void draw_book_row(kl_ui_t *ui, kindle_rect_t r, const kl_book_t *b)
+static kindle_rect_t arrow_rect(kindle_rect_t row, int right)
 {
-    char title[512];
-    kl_strlcpy(title, b->name, sizeof title);
-    char *dot = strrchr(title, '.');
-    if (dot && dot != title)
-        *dot = '\0';
+    kindle_rect_t r = {right ? row.x + row.w - KL_TAB_ARROW_W : row.x, row.y, KL_TAB_ARROW_W,
+                       row.h};
+    return r;
+}
 
-    const char *label = kl_format_label(b->fmt);
-    int badge_w = ui_text_width(ui->font_s, label) + 16;
-    int text_w = r.w - 2 * KL_MARGIN - badge_w - 12;
+static void draw_tab(kl_ui_t *ui, kindle_font_t *f, kindle_rect_t r, const char *label, int on,
+                     int sep)
+{
+    if (on)
+        kindle_fb_rect(ui->fb, kl_inset(r, 6), KINDLE_BLACK);
+    ui_text_in(ui, f, r, TAB_PAD - 6, KL_ALIGN_CENTER, label,
+               on ? KINDLE_WHITE : KINDLE_BLACK);
+    if (sep)
+        kindle_fb_vline(ui->fb, r.x, r.y + 10, r.h - 20, KINDLE_GRAY(8));
+}
 
-    int lh_m = ui_line_h(ui->font_m), lh_s = ui_line_h(ui->font_s);
-    int top = r.y + (r.h - lh_m - lh_s) / 2;
-    ui_text_at(ui, ui->font_m, r.x + KL_MARGIN, top, text_w, title, KINDLE_BLACK);
+static void draw_tabs(home_t *h, kl_ui_t *ui, kindle_rect_t row)
+{
+    tabgeom_t g;
+    if (tabgeom(h, ui, row, &g) < 0)
+        return;
+    if (h->tab_follow) {
+        for (int q = 0; q < g.pages; q++)
+            if (h->tab >= g.starts[q] && h->tab < page_end(&g, q))
+                h->tab_page = q;
+        h->tab_follow = 0;
+    }
+    h->tab_page = page_clamp(h->tab_page, g.pages);
+    int p = h->tab_page, e = page_end(&g, p);
+    for (int i = g.starts[p]; i < e; i++)
+        draw_tab(ui, ui->font_m, tab_rect(&g, row, p, i), tab_label(h, i), i == h->tab,
+                 i > g.starts[p] || p > 0);
+    if (p > 0)
+        draw_tab(ui, ui->font_l, arrow_rect(row, 0), ARROW_L, 0, 0);
+    if (e < g.n)
+        draw_tab(ui, ui->font_l, arrow_rect(row, 1), ARROW_R, 0, 1);
+    tabgeom_free(&g);
+    kindle_fb_hline(ui->fb, row.x, row.y + row.h - 1, row.w, KINDLE_GRAY(10));
+}
 
-    char size[32], meta[PATH_MAX + 64];
-    kl_human_size(b->size, size, sizeof size);
-    if (b->dir[0])
-        snprintf(meta, sizeof meta, "%s  \xc2\xb7  %s", size, b->dir);
+/* Tab under (x,y): 0..ntabs, -2 = left arrow, -3 = right arrow, -1 = none. */
+static int tabs_hit(home_t *h, kl_ui_t *ui, kindle_rect_t row, int x, int y)
+{
+    if (!kindle_rect_contains(row, x, y))
+        return -1;
+    tabgeom_t g;
+    if (tabgeom(h, ui, row, &g) < 0)
+        return -1;
+    int p = page_clamp(h->tab_page, g.pages), e = page_end(&g, p), hit = -1;
+    if (p > 0 && kindle_rect_contains(arrow_rect(row, 0), x, y))
+        hit = -2;
+    else if (e < g.n && kindle_rect_contains(arrow_rect(row, 1), x, y))
+        hit = -3;
     else
-        snprintf(meta, sizeof meta, "%s", size);
-    ui_text_at(ui, ui->font_s, r.x + KL_MARGIN, top + lh_m, text_w, meta, KINDLE_GRAY(5));
+        for (int i = g.starts[p]; i < e && hit < 0; i++)
+            if (kindle_rect_contains(tab_rect(&g, row, p, i), x, y))
+                hit = i;
+    if (hit == -2 || hit == -3)
+        h->tab_page = p + (hit == -2 ? -1 : 1);
+    tabgeom_free(&g);
+    return hit;
+}
 
-    draw_badge(ui, r.x + r.w - KL_MARGIN, r.y + r.h / 2, label);
-    kindle_fb_hline(ui->fb, r.x + KL_MARGIN, r.y + r.h - 1, r.w - 2 * KL_MARGIN, KINDLE_GRAY(11));
+/* ---- search box --------------------------------------------------------------- */
+
+static kindle_rect_t search_box(kindle_rect_t s)
+{
+    kindle_rect_t b = {s.x + KL_MARGIN, s.y + 8, s.w - 2 * KL_MARGIN, s.h - 16};
+    return b;
+}
+
+void home_draw_search_field(kl_ui_t *ui, kindle_rect_t s, const char *text, int clear)
+{
+    kindle_rect_t b = search_box(s);
+    kindle_fb_rect(ui->fb, s, KINDLE_WHITE);
+    kindle_fb_rect_outline(ui->fb, b, 2, KINDLE_BLACK);
+    kindle_rect_t t = b;
+    if (clear) {
+        kindle_rect_t c = kl_search_clear(s);
+        t.w = c.x - b.x;
+        ui_text_in(ui, ui->font_m, c, 0, KL_ALIGN_CENTER, "\xe2\x9c\x95", KINDLE_BLACK); /* ✕ */
+    }
+    if (!text[0]) {
+        ui_text_in(ui, ui->font_m, t, 16, KL_ALIGN_LEFT, "Search\xe2\x80\xa6", KINDLE_GRAY(6));
+        return;
+    }
+    const char *p = text; /* too long: show its end (typing appends there) */
+    while (*p && ui_text_width(ui->font_m, p) > t.w - 32) {
+        const char *q = p;
+        if (!kindle_utf8_next(&q))
+            break;
+        p = q;
+    }
+    ui_text_in(ui, ui->font_m, t, 16, KL_ALIGN_LEFT, p, KINDLE_BLACK);
+}
+
+/* ---- grid ------------------------------------------------------------------------ */
+
+static kl_book_t *tile_book(home_t *h, int i)
+{
+    int idx = h->page * TILES + i;
+    if (i < 0 || i >= TILES || idx >= h->view.n)
+        return NULL;
+    return &h->books.v[h->view.v[idx]];
+}
+
+static void draw_tile(home_t *h, kl_ui_t *ui, kindle_rect_t cell, const kl_book_t *b)
+{
+    char pgm[PATH_MAX];
+    const char *pp = NULL;
+    if (b->cover == KL_COVER_READY && b->key[0] && h->covers &&
+        covers_pgm_path(h->covers, b->key, pgm, sizeof pgm) == 0)
+        pp = pgm;
+    ui_cover(ui, kl_tile_cover(cell), b, pp);
+    char name[512];
+    ui_text_in(ui, ui->font_s, kl_tile_title(cell), 0, KL_ALIGN_CENTER,
+               kl_book_display(b, name, sizeof name), KINDLE_BLACK);
+}
+
+static void clear_dirty(home_t *h)
+{
+    for (int i = 0; i < h->books.n; i++)
+        h->books.v[i].cover_dirty = 0;
 }
 
 void home_draw(home_t *h, kl_ui_t *ui)
 {
     if (!h->scanned)
         home_rescan(h);
-    kl_list_layout_t l = home_layout(ui);
-    ui_clear(ui, l.area);
+    kl_home_layout_t l = kl_home_layout(ui->w, ui->h);
+    ui_clear(ui, kl_content_rect(ui->w, ui->h));
 
-    int rows = kl_list_rows(&l);
-    h->page = kl_page_clamp(h->page, h->books.n, rows);
-    int pages = kl_page_count(h->books.n, rows);
+    h->page = kl_page_clamp(h->page, h->view.n, TILES);
+    int pages = kl_page_count(h->view.n, TILES);
 
-    char sub[64];
-    if (h->books.truncated)
-        snprintf(sub, sizeof sub, "first %d books", h->books.n);
-    else
-        snprintf(sub, sizeof sub, "%d book%s", h->books.n, h->books.n == 1 ? "" : "s");
-    kindle_rect_t hr = kl_list_header(&l);
-    kindle_rect_t title_r = {hr.x, hr.y, hr.w - RESCAN_W - KL_MARGIN, hr.h};
-    ui_header(ui, title_r, "Library", sub);
-    kindle_fb_hline(ui->fb, hr.x, hr.y + hr.h - 2, hr.w, KINDLE_BLACK);
-    kindle_fb_hline(ui->fb, hr.x, hr.y + hr.h - 1, hr.w, KINDLE_BLACK);
-    ui_button(ui, rescan_rect(&l), "Rescan", 0);
+    draw_tabs(h, ui, l.tabs);
+    home_draw_search_field(ui, l.search, h->query, h->query[0] != '\0');
 
     if (h->books.n == 0) {
-        kindle_rect_t m = kl_inset(kl_list_row(&l, 1), KL_MARGIN);
-        m.h = rows * l.row_h / 2;
+        kindle_rect_t m = kl_inset(l.grid, KL_MARGIN);
         ui_text_wrap(ui, ui->font_m, m,
                      "No books found.\n\n"
                      "Copy EPUB, PDF, CBZ, CBR, DJVU, MOBI, FB2 or TXT files to the "
-                     "Kindle's storage (for example the documents folder) with scp, "
-                     "or reboot to stock and use USB. Then tap Rescan.",
+                     "documents folder with scp, or reboot to stock and use USB. "
+                     "New books appear on their own.",
                      KINDLE_GRAY(3));
+    } else if (h->view.n == 0 && h->query[0]) {
+        char msg[256];
+        snprintf(msg, sizeof msg, "No books match \xe2\x80\x9c%s\xe2\x80\x9d.", h->query);
+        ui_text_wrap(ui, ui->font_m, kl_inset(l.grid, KL_MARGIN), msg, KINDLE_GRAY(3));
     } else {
-        for (int i = 0; i < rows; i++) {
-            int idx = h->page * rows + i;
-            if (idx >= h->books.n)
+        for (int i = 0; i < TILES; i++) {
+            const kl_book_t *b = tile_book(h, i);
+            if (!b)
                 break;
-            draw_book_row(ui, kl_list_row(&l, i), &h->books.v[idx]);
+            draw_tile(h, ui, kl_grid_cell(l.grid, KL_GRID_COLS, KL_GRID_ROWS, i), b);
+        }
+        /* visible books first in the cover queue; the first tile ends in front */
+        for (int i = TILES - 1; h->covers && i >= 0; i--) {
+            const kl_book_t *b = tile_book(h, i);
+            if (b && (b->cover == KL_COVER_UNKNOWN || b->cover == KL_COVER_QUEUED))
+                covers_prefer(h->covers, b->path);
         }
     }
-    ui_pager(ui, kl_list_pager(&l), h->page, pages);
+    clear_dirty(h); /* every book is drawn up to date from here on */
+    ui_pager(ui, l.pager, h->page, pages);
 }
+
+void home_covers_changed(home_t *h, kl_ui_t *ui)
+{
+    kl_home_layout_t l = kl_home_layout(ui->w, ui->h);
+    for (int i = 0; i < TILES; i++) {
+        const kl_book_t *b = tile_book(h, i);
+        if (!b)
+            break;
+        if (!b->cover_dirty)
+            continue;
+        kindle_rect_t cell = kl_grid_cell(l.grid, KL_GRID_COLS, KL_GRID_ROWS, i);
+        ui_clear(ui, cell);
+        draw_tile(h, ui, cell, b);
+        ui_partial_refresh(ui, cell);
+    }
+    clear_dirty(h);
+}
+
+/* ---- input ------------------------------------------------------------------------ */
 
 static home_action_t act(home_action_type_t t)
 {
@@ -131,11 +354,9 @@ static home_action_t act(home_action_type_t t)
     return a;
 }
 
-static home_action_t page_by(home_t *h, kl_ui_t *ui, int delta)
+static home_action_t page_by(home_t *h, int delta)
 {
-    kl_list_layout_t l = home_layout(ui);
-    int rows = kl_list_rows(&l);
-    int np = kl_page_clamp(h->page + delta, h->books.n, rows);
+    int np = kl_page_clamp(h->page + delta, h->view.n, TILES);
     if (np == h->page)
         return act(HOME_ACTION_NONE);
     h->page = np;
@@ -144,15 +365,15 @@ static home_action_t page_by(home_t *h, kl_ui_t *ui, int delta)
 
 home_action_t home_handle_event(home_t *h, kl_ui_t *ui, const kindle_event_t *ev)
 {
-    kl_list_layout_t l = home_layout(ui);
+    kl_home_layout_t l = kl_home_layout(ui->w, ui->h);
     if (ev->type == KINDLE_EVENT_SWIPE) {
         switch (ev->swipe.dir) {
         case KINDLE_SWIPE_LEFT:
         case KINDLE_SWIPE_UP:
-            return page_by(h, ui, +1);
+            return page_by(h, +1);
         case KINDLE_SWIPE_RIGHT:
         case KINDLE_SWIPE_DOWN:
-            return page_by(h, ui, -1);
+            return page_by(h, -1);
         }
         return act(HOME_ACTION_NONE);
     }
@@ -160,26 +381,38 @@ home_action_t home_handle_event(home_t *h, kl_ui_t *ui, const kindle_event_t *ev
         return act(HOME_ACTION_NONE);
     int x = ev->tap.x, y = ev->tap.y;
 
-    if (kindle_rect_contains(rescan_rect(&l), x, y)) {
-        ui_flash(ui, rescan_rect(&l));
-        home_rescan(h);
+    int t = tabs_hit(h, ui, l.tabs, x, y);
+    if (t == -2 || t == -3)
+        return act(HOME_ACTION_REFRESH); /* tab page changed */
+    if (t >= 0) {
+        h->tab = t;
+        h->page = 0;
+        home_refilter(h);
         return act(HOME_ACTION_REFRESH);
     }
-    kl_pager_hit_t ph = kl_pager_hit(kl_list_pager(&l), x, y);
-    if (ph == KL_PAGER_PREV)
-        return page_by(h, ui, -1);
-    if (ph == KL_PAGER_NEXT)
-        return page_by(h, ui, +1);
-
-    int row = kl_list_row_hit(&l, x, y);
-    if (row >= 0) {
-        int idx = h->page * kl_list_rows(&l) + row;
-        if (idx < h->books.n) {
-            ui_flash(ui, kl_list_row(&l, row));
-            home_action_t a = act(HOME_ACTION_OPEN_FILE);
-            kl_strlcpy(a.filepath, h->books.v[idx].path, sizeof a.filepath);
-            return a;
+    if (kindle_rect_contains(l.search, x, y)) {
+        if (h->query[0] && kindle_rect_contains(kl_search_clear(l.search), x, y)) {
+            h->query[0] = '\0';
+            h->page = 0;
+            home_refilter(h);
+            return act(HOME_ACTION_REFRESH);
         }
+        return home_search(h, ui);
+    }
+
+    kl_pager_hit_t ph = kl_pager_hit(l.pager, x, y);
+    if (ph == KL_PAGER_PREV)
+        return page_by(h, -1);
+    if (ph == KL_PAGER_NEXT)
+        return page_by(h, +1);
+
+    int cell = kl_grid_hit(l.grid, KL_GRID_COLS, KL_GRID_ROWS, x, y);
+    const kl_book_t *b = tile_book(h, cell);
+    if (b) {
+        ui_flash(ui, kl_grid_cell(l.grid, KL_GRID_COLS, KL_GRID_ROWS, cell));
+        home_action_t a = act(HOME_ACTION_OPEN_FILE);
+        kl_strlcpy(a.filepath, b->path, sizeof a.filepath);
+        return a;
     }
     return act(HOME_ACTION_NONE);
 }

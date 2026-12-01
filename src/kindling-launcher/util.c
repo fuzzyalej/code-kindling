@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 int kl_strlcpy(char *dst, const char *src, size_t n)
@@ -504,4 +505,175 @@ void kl_sleep_label(long s, char *buf, size_t n)
         snprintf(buf, n, "%ld min", s / 60);
     else
         snprintf(buf, n, "%ld s", s);
+}
+
+/* ---- book identity, ordering, search, cover metadata --------------------- */
+
+uint64_t kl_fnv1a64(uint64_t h, const void *p, size_t n)
+{
+    const unsigned char *b = p;
+    for (size_t i = 0; i < n; i++) {
+        h ^= b[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+int kl_book_key(const char *path, char hex[17])
+{
+    if (!path || !hex)
+        return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) {
+        fclose(f);
+        return -1;
+    }
+    unsigned char buf[65536];
+    size_t n = fread(buf, 1, sizeof buf, f);
+    int err = ferror(f);
+    fclose(f);
+    if (err)
+        return -1;
+    char pre[32];
+    int pl = snprintf(pre, sizeof pre, "%lld:", (long long)st.st_size);
+    uint64_t h = kl_fnv1a64(0xcbf29ce484222325ULL, pre, (size_t)pl);
+    h = kl_fnv1a64(h, buf, n);
+    snprintf(hex, 17, "%016llx", (unsigned long long)h);
+    return 0;
+}
+
+static int ascii_lower(int c)
+{
+    return (c >= 'A' && c <= 'Z') ? c + 32 : c;
+}
+
+static int is_digit(int c)
+{
+    return c >= '0' && c <= '9';
+}
+
+int kl_natcmp(const char *a, const char *b)
+{
+    const char *orig_a = a, *orig_b = b;
+    int zero_diff = 0; /* fewer leading zeros sorts first */
+    while (*a && *b) {
+        if (is_digit((unsigned char)*a) && is_digit((unsigned char)*b)) {
+            const char *a0 = a, *b0 = b;
+            while (*a == '0')
+                a++;
+            while (*b == '0')
+                b++;
+            const char *as = a, *bs = b;
+            while (is_digit((unsigned char)*a))
+                a++;
+            while (is_digit((unsigned char)*b))
+                b++;
+            size_t la = (size_t)(a - as), lb = (size_t)(b - bs);
+            if (la != lb)
+                return la < lb ? -1 : 1;
+            int c = memcmp(as, bs, la);
+            if (c)
+                return c < 0 ? -1 : 1;
+            if (!zero_diff) {
+                size_t za = (size_t)(as - a0), zb = (size_t)(bs - b0);
+                if (za != zb)
+                    zero_diff = za < zb ? -1 : 1;
+            }
+            continue;
+        }
+        int ca = ascii_lower((unsigned char)*a), cb = ascii_lower((unsigned char)*b);
+        if (ca != cb)
+            return ca < cb ? -1 : 1;
+        a++;
+        b++;
+    }
+    if (*a || *b)
+        return *a ? 1 : -1;
+    if (zero_diff)
+        return zero_diff;
+    int c = strcmp(orig_a, orig_b);
+    return c < 0 ? -1 : c > 0;
+}
+
+int kl_icontains(const char *hay, const char *needle)
+{
+    if (!needle || !*needle)
+        return 1;
+    if (!hay)
+        return 0;
+    size_t nl = strlen(needle);
+    for (; *hay; hay++) {
+        size_t i = 0;
+        while (i < nl && hay[i] &&
+               ascii_lower((unsigned char)hay[i]) == ascii_lower((unsigned char)needle[i]))
+            i++;
+        if (i == nl)
+            return 1;
+        if (!hay[i])
+            return 0;
+    }
+    return 0;
+}
+
+int kl_meta_format(const kl_meta_t *m, char *buf, size_t n)
+{
+    if (!m || !buf || n == 0)
+        return -1;
+    return kl_snprintf(buf, n, "v=1\ntitle=%s\nauthor=%s\ncover=%d\n", m->title, m->author,
+                       m->cover ? 1 : 0);
+}
+
+int kl_meta_parse(const char *text, kl_meta_t *m)
+{
+    if (!text || !m)
+        return -1;
+    kl_meta_t r;
+    memset(&r, 0, sizeof r);
+    int ver = 0;
+    while (*text) {
+        const char *nl = strchr(text, '\n');
+        size_t len = nl ? (size_t)(nl - text) : strlen(text);
+        char line[600];
+        if (len >= sizeof line)
+            len = sizeof line - 1;
+        memcpy(line, text, len);
+        line[len] = '\0';
+        kl_rstrip(line);
+        text += nl ? (size_t)(nl - text) + 1 : strlen(text);
+        if (strcmp(line, "v=1") == 0)
+            ver = 1;
+        else if (strncmp(line, "title=", 6) == 0)
+            kl_strlcpy(r.title, line + 6, sizeof r.title);
+        else if (strncmp(line, "author=", 7) == 0)
+            kl_strlcpy(r.author, line + 7, sizeof r.author);
+        else if (strncmp(line, "cover=", 6) == 0)
+            r.cover = line[6] == '1';
+    }
+    if (!ver)
+        return -1;
+    *m = r;
+    return 0;
+}
+
+void kl_field_clean(char *s)
+{
+    if (!s)
+        return;
+    char *w = s;
+    int pending = 0;
+    for (const char *r = s; *r; r++) {
+        unsigned char c = (unsigned char)*r;
+        if (c < 0x20 || c == ' ') {
+            pending = 1;
+            continue;
+        }
+        if (pending && w != s)
+            *w++ = ' ';
+        pending = 0;
+        *w++ = (char)c;
+    }
+    *w = '\0';
 }

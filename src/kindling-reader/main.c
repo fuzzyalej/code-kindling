@@ -10,6 +10,12 @@
  *                      runs itself this way (/proc/self/exe); SIZE is the
  *                      size index 0..5, FACE literata|inter. Exit 0 = the
  *                      counts are in BOOK's page-count cache.
+ *   kindling-reader --cover BOOK OUTDIR
+ *                      the launcher's cover helper (cover.h): nice 19, no
+ *                      display; writes OUTDIR/<key>.pgm (when a cover could
+ *                      be made) then OUTDIR/<key>.meta. Exit RD_COVER_OK (0),
+ *                      RD_COVER_FAIL (1: bad arguments, OUTDIR not
+ *                      writable), RD_COVER_OPEN (2: book unreadable).
  *   kindling-reader --render DIR BOOK [SHOTS]
  *                      host: render screens of BOOK into a 758x1024 memory
  *                      framebuffer and write DIR/<stem>-NN-<name>.pgm, NN
@@ -62,6 +68,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "cover.h"
 #include "events.h"
 #include "fonts.h"
 #include "kindle-eink.h"
@@ -83,7 +90,8 @@
 static void usage(void)
 {
     fprintf(stderr, "usage: kindling-reader BOOK | --render DIR BOOK [SHOTS] | --version\n"
-                    "       kindling-reader --paginate SIZE FACE BOOK\n");
+                    "       kindling-reader --paginate SIZE FACE BOOK\n"
+                    "       kindling-reader --cover BOOK OUTDIR\n");
 }
 
 /* The sleep screen (the launcher's: the next graffiti slogan of the shared
@@ -766,6 +774,8 @@ int main(int argc, char **argv)
         }
         return rd_paginate_run(argv[4], size, face);
     }
+    if (argc == 4 && strcmp(argv[1], "--cover") == 0)
+        return rd_cover_run(argv[2], argv[3]);
     if ((argc == 4 || argc == 5) && strcmp(argv[1], "--render") == 0)
         return render_book(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if (argc == 2 && strncmp(argv[1], "--", 2) != 0)

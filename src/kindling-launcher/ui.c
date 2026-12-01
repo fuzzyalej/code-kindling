@@ -179,7 +179,7 @@ void ui_pager(kl_ui_t *ui, kindle_rect_t r, int page, int pages)
 
 void ui_nav(kl_ui_t *ui, screen_t active)
 {
-    static const char *const labels[SCREEN_COUNT] = {"Home", "Files", "Settings"};
+    static const char *const labels[SCREEN_COUNT] = {"Home", "Organize", "Settings"};
     kindle_rect_t nav = kl_nav_rect(ui->w, ui->h);
     ui_clear(ui, nav);
     for (int i = 0; i < SCREEN_COUNT; i++) {
@@ -304,4 +304,122 @@ void ui_draw_sleep(kl_ui_t *ui)
     /* the next graffiti slogan; the rotation is shared with the reader */
     kindle_sleep_draw(ui->fb, kindle_sleep_next(NULL));
     ui_full_refresh(ui);
+}
+
+/* ---- choice dialog and picker ------------------------------------------- */
+
+int ui_choose(kl_ui_t *ui, const char *title, const char *msg, const char *const *labels, int n)
+{
+    if (n < 1 || n > 6)
+        return -1;
+    kindle_rect_t d = kl_choice_rect(ui->w, ui->h, n);
+    kindle_fb_rect(ui->fb, d, KINDLE_WHITE);
+    kindle_fb_rect_outline(ui->fb, d, 3, KINDLE_BLACK);
+    kindle_rect_t tr = {d.x, d.y + 10, d.w, 44};
+    ui_text_in(ui, ui->font_l, tr, 24, KL_ALIGN_LEFT, title, KINDLE_BLACK);
+    kindle_rect_t mr = {d.x, d.y + 56, d.w, 28};
+    ui_text_in(ui, ui->font_s, mr, 24, KL_ALIGN_LEFT, msg, KINDLE_GRAY(5));
+    for (int i = 0; i < n; i++)
+        ui_button(ui, kl_choice_button(ui->w, ui->h, n, i), labels[i], 0);
+    if (!ui->render_only)
+        kindle_fb_refresh(ui->fb, d, KINDLE_REFRESH_GC16);
+    if (!ui->wait)
+        return -1;
+    for (;;) {
+        kindle_event_t ev;
+        kl_in_t r = ui->wait(ui, &ev, 120000);
+        if (r == KL_IN_TIMEOUT || r == KL_IN_WAKE)
+            return -1;
+        if (r == KL_IN_TICK) {
+            statusbar_update(ui);
+            continue;
+        }
+        if (ev.type != KINDLE_EVENT_TAP)
+            continue;
+        int hit = kl_choice_hit(ui->w, ui->h, n, ev.tap.x, ev.tap.y);
+        if (hit >= 0) {
+            ui_flash(ui, kl_choice_button(ui->w, ui->h, n, hit));
+            return hit;
+        }
+        if (hit == -1)
+            return -1;
+    }
+}
+
+static kl_list_layout_t pick_layout(const kl_ui_t *ui, int n)
+{
+    kindle_rect_t area = {0, KL_STATUS_H, ui->w, ui->h - KL_STATUS_H};
+    kl_list_layout_t l = kl_list_layout(area, KL_HEADER_H, KL_PAGER_H, KL_ROW_H);
+    if (kl_list_rows(&l) >= n) /* one page: no pager needed */
+        l = kl_list_layout(area, KL_HEADER_H, 0, KL_ROW_H);
+    return l;
+}
+
+static void pick_draw(kl_ui_t *ui, const kl_list_layout_t *l, const char *title,
+                      const char *const *items, int n, int current, int page)
+{
+    int rows = kl_list_rows(l), pages = kl_page_count(n, rows);
+    kindle_fb_clear(ui->fb, KINDLE_WHITE);
+    statusbar_draw(ui);
+    ui_header_back(ui, kl_list_header(l), title, NULL);
+    for (int i = 0; i < rows && page * rows + i < n; i++) {
+        int idx = page * rows + i;
+        kindle_rect_t r = kl_list_row(l, i);
+        int hw = idx == current ? ui_text_width(ui->font_s, "(here)") : 0;
+        kindle_rect_t ir = r;
+        ir.w -= hw ? hw + KL_MARGIN : 0; /* keep clear of the marker */
+        ui_text_in(ui, ui->font_m, ir, KL_MARGIN, KL_ALIGN_LEFT, items[idx], KINDLE_BLACK);
+        if (idx == current) {
+            kindle_rect_t hr = {r.x + r.w - hw - 2 * KL_MARGIN, r.y, hw + 2 * KL_MARGIN, r.h};
+            ui_text_in(ui, ui->font_s, hr, KL_MARGIN, KL_ALIGN_RIGHT, "(here)", KINDLE_GRAY(5));
+        }
+        kindle_fb_hline(ui->fb, r.x + KL_MARGIN, r.y + r.h - 1, r.w - 2 * KL_MARGIN, KINDLE_GRAY(11));
+    }
+    if (l->pager_h > 0)
+        ui_pager(ui, kl_list_pager(l), page, pages);
+}
+
+int ui_pick(kl_ui_t *ui, const char *title, const char *const *items, int n, int current)
+{
+    kl_list_layout_t l = pick_layout(ui, n);
+    int rows = kl_list_rows(&l);
+    int page = current >= 0 && current < n ? current / rows : 0;
+    pick_draw(ui, &l, title, items, n, current, page);
+    ui_full_refresh(ui);
+    if (!ui->wait)
+        return -1;
+    for (;;) {
+        kindle_event_t ev;
+        kl_in_t r = ui->wait(ui, &ev, 120000);
+        if (r == KL_IN_TIMEOUT || r == KL_IN_WAKE)
+            return -1;
+        if (r == KL_IN_TICK) {
+            statusbar_update(ui);
+            continue;
+        }
+        if (ev.type != KINDLE_EVENT_TAP)
+            continue;
+        int x = ev.tap.x, y = ev.tap.y;
+        kindle_rect_t back = kl_back_button(kl_list_header(&l));
+        kindle_rect_t back_hit = {back.x, kl_list_header(&l).y, back.w, KL_HEADER_H}; /* >= 60 px tall */
+        if (kindle_rect_contains(back_hit, x, y)) {
+            ui_flash(ui, back);
+            return -1;
+        }
+        if (l.pager_h > 0) {
+            kl_pager_hit_t ph = kl_pager_hit(kl_list_pager(&l), x, y);
+            int pages = kl_page_count(n, rows);
+            if ((ph == KL_PAGER_PREV && page > 0) || (ph == KL_PAGER_NEXT && page < pages - 1)) {
+                page += ph == KL_PAGER_NEXT ? 1 : -1;
+                pick_draw(ui, &l, title, items, n, current, page);
+                ui_full_refresh(ui);
+                continue;
+            }
+        }
+        int row = kl_list_row_hit(&l, x, y);
+        if (row >= 0 && page * rows + row < n) {
+            ui_flash(ui, kl_list_row(&l, row));
+            return page * rows + row;
+        }
+    }
 }

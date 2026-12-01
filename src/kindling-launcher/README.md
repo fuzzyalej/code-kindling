@@ -1,9 +1,10 @@
 # kindling-launcher
 
 `kindling-launcher` is the Code Kindling user interface for the Kindle
-Paperwhite 2 (758x1024, 8bpp e-ink, touch). It draws a status bar, a
-library (home) screen, a file manager and the settings screens straight to the
-framebuffer with libkindle-eink. Tapping a book runs kindling-reader (EPUB, PDF, CBZ, FB2, XPS) or KOReader (the rest).
+Paperwhite 2 (758x1024, 8bpp e-ink, touch). It draws a status bar,
+a library (home) screen, Organize (shelves and books) and the settings
+screens straight to the framebuffer with libkindle-eink. Tapping a book runs
+kindling-reader (EPUB, PDF, CBZ, FB2, XPS) or KOReader (the rest).
 
 It runs as the runit service `/etc/sv/kindling-launcher`. Logs go to stdout.
 
@@ -38,7 +39,9 @@ Tests live in `tests/launcher/`:
 | `test_wifi` | `kl_run()` (no shell, output capture, timeout, exec failure); wpa_cli command sequences and the full wifi.txt import, using the stubs in `stubs/` |
 | `test_fsops` | path confinement (`..`, symlink escapes, protected `kindling/`), listing, New Folder naming, recursive delete |
 | `test_system` | frontlight sources and priority, settings.conf + powerd restart, `sv` status/up/down, system info, boot flag, frontlight hit testing |
-| `test_loop.sh` | the real event loop. The whole launcher is linked against a mock-fb libkindle-eink and fed `struct input_event` through a FIFO. It checks the activity file, tap → kindling-reader (EPUB) / KOReader (MOBI) launch, the reader's "Cannot open book" dialog, suspend/wake lines, long-press → Delete, the protected folder, and SIGTERM |
+| `test_covercache` | the `kindling/covers/index` text format (parse, bad lines, wrong header, atomic save, find/put/rename/remove), PGM parsing and area-average gray scaling |
+| `test_covers` | the cover scheduler with a fake helper: queue and preference, index matching by path+size+mtime, one helper at a time, 60 s timeout, helper exit 1/127 not stored, crash/timeout/exit 2 stored as `n`, pause/resume, prune rules (skipped on a truncated scan, an empty list or an unreadable `documents/`), `covers_forget` and shared keys, `hold_sort` |
+| `test_loop.sh` | the real event loop. The whole launcher is linked against a mock-fb libkindle-eink and fed `struct input_event` through a FIFO. It checks the activity file, tap → kindling-reader (EPUB) / KOReader (MOBI) launch, the reader's "Cannot open book" dialog, Home search, background covers, suspend/wake lines and rescans, Organize (the shelves list, Move to… Unshelved, deleting one of two identical books keeps the shared cover, deleting a shelf keeps its non-book files, kindling/ never mentioned), and SIGTERM |
 
 `render.sh` builds fixture storage, a fake sysfs and stub tools, then runs
 `kindling-launcher --render-screens DIR` to dump every screen and dialog as
@@ -55,7 +58,27 @@ PGM (plus PNG when ImageMagick is installed) for visual review.
 | ...                                      |
 | [◀ Prev]      Page 1 / 3      [Next ▶]   |  pager, 64 px
 +------------------------------------------+  960
-|   Home   |   Files   |   Settings        |  nav bar, 64 px
+|   Home   |  Organize  |  Settings        |  nav bar, 64 px
++------------------------------------------+  1024
+```
+
+Home (library) uses its own content layout (`kl_home_layout` in `layout.h`):
+
+```
++------------------------------------------+  0
+| status bar                       40 px   |
++------------------------------------------+  40
+| shelf tabs (paged, arrows)       64 px   |
++------------------------------------------+  104
+| search box (clear button at right) 64 px |
++------------------------------------------+  168
+| [cover] [cover] [cover]                  |
+| [cover] [cover] [cover]    3x3 grid      |
+| [cover] [cover] [cover]    168..896      |
++------------------------------------------+  896
+| [◀ Prev]      Page 1 / 3      [Next ▶]   |  pager, 64 px
++------------------------------------------+  960
+| nav bar                          64 px   |
 +------------------------------------------+  1024
 ```
 
@@ -66,16 +89,26 @@ PGM (plus PNG when ImageMagick is installed) for visual review.
 - Swipe left or up for the next page, right or down for the previous page.
   There are also on-screen Prev/Next buttons, so swiping is never required.
 
-**Home** lists every readable book under `/mnt/storage` and
-`/mnt/storage/documents`, sorted by name without regard to case:
+**Home** is the cover grid: every readable book under `/mnt/storage` and
+`/mnt/storage/documents`, 3 x 3 tiles per page, in natural order (case
+ignored, digits compared as numbers: "One Piece 2" before "One Piece 10").
 
 - Formats: epub, pdf, cbz, cbr, djvu, txt, mobi/prc, fb2, azw, azw3, xps/oxps.
-- Scanning goes up to 3 levels deep.
-- Skipped: hidden entries, `*.sdr`, and the top-level `kindling/`, `system/`,
-  `extensions/` and `koreader/` folders.
-- Symlinks are not followed. The scan stops at 5000 books.
-- Each row shows the title, size, folder and a format badge. Tap a row to read
-  the book. **Rescan** re-reads the storage.
+- Scanning goes up to 3 levels deep. Skipped: hidden entries, `*.sdr`, and the
+  top-level `kindling/`, `system/`, `extensions/` and `koreader/` folders.
+  Symlinks are not followed. The scan stops at 5000 books.
+- A tile shows the cover, or a typographic cover (title and author) until a
+  real one exists. Tap a tile to read the book.
+- **Tabs**: All, then one tab per folder in `documents/` that holds books.
+  `◂`/`▸` page through the tabs when there are many shelves.
+- **Search**: the field at the top opens the on-screen keyboard; the grid is
+  filtered by title/author/file name. Done shows the filtered grid, ✕ clears.
+- **No Rescan button.** Home rescans by itself: on wake and when a book
+  closes. A manual **Rescan** is in Organize.
+- The list is never re-sorted while a dialog is open (a tile would move under
+  your finger); the re-sort waits until it closes.
+
+Covers are made in the background, see "Cover cache" below.
 
 **Status bar**: battery percentage and level icon (with a bolt while
 charging), WiFi bars, clock.
@@ -171,6 +204,8 @@ PID 1, so a plain `reboot` only signals upstart.
   of these.
 - If the framebuffer or font is missing, the launcher logs, sleeps 5 s and
   exits, and runit restarts it.
+- SIGTERM (`sv stop`) stops a running kindling-reader or KOReader and the
+  cover helper before the launcher exits.
 - If the touchscreen goes away, the launcher keeps running and reopens it
   every few seconds.
 ## Tapping a book
@@ -309,29 +344,102 @@ This is covered by the IEEE 802.11i and RFC 6070 test vectors, a cross-check
 against the host's `wpa_passphrase`, and a check that real wpa_supplicant 2.11
 parses the generated blocks.
 
-## Files
+## Organize
 
-The Files screen browses the storage root. Folders are listed first, then files,
-with human-readable sizes and the book format.
+Organize replaces the old Files screen. It manages shelves and books, and only
+ever lists books: never `kindling/`, system folders or non-book files.
 
-- Tap a folder to open it. Tap `..` to go up. You can never go above the storage
-  root.
-- Tap a book to open it (see Tapping a book). Tapping any other file explains why it
-  can't be opened.
-- **+ Folder** creates `New Folder`, `New Folder 2`, and so on. There is no
-  keyboard yet, so rename it over scp.
-- Long-press any entry to delete it. A confirmation dialog first shows the size,
-  or for a folder the number of files and subfolders inside.
+```
+| Shelves               [+ New shelf] [Rescan] |
+|  Comics                          2 books ▸ |
+|  Science Fiction                 3 books ▸ |
+|  Unshelved                      11 books ▸ |
 
-Every path is checked against the storage root (see `fsops.h`):
+| [◀ Back]  Comics                   2 books |
+| [ Rename ]     [ Delete ]     [ Select ]   |
+| [cover] Krazy Kat 1922             19.1 MB |
+|         Krazy Kat: The Complete Sunday …   |
+```
 
-- Names can't be `.` or `..`, and can't contain `/`.
-- Paths are checked lexically.
-- `realpath()` confirms that a symlink doesn't lead out of storage.
-- Deletion removes a symlink itself, never its target. It never follows links
-  and never crosses filesystems.
-- `kindling/` holds the rootfs image and the boot flag. You can browse it, but
-  you can't delete it.
+- **Shelves** are the folders directly in `documents/` (books in their
+  subfolders belong to them too), in natural order with their book counts.
+  Empty shelves are listed here (Home hides them). **Unshelved** comes last:
+  every other book the library scan finds. **Rescan** re-reads the storage
+  (Home also rescans by itself on wake and when a book closes).
+- **A shelf** lists its books with small covers, 9 per page: the file name
+  without extension, the book's own title on a second, lighter line when it
+  differs, and the size. Its bar has **Rename**, **Delete** and **Select**
+  (Unshelved: **Select** only).
+- **Tap a book**: **Move to…** (pick a shelf or Unshelved; Unshelved means
+  `documents/`), **Rename** (the file name only, the extension is kept; Home
+  keeps showing the book's own title when it has one) or **Delete** (asks
+  first, with the title and size; also removes the book's cached cover and
+  reading position, unless another copy of the same content still uses them).
+- **Select** puts a checkbox on every row (tap anywhere on the row). The bar
+  becomes **All on page**, **Move to…**, **Delete** and **Cancel**. Move and
+  delete ask once for all selected books (delete shows the count and total
+  size); failures are summed up in one message.
+- **+ New shelf** and **Rename** use the on-screen keyboard. Names are
+  trimmed. Empty names, `.`, `..`, the FAT-forbidden characters
+  `\ / : * ? " < > |`, a trailing dot, a leading dot, a `.sdr` ending and names
+  that clash with an existing entry (ignoring case) are refused with a
+  one-line message.
+- **Delete shelf** never deletes a book or any other file. Its books (with
+  their KOReader `*.sdr` folders), from any depth, move to `documents/`. A
+  name clash gets a suffix: `Vol 1 (2).epub`, `(3)`, … Nothing is skipped or
+  overwritten. If other files are left, the folder stays and the message says
+  so ("kept: 3 other files, see over scp").
+- Moves never overwrite either: `Vol 1 (2).epub` on a clash, here too. The
+  suffix is chosen free for both the book and its `.sdr`.
+- **KOReader sidecars.** `Book.sdr` follows its book (move, rename, shelf
+  delete) only when it is the book's own: not shared by stem (`Dune.epub` and
+  `Dune.pdf` share `Dune.sdr`) and not holding another format's
+  `metadata.<ext>.lua`. Such a sidecar stays in place. On delete an own sidecar
+  is removed; from a shared one only the book's own `metadata.<ext>.lua` goes.
+- A case-only rename (`strategy` to `Strategy`, `dune.epub` to `Dune.epub`)
+  goes through a temporary hidden `.kl-rename-*` name, as FAT is
+  case-insensitive. A power loss in between can leave that entry behind:
+  rename it back over scp.
+
+Every operation goes through `fsops.h`: it stays inside the storage, never
+follows a symlink out, never crosses filesystems, never touches `kindling/`
+(recognised by name and by identity, as FAT also matches `Kindling`), and
+checks the target right before every `rename(2)`. Each change logs an
+`organize: …` line and rescans the library.
+
+## Cover cache
+
+Covers live in `<storage>/kindling/covers/` (nothing is created unless
+`<storage>/kindling` exists; without it every book gets a typographic cover).
+
+- `index`: text file. First line `kindling-covers 1`, then one tab-separated
+  line per book: key, state, size, mtime, title, author, path (relative to
+  the storage root, last). State `c` = cover image ready, `n` = no cover
+  (typographic). An unknown title or author is written as `""`. An entry
+  matches a book only with the same path, size and mtime. Bad lines are
+  skipped; the file is saved atomically and at least every 10 s while dirty.
+- `<key>.pgm`: the cover, 150x200, 8-bit P5. `<key>.meta`: title, author,
+  `cover=0|1`, written last (it marks the book done). The key identifies the
+  book content, so identical copies share files.
+- Books without an entry are queued. One `kindling-reader --cover BOOK DIR`
+  helper runs at a time, at nice 19, only for formats the reader opens
+  (others keep the typographic cover). Its MuPDF memory is capped at 96 MB
+  (`KINDLING_READER_COVER_MB`, 16..1024).
+- A helper that runs longer than 60 s is killed. The helper is also stopped
+  (SIGTERM, then SIGKILL after 1 s) while a book is open, and the book is
+  queued again at the front.
+- Failures are stored as `n` and not retried until the file changes: a crash,
+  a timeout, or exit 2 (book can't be read). Exit 1 or 127 (the helper can't
+  run: bad arguments, exec failure) is not stored; the book shows the
+  typographic cover and is retried at the next rescan.
+- Cleanup (prune, once after each attach): index entries of books that are no
+  longer listed and whose file is gone are dropped (an entry whose file still
+  exists is kept), and cache files no listed or indexed book uses are
+  deleted. Prune is skipped when the scan was truncated (5000 books), the
+  list is empty, or `documents/` can't be read. Reading positions
+  (`kindling/reader/<key>.pos`, `.pages`) are also kept when the scan was
+  truncated.
+- Deleting the `covers/` folder is safe: covers are rebuilt.
 
 ## Follow-ups for other components
 
@@ -410,9 +518,34 @@ Build with the cross toolchain, deploy, and check each item:
   `psk=<64 hex>`, and the device connects.
 - [ ] **Scan.** In Settings → WiFi, tap Scan. Tap an open network and it
   connects. Long-press a saved network to forget it.
-- [ ] **Files.** Navigate to documents/ and back up. Sizes are correct. Create
-  a folder, delete a test file and a test folder. `kindling/` refuses
-  deletion. A symlink pointing outside storage refuses to open.
+- [ ] **Covers.** After copying 20 new EPUB/PDF/CBZ books over scp and waking
+  the device, Home appears at once with typographic tiles; real covers replace
+  them one tile at a time (GL16, no full flash); `top` shows
+  `kindling-reader --cover` at nice 19, one at a time.
+- [ ] **Formats without MuPDF.** MOBI/AZW3/DJVU/CBR/TXT get typographic
+  covers; tapping them still opens KOReader.
+- [ ] **Broken book.** A truncated EPUB and a renamed `.jpg` -> `.pdf` get
+  typographic covers; Home never freezes.
+- [ ] **Order and tabs.** "One Piece 2" before "One Piece 10"; one tab per
+  folder in `documents/` with books; `◂`/`▸` appear with many shelves.
+- [ ] **Search.** Typing feels immediate (only the key and the field flash),
+  the strip updates after a pause, Done shows the filtered grid, ✕ clears.
+- [ ] **Rescan.** A book copied over scp while the device sleeps shows up
+  after wake; one copied while reading shows up after closing the book.
+- [ ] **Organize.** Create, rename (case-only too), delete a shelf; move,
+  rename, delete a book (its KOReader `.sdr` follows); Select -> Move/Delete;
+  the scp view (`ls /mnt/us/documents`) matches; a shelf with a `.jpg` in it is
+  kept with the "kept: ... see over scp" message. `kindling/` never appears.
+- [ ] **Case-only rename on FAT.** Rename a shelf `strategy` -> `Strategy` and
+  a book `dune.epub` -> `Dune`: both succeed (no "name taken"), the new case
+  shows over scp, the book's `.sdr` follows, nothing hidden is left behind. A
+  power loss in the middle of such a rename can leave a hidden `.kl-rename-*`
+  entry; if you ever see one, rename it back over scp.
+- [ ] **`Kindling` at the root.** Create a folder named `Kindling` (or
+  `KINDLING`) at the storage root over scp: it is still treated as `kindling/`
+  (Organize refuses it, never lists or deletes it).
+- [ ] **Keyboard.** Every key reachable, ⇧ one-shot, `?123`/`ABC`, ⌫ removes
+  one character; touch lands on the key under the finger at the screen edges.
 - [ ] **Frontlight.** Use −/+ and the segments. Brightness follows, and
   `/tmp/kindling-frontlight` updates.
 - [ ] **Sleep after.** Cycle it and check that `settings.conf` updates. After
@@ -426,8 +559,10 @@ Build with the cross toolchain, deploy, and check each item:
   `kindling/boot.flag` over USB, reboot, and Code Kindling is back.
 - [ ] **USB file transfer.** The row shows the warning and only offers a
   reboot to stock.
-- [ ] **Memory.** `ps`/`top` shows the launcher RSS staying well under the
-  30 MB userspace budget.
+- [ ] **Memory.** Launcher RSS with 500 books stays under 30 MB (well under the
+  userspace budget); the helper's VmHWM (`grep VmHWM /proc/<pid>/status` while
+  it runs) on the owner's largest PDF is noted and stays below the 96 MB cap
+  (`KINDLING_READER_COVER_MB`).
 
 ## Boot good (boot-loop guard)
 

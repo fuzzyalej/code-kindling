@@ -32,12 +32,13 @@ LIBDIR   := ../libkindle-eink
 LIB      := $(LIBDIR)/libkindle-eink.a
 CFLAGS   ?= -O2
 CFLAGS   += -Wall -Wextra -Werror -std=gnu11
-CPPFLAGS += -I$(LIBDIR)/include -DKINDLING_VERSION='"$(KINDLING_VERSION)"'
+# 64-bit off_t: stat() of a book over 2 GB must not fail with EOVERFLOW on 32-bit ARM
+CPPFLAGS += -D_FILE_OFFSET_BITS=64 -I$(LIBDIR)/include -DKINDLING_VERSION='"$(KINDLING_VERSION)"'
 LDLIBS   += $(LIB) $(FREETYPE_LIBS) -lm
 
 PREFIX ?= /usr
 BIN    := kindling-launcher
-SRCS   := main.c bootgood.c ui.c layout.c statusbar.c home.c filemgr.c fsops.c koreader.c reader.c settings.c system.c wifiscreen.c wifi.c wpa_conf.c sha1.c exec.c util.c paths.c library.c
+SRCS   := main.c bootgood.c ui.c layout.c statusbar.c home.c organize.c fsops.c koreader.c reader.c settings.c system.c wifiscreen.c wifi.c wpa_conf.c sha1.c exec.c util.c paths.c library.c covercache.c covers.c tiles.c entry.c search.c
 OBJS   := $(SRCS:.c=.o)
 HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h
 

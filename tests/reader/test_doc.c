@@ -13,15 +13,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "cover.h"
+#include "coverfmt.h"
 #include "doc.h"
 #include "paginate.h"
 #include "store.h"
 #include "style.h"
 #include "test-harness.h"
+#include "util.h"
 
 #define W 758
 #define H 1024
@@ -1052,6 +1056,297 @@ static void test_links_pdf(void)
     rd_doc_close(d);
 }
 
+/* ---- cover helper (cover.c) --------------------------------------------------- */
+
+static char coverdir[256];
+
+static void coverdir_new(void)
+{
+    const char *t = getenv("TMPDIR");
+    snprintf(coverdir, sizeof coverdir, "%s/rd-cover-test.XXXXXX", t && *t ? t : "/tmp");
+    if (!mkdtemp(coverdir)) {
+        perror("mkdtemp");
+        exit(2);
+    }
+}
+
+static void coverdir_rm(void)
+{
+    char cmd[512];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", coverdir);
+    if (system(cmd) != 0)
+        fprintf(stderr, "cannot remove %s\n", coverdir);
+}
+
+/* rd_cover_run in a child, as the launcher runs it (it renices itself,
+ * silences MuPDF and caps its memory for the whole process). Exit status,
+ * or -1; *rss_kb (if set): the child's peak RSS. */
+static int cover_run_rss(const char *book, const char *outdir, long *rss_kb)
+{
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0)
+        _exit(rd_cover_run(book, outdir));
+    int st;
+    struct rusage ru;
+    if (wait4(pid, &st, 0, &ru) != pid || !WIFEXITED(st))
+        return -1;
+    if (rss_kb)
+        *rss_kb = ru.ru_maxrss;
+    return WEXITSTATUS(st);
+}
+
+static int cover_run(const char *book, const char *outdir)
+{
+    return cover_run_rss(book, outdir, NULL);
+}
+
+static int cover_key(const char *book, char hex[17])
+{
+    rd_key_t k;
+    if (rd_book_key(book, &k) != 0)
+        return -1;
+    memcpy(hex, k.hex, 17);
+    return 0;
+}
+
+/* Binary PGM (P5, maxval 255) -> malloc'd pixels. 0 / -1. */
+static int pgm_load(const char *path, uint8_t **px, int *w, int *h)
+{
+    *px = NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    int maxv = 0;
+    if (fscanf(f, "P5 %d %d %d", w, h, &maxv) != 3 || maxv != 255 || *w <= 0 || *h <= 0 ||
+        fgetc(f) != '\n') {
+        fclose(f);
+        return -1;
+    }
+    size_t n = (size_t)*w * (size_t)*h;
+    *px = malloc(n);
+    if (!*px || fread(*px, 1, n, f) != n) {
+        free(*px);
+        *px = NULL;
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    return 0;
+}
+
+/* Reads coverdir/<key>.meta and .pgm of book; *px NULL when no PGM. */
+static int cover_read(const char *book, kl_meta_t *m, uint8_t **px, int *w, int *h)
+{
+    char hex[17], path[512], text[2048];
+    *px = NULL;
+    *w = *h = 0;
+    if (cover_key(book, hex) != 0)
+        return -1;
+    snprintf(path, sizeof path, "%s/%s.meta", coverdir, hex);
+    ssize_t n = kl_read_file(path, text, sizeof text);
+    if (n < 0 || kl_meta_parse(text, m) != 0)
+        return -1;
+    snprintf(path, sizeof path, "%s/%s.pgm", coverdir, hex);
+    pgm_load(path, px, w, h);
+    return 0;
+}
+
+static int dir_entries(const char *dir)
+{
+    DIR *dp = opendir(dir);
+    if (!dp)
+        return -1;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(dp)))
+        if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0)
+            n++;
+    closedir(dp);
+    return n;
+}
+
+static void test_cover_epub_image(void)
+{
+    coverdir_new();
+    CHECK_EQ_INT(cover_run(fix("cover.epub"), coverdir), RD_COVER_OK);
+    kl_meta_t m;
+    uint8_t *px;
+    int w, h;
+    CHECK_EQ_INT(cover_read(fix("cover.epub"), &m, &px, &w, &h), 0);
+    CHECK(strcmp(m.title, "Cover Test Book") == 0);
+    CHECK(strcmp(m.author, "Ann Author") == 0);
+    CHECK_EQ_INT(m.cover, 1);
+    CHECK_EQ_INT(w, KL_COVER_W);
+    CHECK_EQ_INT(h, KL_COVER_H);
+    CHECK(px != NULL);
+    if (px && w == KL_COVER_W && h == KL_COVER_H) {
+        int v = px[100 * w + 75];
+        CHECK(v >= 0x40 - 8 && v <= 0x40 + 8);
+    }
+    free(px);
+    CHECK_EQ_INT(dir_entries(coverdir), 2); /* no temp files left */
+    coverdir_rm();
+}
+
+static void test_cover_epub_first_page(void)
+{
+    coverdir_new();
+    CHECK_EQ_INT(cover_run(fix("small.epub"), coverdir), RD_COVER_OK);
+    kl_meta_t m;
+    uint8_t *px;
+    int w, h;
+    CHECK_EQ_INT(cover_read(fix("small.epub"), &m, &px, &w, &h), 0);
+    CHECK(strcmp(m.title, "Small Test Book") == 0);
+    CHECK(strcmp(m.author, "Code Kindling") == 0);
+    CHECK_EQ_INT(m.cover, 1);
+    CHECK_EQ_INT(w, KL_COVER_W);
+    CHECK_EQ_INT(h, KL_COVER_H);
+    CHECK(px != NULL);
+    if (px)
+        CHECK(!rd_gray_blank(px, (size_t)w * (size_t)h));
+    free(px);
+    coverdir_rm();
+}
+
+static void test_cover_pdf(void)
+{
+    coverdir_new();
+    CHECK_EQ_INT(cover_run(fix("doc.pdf"), coverdir), RD_COVER_OK);
+    kl_meta_t m;
+    uint8_t *px;
+    int w, h;
+    CHECK_EQ_INT(cover_read(fix("doc.pdf"), &m, &px, &w, &h), 0);
+    CHECK_EQ_INT(m.cover, 1);
+    CHECK_EQ_INT(w, KL_COVER_W);
+    CHECK_EQ_INT(h, KL_COVER_H);
+    CHECK(px != NULL);
+    if (px)
+        CHECK(!rd_gray_blank(px, (size_t)w * (size_t)h));
+    free(px);
+    coverdir_rm();
+}
+
+/* A 4000x6000 CBZ page: rendered at RD_COVER_RENDER_W x _H, never at full size. */
+static void test_cover_huge_page(void)
+{
+    coverdir_new();
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    CHECK_EQ_INT(cover_run(fix("big.cbz"), coverdir), RD_COVER_OK);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    CHECK(t1.tv_sec - t0.tv_sec < 20);
+    kl_meta_t m;
+    uint8_t *px;
+    int w, h;
+    CHECK_EQ_INT(cover_read(fix("big.cbz"), &m, &px, &w, &h), 0);
+    CHECK_EQ_INT(m.cover, 1);
+    CHECK_EQ_INT(w, KL_COVER_W);
+    CHECK_EQ_INT(h, KL_COVER_H);
+    free(px);
+    coverdir_rm();
+}
+
+#if defined(__SANITIZE_ADDRESS__)
+#define RSS_CHECKED 0 /* ASan's shadow and quarantine inflate the RSS */
+#else
+#define RSS_CHECKED 1
+#endif
+
+/* A 5000x7000 RGB page (105 MB decoded): the memory cap refuses it; a
+ * cover=0 meta, no PGM (a stale one is removed), peak RSS bounded. */
+static void test_cover_mem_cap(void)
+{
+    const char *caps[] = {"32", NULL}; /* lowered cap, then the default */
+    for (int i = 0; i < 2; i++) {
+        coverdir_new();
+        char hex[17], stale[512];
+        CHECK_EQ_INT(cover_key(fix("hugergb.cbz"), hex), 0);
+        snprintf(stale, sizeof stale, "%s/%s.pgm", coverdir, hex);
+        CHECK_EQ_INT(kl_write_file_atomic(stale, "P5\n1 1\n255\n\x80", 12), 0);
+        if (caps[i])
+            setenv("KINDLING_READER_COVER_MB", caps[i], 1);
+        long rss = 0;
+        CHECK_EQ_INT(cover_run_rss(fix("hugergb.cbz"), coverdir, &rss), RD_COVER_OK);
+        unsetenv("KINDLING_READER_COVER_MB");
+        long cap_kb = (caps[i] ? atol(caps[i]) : RD_COVER_MEM_MB) * 1024L;
+        if (RSS_CHECKED)
+            CHECK(rss < cap_kb + 48 * 1024L);
+        kl_meta_t m;
+        uint8_t *px;
+        int w, h;
+        CHECK_EQ_INT(cover_read(fix("hugergb.cbz"), &m, &px, &w, &h), 0);
+        CHECK_EQ_INT(m.cover, 0);
+        CHECK(px == NULL); /* stale cover removed */
+        free(px);
+        CHECK_EQ_INT(dir_entries(coverdir), 1);
+        coverdir_rm();
+    }
+}
+
+/* An EPUB whose cover image is too big for the cap: the first page instead. */
+static void test_cover_mem_cap_epub(void)
+{
+    coverdir_new();
+    setenv("KINDLING_READER_COVER_MB", "32", 1);
+    CHECK_EQ_INT(cover_run(fix("hugecover.epub"), coverdir), RD_COVER_OK);
+    unsetenv("KINDLING_READER_COVER_MB");
+    kl_meta_t m;
+    uint8_t *px;
+    int w, h;
+    CHECK_EQ_INT(cover_read(fix("hugecover.epub"), &m, &px, &w, &h), 0);
+    CHECK(strcmp(m.title, "Huge Cover Test Book") == 0);
+    CHECK_EQ_INT(m.cover, 1);
+    CHECK(px != NULL);
+    if (px) {
+        CHECK_EQ_INT(w, KL_COVER_W);
+        CHECK(!rd_gray_blank(px, (size_t)w * (size_t)h));
+    }
+    free(px);
+    coverdir_rm();
+}
+
+static void test_cover_broken(void)
+{
+    coverdir_new();
+    CHECK_EQ_INT(cover_run(fix("broken.epub"), coverdir), RD_COVER_OPEN);
+    CHECK_EQ_INT(dir_entries(coverdir), 0);
+    CHECK_EQ_INT(cover_run(fix("does-not-exist.epub"), coverdir), RD_COVER_OPEN);
+    CHECK_EQ_INT(dir_entries(coverdir), 0);
+    coverdir_rm();
+}
+
+static void test_cover_outdir_missing(void)
+{
+    CHECK_EQ_INT(cover_run(fix("small.epub"), "/nonexistent/x"), RD_COVER_FAIL);
+    CHECK_EQ_INT(cover_run(fix("small.epub"), ""), RD_COVER_FAIL);
+    CHECK_EQ_INT(cover_run(NULL, "/tmp"), RD_COVER_FAIL);
+}
+
+static void test_cover_key_matches(void)
+{
+    coverdir_new();
+    CHECK_EQ_INT(cover_run(fix("comic.cbz"), coverdir), RD_COVER_OK);
+    char hex[17];
+    CHECK_EQ_INT(cover_key(fix("comic.cbz"), hex), 0);
+    DIR *dp = opendir(coverdir);
+    int n = 0;
+    struct dirent *e;
+    while (dp && (e = readdir(dp))) {
+        if (e->d_name[0] == '.')
+            continue;
+        n++;
+        CHECK(strncmp(e->d_name, hex, 16) == 0);
+        CHECK(strcmp(e->d_name + 16, ".pgm") == 0 || strcmp(e->d_name + 16, ".meta") == 0);
+    }
+    if (dp)
+        closedir(dp);
+    CHECK_EQ_INT(n, 2);
+    coverdir_rm();
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 5 && strcmp(argv[1], "--paginate") == 0)
@@ -1095,6 +1390,15 @@ int main(int argc, char **argv)
     RUN(test_paginate_cancel_kill);
     RUN(test_paginate_orphan);
     RUN(test_paginate_key_changed);
+    RUN(test_cover_epub_image);
+    RUN(test_cover_epub_first_page);
+    RUN(test_cover_pdf);
+    RUN(test_cover_huge_page);
+    RUN(test_cover_mem_cap);
+    RUN(test_cover_mem_cap_epub);
+    RUN(test_cover_broken);
+    RUN(test_cover_outdir_missing);
+    RUN(test_cover_key_matches);
     if (TEST_SUMMARY("test_doc"))
         return 1;
     puts("ALL DOC TESTS PASSED");

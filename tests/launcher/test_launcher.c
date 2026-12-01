@@ -411,7 +411,7 @@ static void test_library_limit(void)
     for (int i = 0; i < KL_LIB_MAX_BOOKS + 10; i++) {
         char p[64];
         snprintf(p, sizeof p, "/x/b%05d.epub", KL_LIB_MAX_BOOKS + 10 - i);
-        if (kl_library_add(&l, p, "", 1, KL_FMT_EPUB) == 0)
+        if (kl_library_add(&l, p, "", 1, 0, KL_FMT_EPUB) == 0)
             ok++;
     }
     CHECK_EQ_INT(ok, KL_LIB_MAX_BOOKS);
@@ -421,16 +421,128 @@ static void test_library_limit(void)
     kl_library_free(&l);
 }
 
+static void test_shelf_of(void)
+{
+    char s[64];
+    CHECK_EQ_INT(kl_shelf_of("documents/Strategy", s, sizeof s), 1);
+    CHECK_EQ_STR(s, "Strategy");
+    CHECK_EQ_INT(kl_shelf_of("documents/One Piece/Vol 1-10", s, sizeof s), 1);
+    CHECK_EQ_STR(s, "One Piece");
+    CHECK_EQ_INT(kl_shelf_of("documents", s, sizeof s), 0);
+    CHECK_EQ_INT(kl_shelf_of("", s, sizeof s), 0);
+    CHECK_EQ_INT(kl_shelf_of("Downloads", s, sizeof s), 0);
+}
+
+static void test_book_display(void)
+{
+    kl_booklist_t l = {0};
+    char buf[128];
+    CHECK_EQ_INT(kl_library_add(&l, "/x/Dune.epub", "", 1, 0, KL_FMT_EPUB), 0);
+    CHECK_EQ_INT(kl_library_add(&l, "/x/x", "", 1, 0, KL_FMT_EPUB), 0);
+    CHECK_EQ_STR(kl_book_display(&l.v[0], buf, sizeof buf), "Dune");
+    CHECK_EQ_INT(kl_book_set_meta(&l.v[0], "Dune Messiah", "Frank Herbert"), 0);
+    CHECK_EQ_STR(kl_book_display(&l.v[0], buf, sizeof buf), "Dune Messiah");
+    CHECK_EQ_INT(kl_book_set_meta(&l.v[0], "", ""), 0);
+    CHECK(l.v[0].title == NULL && l.v[0].author == NULL);
+    CHECK_EQ_STR(kl_book_display(&l.v[1], buf, sizeof buf), "x");
+    kl_library_free(&l);
+}
+
+static void test_library_natural_sort(void)
+{
+    kl_booklist_t l = {0};
+    CHECK_EQ_INT(kl_library_add(&l, "/x/One Piece 10.epub", "", 1, 0, KL_FMT_EPUB), 0);
+    CHECK_EQ_INT(kl_library_add(&l, "/x/one piece 2.epub", "", 1, 0, KL_FMT_EPUB), 0);
+    CHECK_EQ_INT(kl_library_add(&l, "/x/Zed.pdf", "", 1, 0, KL_FMT_PDF), 0);
+    CHECK_EQ_INT(kl_library_add(&l, "/x/b.epub", "", 1, 0, KL_FMT_EPUB), 0);
+    CHECK_EQ_INT(kl_book_set_meta(&l.v[2], "Alpha", NULL), 0);
+    kl_library_sort(&l);
+    CHECK_EQ_STR(l.v[0].name, "Zed.pdf");
+    CHECK_EQ_STR(l.v[1].name, "b.epub");
+    CHECK_EQ_STR(l.v[2].name, "one piece 2.epub");
+    CHECK_EQ_STR(l.v[3].name, "One Piece 10.epub");
+    kl_library_free(&l);
+}
+
+static void make_shelf_tree(void)
+{
+    make_tmproot();
+    mkd("documents");
+    mkd("documents/Strategy");
+    mkd("documents/Strategy/sub");
+    mkd("documents/Empty");
+    mkd("documents/x.sdr");
+    mkfile("documents/Strategy/a.epub", 1);
+    mkfile("documents/Strategy/sub/b.epub", 1);
+    mkfile("documents/c.epub", 1);
+    mkd("Downloads");
+    mkfile("Downloads/d.pdf", 1);
+}
+
+static void test_library_shelves_scan(void)
+{
+    make_shelf_tree();
+    kl_booklist_t l = {0};
+    CHECK_EQ_INT(kl_library_scan(tmproot, &l), 4);
+    kl_shelves_t s;
+    CHECK_EQ_INT(kl_shelves_load(tmproot, &l, &s), 2);
+    CHECK_EQ_STR(s.name[0], "Empty");
+    CHECK_EQ_INT(s.count[0], 0);
+    CHECK_EQ_STR(s.name[1], "Strategy");
+    CHECK_EQ_INT(s.count[1], 2);
+    CHECK_EQ_INT(s.unshelved, 2);
+    int b = find_book(&l, "b.epub");
+    CHECK(b >= 0 && l.v[b].shelf);
+    if (b >= 0 && l.v[b].shelf)
+        CHECK_EQ_STR(l.v[b].shelf, "Strategy");
+    CHECK(l.v[b].mtime > 0);
+    kl_shelves_free(&s);
+    kl_library_free(&l);
+    remove_tmproot();
+    /* missing documents/ */
+    make_tmproot();
+    CHECK_EQ_INT(kl_shelves_load(tmproot, &l, &s), 0);
+    kl_shelves_free(&s);
+    remove_tmproot();
+}
+
+static void test_library_filter(void)
+{
+    make_shelf_tree();
+    kl_booklist_t l = {0};
+    kl_library_scan(tmproot, &l);
+    kl_view_t v;
+    CHECK_EQ_INT(kl_library_filter(&l, NULL, 0, "", &v), 4);
+    kl_view_free(&v);
+    CHECK_EQ_INT(kl_library_filter(&l, "Strategy", 0, "", &v), 2);
+    kl_view_free(&v);
+    CHECK_EQ_INT(kl_library_filter(&l, NULL, 1, "", &v), 2);
+    kl_view_free(&v);
+    CHECK_EQ_INT(kl_library_filter(&l, NULL, 0, "  B.EPUB ", &v), 1);
+    CHECK_EQ_STR(l.v[v.v[0]].name, "b.epub");
+    kl_view_free(&v);
+    int c = find_book(&l, "c.epub");
+    CHECK_EQ_INT(kl_book_set_meta(&l.v[c], "Ancillary", "Ann Leckie"), 0);
+    CHECK_EQ_INT(kl_library_filter(&l, NULL, 0, "leck", &v), 1);
+    kl_view_free(&v);
+    CHECK_EQ_INT(kl_library_filter(&l, NULL, 0, "ancil", &v), 1);
+    kl_view_free(&v);
+    CHECK_EQ_INT(kl_library_find(&l, l.v[c].path), c);
+    CHECK_EQ_INT(kl_library_find(&l, "/nope"), -1);
+    kl_library_free(&l);
+    remove_tmproot();
+}
+
 /* ---- layout / hit testing ---- */
 
 static void test_nav_hit(void)
 {
     int w = 758, h = 1024;
     CHECK_EQ_INT(kl_nav_hit(w, h, 10, h - 10), SCREEN_HOME);
-    CHECK_EQ_INT(kl_nav_hit(w, h, w / 2, h - 30), SCREEN_FILES);
+    CHECK_EQ_INT(kl_nav_hit(w, h, w / 2, h - 30), SCREEN_ORGANIZE);
     CHECK_EQ_INT(kl_nav_hit(w, h, w - 1, h - 1), SCREEN_SETTINGS);
     CHECK_EQ_INT(kl_nav_hit(w, h, w / 2, h - KL_NAV_H - 1), -1);
-    CHECK_EQ_INT(kl_nav_hit(w, h, w / 2, h - KL_NAV_H), SCREEN_FILES);
+    CHECK_EQ_INT(kl_nav_hit(w, h, w / 2, h - KL_NAV_H), SCREEN_ORGANIZE);
     CHECK_EQ_INT(kl_nav_hit(w, h, w, h - 10), -1);
     CHECK_EQ_INT(kl_nav_hit(w, h, -1, h - 10), -1);
     /* buttons tile the bar exactly */
@@ -519,6 +631,190 @@ static void test_paths_env(void)
     remove_tmproot();
 }
 
+static void test_natcmp(void)
+{
+    CHECK(kl_natcmp("One Piece 2", "One Piece 10") < 0);
+    CHECK(kl_natcmp("one piece 10", "One Piece 9") > 0);
+    CHECK(kl_natcmp("a", "B") < 0);
+    CHECK(kl_natcmp("Vol 01", "Vol 1") != 0);
+    /* fewer leading zeros sorts first (brief's rule) */
+    CHECK(kl_natcmp("Vol 1", "Vol 01") < 0);
+    CHECK(kl_natcmp("Vol 01", "Vol 1") > 0);
+    CHECK(kl_natcmp("abc", "abc") == 0);
+    CHECK(kl_natcmp("x2y", "x2z") < 0);
+    CHECK(kl_natcmp("2", "10") < 0);
+    CHECK(kl_natcmp("Abc", "abc") != 0);
+    CHECK((kl_natcmp("Abc", "abc") < 0) != (kl_natcmp("abc", "Abc") < 0));
+}
+
+static void test_icontains(void)
+{
+    CHECK_EQ_INT(kl_icontains("War and Peace", "peace"), 1);
+    CHECK_EQ_INT(kl_icontains("War", ""), 1);
+    CHECK_EQ_INT(kl_icontains("War", "wart"), 0);
+    CHECK_EQ_INT(kl_icontains("Caf\xc3\xa9", "\xc3\xa9"), 1);
+}
+
+static void test_book_key_shared(void)
+{
+    make_tmproot();
+    unsigned char data[100 * 1024];
+    for (size_t i = 0; i < sizeof data; i++)
+        data[i] = (unsigned char)(i * 7 + 3);
+    char p1[512], p2[512], k1[17], k2[17];
+    snprintf(p1, sizeof p1, "%s/k1.bin", tmproot);
+    snprintf(p2, sizeof p2, "%s/k2.bin", tmproot);
+    FILE *f = fopen(p1, "wb");
+    fwrite(data, 1, sizeof data, f);
+    fclose(f);
+    f = fopen(p2, "wb");
+    fwrite(data, 1, sizeof data, f);
+    fclose(f);
+    CHECK_EQ_INT(kl_book_key(p1, k1), 0);
+    CHECK_EQ_INT((int)strlen(k1), 16);
+    CHECK_EQ_INT(kl_book_key(p2, k2), 0);
+    CHECK_EQ_STR(k1, k2);
+    data[100] ^= 0xff;
+    f = fopen(p2, "wb");
+    fwrite(data, 1, sizeof data, f);
+    fclose(f);
+    CHECK_EQ_INT(kl_book_key(p2, k2), 0);
+    CHECK(strcmp(k1, k2) != 0);
+    data[100] ^= 0xff;
+    data[80000] ^= 0xff;
+    f = fopen(p2, "wb");
+    fwrite(data, 1, sizeof data, f);
+    fclose(f);
+    CHECK_EQ_INT(kl_book_key(p2, k2), 0);
+    CHECK_EQ_STR(k1, k2);
+    snprintf(p2, sizeof p2, "%s/missing.bin", tmproot);
+    CHECK_EQ_INT(kl_book_key(p2, k2), -1);
+    CHECK(kl_fnv1a64(0xcbf29ce484222325ULL, "a", 1) == 0xaf63dc4c8601ec8cULL);
+    remove_tmproot();
+}
+
+static void test_meta_roundtrip(void)
+{
+    kl_meta_t m = {0}, o = {0};
+    kl_strlcpy(m.title, "A\tB\nC", sizeof m.title);
+    kl_strlcpy(m.author, "Ann", sizeof m.author);
+    m.cover = 1;
+    kl_field_clean(m.title);
+    kl_field_clean(m.author);
+    char buf[1024];
+    CHECK_EQ_INT(kl_meta_format(&m, buf, sizeof buf), 0);
+    CHECK_EQ_STR(buf, "v=1\ntitle=A B C\nauthor=Ann\ncover=1\n");
+    CHECK_EQ_INT(kl_meta_parse(buf, &o), 0);
+    CHECK_EQ_STR(o.title, "A B C");
+    CHECK_EQ_STR(o.author, "Ann");
+    CHECK_EQ_INT(o.cover, 1);
+    CHECK_EQ_INT(kl_meta_parse("title=x\n", &o), -1);
+    CHECK_EQ_INT(kl_meta_parse("v=1\nzzz=9\ntitle=T\n", &o), 0);
+    CHECK_EQ_STR(o.title, "T");
+    CHECK_EQ_INT(kl_meta_format(&m, buf, 8), -1);
+}
+
+static int rects_overlap(kindle_rect_t a, kindle_rect_t b)
+{
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+static void test_home_layout(void)
+{
+    kl_home_layout_t l = kl_home_layout(758, 1024);
+    CHECK(l.tabs.x == 0 && l.tabs.y == 40 && l.tabs.w == 758 && l.tabs.h == 64);
+    CHECK(l.search.x == 0 && l.search.y == 104 && l.search.w == 758 && l.search.h == 64);
+    CHECK(l.grid.x == 0 && l.grid.y == 168 && l.grid.w == 758 && l.grid.h == 728);
+    CHECK(l.pager.x == 0 && l.pager.y == 896 && l.pager.w == 758 && l.pager.h == 64);
+}
+
+static void test_grid(void)
+{
+    kl_home_layout_t l = kl_home_layout(758, 1024);
+    int area = 0;
+    for (int i = 0; i < 9; i++) {
+        kindle_rect_t a = kl_grid_cell(l.grid, 3, 3, i);
+        area += a.w * a.h;
+        for (int j = i + 1; j < 9; j++)
+            CHECK(!rects_overlap(a, kl_grid_cell(l.grid, 3, 3, j)));
+        CHECK_EQ_INT(kl_grid_hit(l.grid, 3, 3, a.x + a.w / 2, a.y + a.h / 2), i);
+    }
+    CHECK_EQ_INT(area, l.grid.w * l.grid.h);
+    CHECK_EQ_INT(kl_grid_hit(l.grid, 3, 3, 10, l.grid.y - 1), -1);
+    CHECK_EQ_INT(kl_grid_hit(l.grid, 3, 3, 10, l.grid.y + l.grid.h), -1);
+    kindle_rect_t c0 = kl_grid_cell(l.grid, 3, 3, 0);
+    kindle_rect_t cv = kl_tile_cover(c0);
+    CHECK_EQ_INT(cv.w, 150);
+    CHECK_EQ_INT(cv.h, 200);
+    CHECK(cv.x - c0.x >= (c0.w - 150) / 2 - 1 && cv.x - c0.x <= (c0.w - 150) / 2 + 1);
+    CHECK_EQ_INT(cv.y, 176);
+    kindle_rect_t tt = kl_tile_title(c0);
+    CHECK(tt.y >= cv.y + cv.h);
+    CHECK(tt.h >= 22);
+    CHECK(tt.x >= c0.x && tt.x + tt.w <= c0.x + c0.w && tt.y + tt.h <= c0.y + c0.h);
+}
+
+static void test_tabs_paginate(void)
+{
+    int starts[16];
+    int a[3] = {100, 100, 100};
+    CHECK_EQ_INT(kl_tabs_paginate(a, 3, 758, 64, starts, 16), 1);
+    CHECK_EQ_INT(starts[0], 0);
+    int b[6] = {200, 200, 200, 200, 200, 200};
+    int np = kl_tabs_paginate(b, 6, 758, 64, starts, 16);
+    CHECK(np >= 2);
+    CHECK_EQ_INT(starts[0], 0);
+    CHECK_EQ_INT(starts[1], 3);
+    for (int p = 0; p < np; p++) {
+        int e = p + 1 < np ? starts[p + 1] : 6, used = 0;
+        for (int i = starts[p]; i < e; i++)
+            used += b[i];
+        if (p > 0)
+            used += 64;
+        if (p + 1 < np)
+            used += 64;
+        CHECK(used <= 758);
+    }
+    int c[3] = {100, 900, 100};
+    np = kl_tabs_paginate(c, 3, 758, 64, starts, 16);
+    CHECK_EQ_INT(np, 3);
+    CHECK_EQ_INT(starts[1], 1);
+    CHECK_EQ_INT(starts[2], 2);
+    CHECK_EQ_INT(kl_tabs_paginate(c, 0, 758, 64, starts, 16), 1);
+}
+
+static void test_typing_layout(void)
+{
+    kl_typing_layout_t t = kl_typing_layout(758, 1024);
+    CHECK(t.kbd.x == 0 && t.kbd.y == 640 && t.kbd.w == 758 && t.kbd.h == 384);
+    CHECK_EQ_INT(t.search.y, 40);
+    CHECK_EQ_INT(t.strip.y, 104);
+    CHECK_EQ_INT(kl_strip_rows(&t), 5);
+    CHECK_EQ_INT(t.strip_pager.y + 64, 640);
+    CHECK_EQ_INT(t.strip.y + t.strip.h, t.strip_pager.y);
+    CHECK(t.search.h >= 60 && t.strip.h >= 60 && t.strip_pager.h >= 60 && t.kbd.h >= 60);
+}
+
+static void test_choice_dialog(void)
+{
+    int w = 758, h = 1024, n = 4;
+    kindle_rect_t d = kl_choice_rect(w, h, n);
+    for (int i = 0; i < n; i++) {
+        kindle_rect_t b = kl_choice_button(w, h, n, i);
+        CHECK(b.h >= 60);
+        CHECK(b.x >= d.x && b.y >= d.y && b.x + b.w <= d.x + d.w && b.y + b.h <= d.y + d.h);
+        CHECK_EQ_INT(kl_choice_hit(w, h, n, b.x + b.w / 2, b.y + b.h / 2), i);
+    }
+    CHECK_EQ_INT(kl_choice_hit(w, h, n, 2, 2), -1);
+    CHECK_EQ_INT(kl_choice_hit(w, h, n, d.x + d.w / 2, d.y + 10), -2);
+}
+
+static void test_nav_labels_count(void)
+{
+    CHECK_EQ_INT(SCREEN_COUNT, 3);
+    CHECK_EQ_INT(SCREEN_ORGANIZE, 1);
+}
+
 int main(void)
 {
     printf("test_launcher\n");
@@ -535,9 +831,24 @@ int main(void)
     RUN(test_files);
     RUN(test_library_scan);
     RUN(test_library_limit);
+    RUN(test_shelf_of);
+    RUN(test_book_display);
+    RUN(test_library_natural_sort);
+    RUN(test_library_shelves_scan);
+    RUN(test_library_filter);
     RUN(test_nav_hit);
+    RUN(test_home_layout);
+    RUN(test_grid);
+    RUN(test_tabs_paginate);
+    RUN(test_typing_layout);
+    RUN(test_choice_dialog);
+    RUN(test_nav_labels_count);
     RUN(test_list_layout);
     RUN(test_split_dialog);
     RUN(test_paths_env);
+    RUN(test_natcmp);
+    RUN(test_icontains);
+    RUN(test_book_key_shared);
+    RUN(test_meta_roundtrip);
     return TEST_SUMMARY("test_launcher");
 }

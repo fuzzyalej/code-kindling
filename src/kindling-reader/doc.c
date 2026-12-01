@@ -2,6 +2,9 @@
 #include "doc.h"
 
 #include <errno.h>
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,8 +26,18 @@ struct rd_doc {
     int loads; /* rd_doc_chapter_loads */
 };
 
+/* rd_doc_quiet_errors: the cover helper reports its own one-line failures. */
+static int g_errors_quiet;
+
+void rd_doc_quiet_errors(int quiet)
+{
+    g_errors_quiet = quiet;
+}
+
 static void log_caught(fz_context *ctx, const char *what)
 {
+    if (g_errors_quiet)
+        return;
     fprintf(stderr, "kindling-reader: %s: %s\n", what, fz_caught_message(ctx));
 }
 
@@ -68,6 +81,76 @@ size_t rd_doc_store_bytes(void)
     return (size_t)RD_STORE_MB_DEFAULT << 20;
 }
 
+/* ---- memory cap (rd_doc_mem_limit) ---------------------------------------- */
+
+/* Each block carries its size in a header (MEM_HDR keeps the alignment of
+ * malloc), so free and realloc know how many live bytes they release. */
+#define MEM_HDR 16
+static size_t g_mem_limit, g_mem_live;
+static int g_mem_hit;
+
+static void *cap_malloc(void *user, size_t n)
+{
+    (void)user;
+    if (n > g_mem_limit - g_mem_live || n > SIZE_MAX - MEM_HDR) {
+        g_mem_hit = 1;
+        return NULL;
+    }
+    unsigned char *p = malloc(n + MEM_HDR);
+    if (!p)
+        return NULL;
+    memcpy(p, &n, sizeof n);
+    g_mem_live += n;
+    return p + MEM_HDR;
+}
+
+static void cap_free(void *user, void *ptr)
+{
+    (void)user;
+    if (!ptr)
+        return;
+    unsigned char *p = (unsigned char *)ptr - MEM_HDR;
+    size_t n;
+    memcpy(&n, p, sizeof n);
+    g_mem_live -= n;
+    free(p);
+}
+
+static void *cap_realloc(void *user, void *ptr, size_t n)
+{
+    if (!ptr)
+        return cap_malloc(user, n);
+    if (n == 0) {
+        cap_free(user, ptr);
+        return NULL;
+    }
+    unsigned char *p = (unsigned char *)ptr - MEM_HDR;
+    size_t old;
+    memcpy(&old, p, sizeof old);
+    if ((n > old && n - old > g_mem_limit - g_mem_live) || n > SIZE_MAX - MEM_HDR) {
+        g_mem_hit = 1;
+        return NULL;
+    }
+    unsigned char *q = realloc(p, n + MEM_HDR);
+    if (!q)
+        return NULL;
+    memcpy(q, &n, sizeof n);
+    g_mem_live = g_mem_live - old + n;
+    return q + MEM_HDR;
+}
+
+static const fz_alloc_context cap_alloc = {NULL, cap_malloc, cap_realloc, cap_free};
+
+void rd_doc_mem_limit(size_t bytes)
+{
+    g_mem_limit = bytes;
+}
+
+int rd_doc_mem_hit(void)
+{
+    return g_mem_hit;
+}
+
 static void set_err(char *err, size_t errn, const char *msg)
 {
     if (err && errn > 0)
@@ -87,7 +170,7 @@ rd_doc_t *rd_doc_open(const char *path, char *err, size_t errn)
         set_err(err, errn, "out of memory");
         return NULL;
     }
-    d->ctx = fz_new_context(NULL, NULL, rd_doc_store_bytes());
+    d->ctx = fz_new_context(g_mem_limit ? &cap_alloc : NULL, NULL, rd_doc_store_bytes());
     if (!d->ctx) {
         set_err(err, errn, "cannot create MuPDF context");
         free(d);
@@ -372,6 +455,163 @@ void rd_doc_title(rd_doc_t *d, const char *path, char *buf, size_t n)
     const char *dot = strrchr(base, '.');
     size_t len = (dot && dot != base) ? (size_t)(dot - base) : strlen(base);
     snprintf(buf, n, "%.*s", (int)len, base);
+}
+
+static int lookup_meta(rd_doc_t *d, const char *key, char *buf, int n)
+{
+    int got = -1;
+    buf[0] = 0;
+    fz_var(got);
+    fz_try(d->ctx)
+        got = fz_lookup_metadata(d->ctx, d->doc, key, buf, n);
+    fz_catch(d->ctx) {
+        log_caught(d->ctx, "metadata");
+        got = -2;
+    }
+    return got;
+}
+
+int rd_doc_meta(rd_doc_t *d, const char *key, char *buf, size_t n)
+{
+    if (!buf || n == 0)
+        return -1;
+    buf[0] = 0;
+    if (!d || !key)
+        return -1;
+    int got = lookup_meta(d, key, buf, n > INT_MAX ? INT_MAX : (int)n);
+    if (got == -2) {
+        buf[0] = 0;
+        return -1;
+    }
+    if (got <= 0) {
+        buf[0] = 0;
+        return 0;
+    }
+    char *t = buf;
+    while (*t == ' ' || *t == '\t' || *t == '\n' || *t == '\r')
+        t++;
+    size_t len = strlen(t);
+    while (len > 0 && (t[len - 1] == ' ' || t[len - 1] == '\t' || t[len - 1] == '\n' ||
+                       t[len - 1] == '\r'))
+        len--;
+    memmove(buf, t, len);
+    buf[len] = 0;
+    return len > 0;
+}
+
+int rd_doc_archive_read(rd_doc_t *d, const char *path, const char *entry,
+                        unsigned char **data, size_t *len)
+{
+    if (!data || !len)
+        return -1;
+    *data = NULL;
+    *len = 0;
+    if (!d || !path || !entry)
+        return -1;
+    fz_context *ctx = d->ctx;
+    fz_archive *arch = NULL;
+    fz_buffer *buf = NULL;
+    unsigned char *out = NULL;
+    size_t n = 0;
+    fz_var(arch);
+    fz_var(buf);
+    fz_var(out);
+    fz_var(n);
+    fz_try(ctx) {
+        arch = fz_open_archive(ctx, path);
+        buf = fz_read_archive_entry(ctx, arch, entry);
+        unsigned char *p;
+        n = fz_buffer_storage(ctx, buf, &p);
+        out = malloc(n + 1);
+        if (!out)
+            fz_throw(ctx, FZ_ERROR_GENERIC, "out of memory");
+        if (n)
+            memcpy(out, p, n);
+        out[n] = 0;
+    }
+    fz_always(ctx) {
+        fz_drop_buffer(ctx, buf);
+        fz_drop_archive(ctx, arch);
+    }
+    fz_catch(ctx) {
+        log_caught(ctx, entry);
+        free(out);
+        return -1;
+    }
+    *data = out;
+    *len = n;
+    return 0;
+}
+
+int rd_doc_image_gray(rd_doc_t *d, const unsigned char *data, size_t len, int maxw, int maxh,
+                      uint8_t **gray, int *w, int *h)
+{
+    if (!gray || !w || !h)
+        return -1;
+    *gray = NULL;
+    *w = *h = 0;
+    if (!d || !data || len == 0 || maxw <= 0 || maxh <= 0)
+        return -1;
+    fz_context *ctx = d->ctx;
+    fz_buffer *buf = NULL;
+    fz_image *img = NULL;
+    fz_pixmap *pix = NULL;
+    fz_device *dev = NULL;
+    uint8_t *out = NULL;
+    int tw = 0, th = 0;
+    fz_var(buf);
+    fz_var(img);
+    fz_var(pix);
+    fz_var(dev);
+    fz_var(out);
+    fz_var(tw);
+    fz_var(th);
+    fz_try(ctx) {
+        buf = fz_new_buffer_from_copied_data(ctx, data, len);
+        img = fz_new_image_from_buffer(ctx, buf);
+        int iw = img->w, ih = img->h;
+        if (iw <= 0 || ih <= 0)
+            fz_throw(ctx, FZ_ERROR_GENERIC, "empty image");
+        /* min(maxw/iw, maxh/ih, 1), in integers */
+        long long fw = iw, fh = ih;
+        if (fw > maxw) {
+            fh = fh * maxw / fw;
+            fw = maxw;
+        }
+        if (fh > maxh) {
+            fw = fw * maxh / fh;
+            fh = maxh;
+        }
+        tw = fw < 1 ? 1 : (int)fw;
+        th = fh < 1 ? 1 : (int)fh;
+        pix = fz_new_pixmap(ctx, fz_device_gray(ctx), tw, th, NULL, 0);
+        fz_clear_pixmap_with_value(ctx, pix, 255);
+        dev = fz_new_draw_device(ctx, fz_identity, pix);
+        fz_fill_image(ctx, dev, img, fz_scale((float)tw, (float)th), 1, fz_default_color_params);
+        fz_close_device(ctx, dev);
+        out = malloc((size_t)tw * (size_t)th);
+        if (!out)
+            fz_throw(ctx, FZ_ERROR_GENERIC, "out of memory");
+        const unsigned char *s = fz_pixmap_samples(ctx, pix);
+        ptrdiff_t stride = fz_pixmap_stride(ctx, pix);
+        for (int y = 0; y < th; y++)
+            memcpy(out + (size_t)y * (size_t)tw, s + y * stride, (size_t)tw);
+    }
+    fz_always(ctx) {
+        fz_drop_device(ctx, dev);
+        fz_drop_pixmap(ctx, pix);
+        fz_drop_image(ctx, img);
+        fz_drop_buffer(ctx, buf);
+    }
+    fz_catch(ctx) {
+        log_caught(ctx, "image");
+        free(out);
+        return -1;
+    }
+    *gray = out;
+    *w = tw;
+    *h = th;
+    return 0;
 }
 
 /* ---- outline ------------------------------------------------------------- */

@@ -17,38 +17,14 @@
 
 uint64_t rd_fnv1a64(uint64_t h, const void *p, size_t n)
 {
-    const unsigned char *b = p;
-    for (size_t i = 0; i < n; i++) {
-        h ^= b[i];
-        h *= 0x100000001b3ULL;
-    }
-    return h;
+    return kl_fnv1a64(h, p, n);
 }
 
 int rd_book_key(const char *path, rd_key_t *out)
 {
     if (!path || !out)
         return -1;
-    FILE *f = fopen(path, "rb");
-    if (!f)
-        return -1;
-    struct stat st;
-    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) {
-        fclose(f);
-        return -1;
-    }
-    unsigned char buf[65536];
-    size_t n = fread(buf, 1, sizeof buf, f);
-    int err = ferror(f);
-    fclose(f);
-    if (err)
-        return -1;
-    char pre[32];
-    int pl = snprintf(pre, sizeof pre, "%lld:", (long long)st.st_size);
-    uint64_t h = rd_fnv1a64(0xcbf29ce484222325ULL, pre, (size_t)pl);
-    h = rd_fnv1a64(h, buf, n);
-    snprintf(out->hex, sizeof out->hex, "%016llx", (unsigned long long)h);
-    return 0;
+    return kl_book_key(path, out->hex);
 }
 
 int rd_state_dir(char *buf, size_t n)

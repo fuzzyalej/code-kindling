@@ -11,6 +11,9 @@
 #include <time.h>
 #include <unistd.h>
 
+volatile sig_atomic_t kl_quit_requested;
+volatile sig_atomic_t kl_wait_pid;
+
 static long long now_ms(void)
 {
     struct timespec ts;
@@ -107,4 +110,51 @@ int kl_run(const char *const argv[], char *out, size_t outlen, int timeout_ms)
     if (WIFSIGNALED(status))
         return 128 + WTERMSIG(status);
     return KL_RUN_FORK_FAILED;
+}
+
+/* Quitting: SIGTERM to the group, bounded wait, then SIGKILL. */
+static int stop_child(pid_t pid, int *status)
+{
+    if (kill(-pid, SIGTERM) < 0)
+        kill(pid, SIGTERM);
+    long long end = now_ms() + KL_WAIT_TERM_MS;
+    for (;;) {
+        pid_t r = waitpid(pid, status, WNOHANG);
+        if (r == pid)
+            return 0;
+        if (r < 0 && errno != EINTR)
+            return -1;
+        if (now_ms() >= end)
+            break;
+        usleep(10000);
+    }
+    if (kill(-pid, SIGKILL) < 0)
+        kill(pid, SIGKILL);
+    while (waitpid(pid, status, 0) < 0) {
+        if (errno != EINTR)
+            return -1;
+    }
+    return 0;
+}
+
+int kl_wait_child(pid_t pid, int *status)
+{
+    int rc;
+    kl_wait_pid = (sig_atomic_t)pid; /* from here on SIGTERM stops it */
+    for (;;) {
+        if (kl_quit_requested) {
+            rc = stop_child(pid, status);
+            break;
+        }
+        if (waitpid(pid, status, 0) == pid) {
+            rc = 0;
+            break;
+        }
+        if (errno != EINTR) {
+            rc = -1;
+            break;
+        }
+    }
+    kl_wait_pid = 0;
+    return rc;
 }

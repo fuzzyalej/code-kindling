@@ -4,8 +4,8 @@
 Usage: python3 -I tests/reader/make-fixtures.py OUTDIR
 
 Writes small.epub, long.epub, notoc.epub, anchors.epub, onefile.epub, badchapter.epub,
-pagebreak.epub, blanks.epub, links.epub, broken.epub, doc.pdf, comic.cbz, big.cbz,
-brokenpage.cbz. Standard library + PIL only, and fully deterministic: fixed
+pagebreak.epub, blanks.epub, links.epub, cover.epub, hugecover.epub, broken.epub, doc.pdf,
+comic.cbz, big.cbz, hugergb.cbz, brokenpage.cbz. Standard library + PIL only, and fully deterministic: fixed
 word list, fixed zip timestamps, no randomness.
 """
 import io
@@ -74,7 +74,8 @@ def href(target):
     return cid + ".xhtml" + sep + frag
 
 
-def make_epub(path, title, chapters, toc, page_break=False):
+def make_epub(path, title, chapters, toc, page_break=False, cover_png=None,
+              creator="Code Kindling"):
     """chapters: list of (id, heading or None, body_html or None).
     body None -> empty <body/>; heading None with a body -> the body HTML as
     is (no <h1>, no page_break wrapper); body MISSING -> listed in the manifest and
@@ -82,7 +83,9 @@ def make_epub(path, title, chapters, toc, page_break=False):
     nav/NCX); target is a chapter id, optionally with "#fragment".
     page_break: wrap each chapter's heading and body in a
     <div style="page-break-before: always"> (Gutenberg style: every chapter
-    starts with a blank page)."""
+    starts with a blank page).
+    cover_png: PNG bytes stored as OEBPS/images/cover.png, a manifest item
+    with properties="cover-image" (not in the spine). creator: dc:creator."""
     container = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<container version="1.0" '
@@ -99,6 +102,11 @@ def make_epub(path, title, chapters, toc, page_break=False):
             % (cid, cid)
         )
         spine.append('<itemref idref="%s"/>' % cid)
+    if cover_png is not None:
+        manifest.append(
+            '<item id="cover" href="images/cover.png" media-type="image/png" '
+            'properties="cover-image"/>'
+        )
     spine_attr = ""
     if toc is not None:
         manifest.append(
@@ -117,7 +125,7 @@ def make_epub(path, title, chapters, toc, page_break=False):
         '<dc:identifier id="uid">urn:kindling:fixture:%s</dc:identifier>\n'
         "<dc:title>%s</dc:title>\n"
         "<dc:language>en</dc:language>\n"
-        "<dc:creator>Code Kindling</dc:creator>\n"
+        "<dc:creator>%s</dc:creator>\n"
         '<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>\n'
         "</metadata>\n"
         "<manifest>\n%s\n</manifest>\n"
@@ -126,6 +134,7 @@ def make_epub(path, title, chapters, toc, page_break=False):
         % (
             os.path.basename(path),
             title,
+            creator,
             "\n".join(manifest),
             spine_attr,
             "\n".join(spine),
@@ -153,6 +162,8 @@ def make_epub(path, title, chapters, toc, page_break=False):
                     heading, "<body>\n<h1>%s</h1>\n%s\n</body>" % (heading, body)
                 )
             add(z, "OEBPS/%s.xhtml" % cid, html)
+        if cover_png is not None:
+            add(z, "OEBPS/images/cover.png", cover_png, compress=False)
         if toc is not None:
             lis = "\n".join(
                 '<li><a href="%s">%s</a></li>' % (href(cid), label)
@@ -393,6 +404,31 @@ def main():
         [("Contents", "ch1"), ("Two", "ch2"), ("Three", "ch3")],
     )
 
+    # An OPF cover image (EPUB 3 properties="cover-image"): 300x450, flat
+    # gray 0x40, so a fitted 150x200 cover is 0x40 in its middle.
+    make_epub(
+        p("cover.epub"),
+        "Cover Test Book",
+        [("ch1", "Chapter One", paragraphs(300, 0))],
+        [("Chapter One", "ch1")],
+        cover_png=png_bytes(Image.new("L", (300, 450), 0x40)),
+        creator="Ann Author",
+    )
+
+    # A 5000x7000 RGB cover (105 MB decoded, more than the cover helper's
+    # default memory cap): the helper falls back to the first page.
+    huge_rgb = Image.new("RGB", (5000, 7000), (90, 120, 150))
+    ImageDraw.Draw(huge_rgb).rectangle([1000, 1500, 4000, 5500], fill=(20, 20, 20))
+    huge_rgb_png = png_bytes(huge_rgb)
+    del huge_rgb
+    make_epub(
+        p("hugecover.epub"),
+        "Huge Cover Test Book",
+        [("ch1", "Chapter One", paragraphs(300, 0))],
+        [("Chapter One", "ch1")],
+        cover_png=huge_rgb_png,
+    )
+
     with open(small, "rb") as f:
         head = f.read(3000)
     with open(p("broken.epub"), "wb") as f:
@@ -406,6 +442,9 @@ def main():
     big = Image.new("L", (4000, 6000), 220)
     ImageDraw.Draw(big).rectangle([1000, 1500, 3000, 4500], fill=0)
     make_cbz(p("big.cbz"), [("01.png", png_bytes(big))])
+
+    # The same RGB page as a comic: no cover within the memory cap.
+    make_cbz(p("hugergb.cbz"), [("01.png", huge_rgb_png)])
 
     broken = list(comic)
     broken[1] = (broken[1][0], broken[1][1][:200])

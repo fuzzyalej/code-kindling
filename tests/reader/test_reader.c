@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "coverfmt.h"
 #include "events.h"
 #include "kindle-eink.h"
 #include "menu.h"
@@ -791,6 +792,124 @@ static void test_events_feed(void)
     CHECK_EQ_INT(b.len, 0);
 }
 
+static void test_container_opf(void)
+{
+    char out[128];
+    const char *x =
+        "<?xml version=\"1.0\"?>\n<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n"
+        "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>";
+    CHECK_EQ_INT(rd_container_opf(x, out, sizeof out), 0);
+    CHECK(strcmp(out, "OEBPS/content.opf") == 0);
+    const char *y =
+        "<container><rootfiles><rootfile media-type='x' id='a' full-path='OEBPS/content.opf'></rootfile></rootfiles></container>";
+    CHECK_EQ_INT(rd_container_opf(y, out, sizeof out), 0);
+    CHECK(strcmp(out, "OEBPS/content.opf") == 0);
+    CHECK_EQ_INT(rd_container_opf("<container><rootfiles/></container>", out, sizeof out), -1);
+    CHECK_EQ_INT(rd_container_opf(x, out, 5), -1);
+}
+
+static void test_opf_cover_epub3(void)
+{
+    char out[128];
+    const char *o =
+        "<package><manifest><item id=\"t\" href=\"t.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        "<item id=\"c\" href=\"images/cover.png\" media-type=\"image/png\" properties=\"cover-image\"/>"
+        "</manifest></package>";
+    CHECK_EQ_INT(rd_opf_cover_href(o, out, sizeof out), 0);
+    CHECK(strcmp(out, "images/cover.png") == 0);
+}
+
+static void test_opf_cover_epub2(void)
+{
+    char out[128];
+    const char *o =
+        "<package><metadata><meta content=\"cimg\" name=\"cover\"/></metadata><manifest>"
+        "<item href=\"cover.jpg\" id=\"cimg\" media-type=\"image/jpeg\"/></manifest></package>";
+    CHECK_EQ_INT(rd_opf_cover_href(o, out, sizeof out), 0);
+    CHECK(strcmp(out, "cover.jpg") == 0);
+    const char *bad =
+        "<package><metadata><meta name=\"cover\" content=\"cimg\"/></metadata><manifest>"
+        "<item href=\"cover.xhtml\" id=\"cimg\" media-type=\"application/xhtml+xml\"/></manifest></package>";
+    CHECK_EQ_INT(rd_opf_cover_href(bad, out, sizeof out), -1);
+    CHECK_EQ_INT(rd_opf_cover_href("<package><manifest><item id=\"a\" href=\"a.png\" media-type=\"image/png\"/></manifest></package>",
+                                   out, sizeof out), -1);
+}
+
+static void test_opf_meta(void)
+{
+    char t[64], a[64];
+    const char *o =
+        "<metadata><dc:title>Tom &amp; Jerry</dc:title>"
+        "<dc:creator opf:role=\"aut\">Ann\n  Author</dc:creator></metadata>";
+    CHECK_EQ_INT(rd_opf_meta(o, t, sizeof t, a, sizeof a), 0);
+    CHECK(strcmp(t, "Tom & Jerry") == 0);
+    CHECK(strcmp(a, "Ann Author") == 0);
+    CHECK_EQ_INT(rd_opf_meta("<metadata><dc:title>X &#65;&lt;</dc:title></metadata>", t, sizeof t, a, sizeof a), 0);
+    CHECK(strcmp(t, "X A<") == 0);
+    CHECK(a[0] == '\0');
+    CHECK_EQ_INT(rd_opf_meta("<metadata><dc:title>Long title here</dc:title></metadata>", t, 5, a, sizeof a), 0);
+    CHECK(strcmp(t, "Long") == 0);
+}
+
+static void test_zip_join(void)
+{
+    char out[64];
+    CHECK_EQ_INT(rd_zip_join("OEBPS/content.opf", "images/c%20v.png", out, sizeof out), 0);
+    CHECK(strcmp(out, "OEBPS/images/c v.png") == 0);
+    CHECK_EQ_INT(rd_zip_join("OEBPS/content.opf", "../cover.jpg#x", out, sizeof out), 0);
+    CHECK(strcmp(out, "cover.jpg") == 0);
+    CHECK_EQ_INT(rd_zip_join("content.opf", "../../x", out, sizeof out), -1);
+    CHECK_EQ_INT(rd_zip_join("content.opf", "a/./b.png", out, sizeof out), 0);
+    CHECK(strcmp(out, "a/b.png") == 0);
+    CHECK_EQ_INT(rd_zip_join("OEBPS/content.opf", "images/cover.png", out, 8), -1);
+}
+
+static void test_gray_fit(void)
+{
+    static uint8_t src[300 * 300], dst[150 * 200];
+    memset(src, 0, sizeof src);
+    rd_gray_fit(src, 300, 300, dst, 150, 200);
+    CHECK_EQ_INT(dst[0], 255);
+    CHECK_EQ_INT(dst[24 * 150 + 75], 255);
+    CHECK_EQ_INT(dst[175 * 150 + 75], 255);
+    CHECK_EQ_INT(dst[199 * 150 + 149], 255);
+    CHECK_EQ_INT(dst[100 * 150 + 75], 0);
+    CHECK_EQ_INT(dst[100 * 150 + 0], 0);
+    static uint8_t big[600 * 800];
+    for (int y = 0; y < 800; y++)
+        for (int x = 0; x < 600; x++)
+            big[y * 600 + x] = (x & 1) ? 200 : 100;
+    rd_gray_fit(big, 600, 800, dst, 150, 200);
+    CHECK_EQ_INT(dst[0], 150);
+    CHECK_EQ_INT(dst[100 * 150 + 70], 150);
+    CHECK_EQ_INT(dst[199 * 150 + 149], 150);
+}
+
+static void test_gray_blank_and_pgm(void)
+{
+    static uint8_t px[150 * 200];
+    memset(px, 0xF8, sizeof px);
+    CHECK_EQ_INT(rd_gray_blank(px, sizeof px), 1);
+    px[777] = 0x10;
+    CHECK_EQ_INT(rd_gray_blank(px, sizeof px), 0);
+    char path[] = "/tmp/rd-pgm-XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    close(fd);
+    CHECK_EQ_INT(rd_pgm_save(path, px, 150, 200), 0);
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    static char buf[15 + 30000 + 8];
+    size_t n = f ? fread(buf, 1, sizeof buf, f) : 0;
+    if (f)
+        fclose(f);
+    CHECK_EQ_INT((int)n, 15 + 30000);
+    CHECK(memcmp(buf, "P5\n150 200\n255\n", 15) == 0);
+    CHECK_EQ_INT((uint8_t)buf[15 + 777], 0x10);
+    unlink(path);
+    CHECK_EQ_INT(rd_pgm_save("/nonexistent-dir/x.pgm", px, 150, 200), -1);
+}
+
 int main(void)
 {
     RUN(test_size_ladder);
@@ -829,6 +948,13 @@ int main(void)
     RUN(test_toc_hit);
     RUN(test_toc_current);
     RUN(test_events_feed);
+    RUN(test_container_opf);
+    RUN(test_opf_cover_epub3);
+    RUN(test_opf_cover_epub2);
+    RUN(test_opf_meta);
+    RUN(test_zip_join);
+    RUN(test_gray_fit);
+    RUN(test_gray_blank_and_pgm);
     if (TEST_SUMMARY("test_reader"))
         return 1;
     puts("ALL READER TESTS PASSED");

@@ -57,6 +57,55 @@ for (;;) {
 }
 ```
 
+## Keyboard
+
+`kindle-kbd.c` draws a QWERTY (ASCII) on-screen keyboard over the bottom 3/8
+of the screen (`kindle_kbd_area(w, h)`: 384 px of 1024); the caller keeps the
+rest for its text field. UTF-8 text out, in `kindle_kbd_t.text`.
+
+```c
+kindle_kbd_t k;
+kindle_kbd_init(&k, kindle_kbd_area(w, h), font, "initial", 64, "Done");
+kindle_kbd_draw(fb, &k);                      /* no refresh */
+kindle_fb_refresh(fb, k.area, KINDLE_REFRESH_GL16);
+/* per tap: */
+switch (kindle_kbd_tap(&k, fb, x, y)) {
+case KINDLE_KBD_TEXT:   /* k.text changed: update the text field (DU/GL16) */
+case KINDLE_KBD_DONE:   /* done key */
+case KINDLE_KBD_LAYOUT: /* layer/shift toggled; the keyboard is redrawn */
+case KINDLE_KBD_NONE:   break;
+}
+```
+
+Layout: a light-gray tray (`KINDLE_GRAY(13)`, a darker hairline on top) with
+8 px side and 12 px top/bottom padding, 8 px between keys and 12 px between
+rows: four rows of `(area.h - 24 + 12) / 4` px, keys 12 px shorter (81 px on
+the PW2, >= 70 px on a 1024 px screen). Keys are white with a 1 px black
+outline and 7 px rounded corners (`kindle_fb_round_rect` /
+`kindle_fb_round_rect_outline`, hard-edged); shift, backspace, `?123`/`ABC`
+and done are filled mid-gray (`KINDLE_GRAY(11)`), and shift turns dark gray
+with a white arrow while it is on. A pressed key is filled black with a white
+label. Letters: `qwertyuiop` / `asdfghjkl`
+(indented half a key) / shift, `zxcvbnm`, backspace / `?123`, space, done.
+Symbols (`?123` / `ABC` toggles): digits / `-/:;()&@"'` / `.,?!_+=%` and
+backspace / `ABC`, space, done. Shift is one-shot (the next letter only; the
+labels are drawn upper-case while it is on). Text is append-only; backspace
+removes the last code point; a key that would push the text past `max` bytes
+is ignored (`KINDLE_KBD_NONE`). `kindle_kbd_press` changes state only.
+
+Refresh rules (`kindle_kbd_tap`): the key is drawn inverted and refreshed
+alone with DU, the state changes, then the key is redrawn normally and
+refreshed alone: DU for the white keys (letters, symbols, space), GL16 for the
+gray backspace and done keys. DU is 1-bit: it would turn their gray fill black
+or white, while the white keys are black and white only (black outline and
+label; the label's antialiasing snaps to 1 bit until the next GL16, as
+before). The tray in a key's rounded corners is redrawn with the same gray, so
+those pixels do not change and the partial update leaves them alone. If the labels changed (shift or layer toggled, result
+`KINDLE_KBD_LAYOUT`; or shift consumed by a letter, result still
+`KINDLE_KBD_TEXT`) the whole keyboard area is instead redrawn with one
+partial GL16. A press that changes the text always returns `KINDLE_KBD_TEXT`. Never GC16 or a full refresh; the caller
+refreshes its own text field.
+
 ## Sleep screen
 
 `kindle-sleep.c`, used by the launcher and the reader on powerd's

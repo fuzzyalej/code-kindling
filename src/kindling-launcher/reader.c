@@ -1,6 +1,7 @@
 /* reader.c — see reader.h. */
 #define _GNU_SOURCE
 #include "reader.h"
+#include "exec.h"
 #include "paths.h"
 #include "util.h"
 
@@ -72,10 +73,8 @@ int reader_launch(const char *bin, const char *path)
     if (pid == 0)
         child_exec(bin, path);
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR)
-            return -1;
-    }
+    if (kl_wait_child(pid, &status) < 0) /* SIGTERM to the launcher: the reader too */
+        return -1;
     kill(-pid, SIGTERM); /* the reader is its own session leader: reap leftovers */
     if (WIFEXITED(status))
         return WEXITSTATUS(status);

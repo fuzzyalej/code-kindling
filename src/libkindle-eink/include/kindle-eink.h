@@ -136,6 +136,12 @@ uint8_t kindle_fb_get_pixel(const kindle_fb_t *fb, int x, int y);
 void kindle_fb_rect(kindle_fb_t *fb, kindle_rect_t r, uint8_t gray);
 /* Rectangle border `thickness` px wide, drawn inside r. */
 void kindle_fb_rect_outline(kindle_fb_t *fb, kindle_rect_t r, int thickness, uint8_t gray);
+/* Rounded rectangle, filled / border `thickness` px wide drawn inside r.
+ * radius is clamped to half the smaller side (0 = square corners). Hard
+ * edges (no antialiasing), so the shape survives a 1-bit DU refresh. */
+void kindle_fb_round_rect(kindle_fb_t *fb, kindle_rect_t r, int radius, uint8_t gray);
+void kindle_fb_round_rect_outline(kindle_fb_t *fb, kindle_rect_t r, int radius, int thickness,
+                                  uint8_t gray);
 void kindle_fb_hline(kindle_fb_t *fb, int x, int y, int w, uint8_t gray);
 void kindle_fb_vline(kindle_fb_t *fb, int x, int y, int h, uint8_t gray);
 /* Copy r.w*r.h bytes of logical gray (row stride r.w) to r, clipped. */
@@ -321,6 +327,73 @@ int kindle_fb_text_clip(kindle_fb_t *fb, int x, int y, const char *text,
  * subpart (WHATWG/Unicode practice: a truncated sequence is one U+FFFD,
  * a bad lead byte is one byte); never reads past the NUL. */
 uint32_t kindle_utf8_next(const char **s);
+
+/* ---- On-screen keyboard (kindle-kbd.c) --------------------------------------
+ * A QWERTY (ASCII) keyboard drawn over the bottom 3/8 of the screen, with
+ * one-shot shift, a numbers/symbols layer, backspace, space and a done key
+ * (label chosen by the caller): white rounded keys on a light-gray tray, the
+ * special keys mid-gray. Keys are >= 70 px tall on a 1024 px screen (81 on
+ * the PW2). UTF-8 text out.
+ * The caller owns the text field above the keyboard. */
+#define KINDLE_KBD_TEXT_MAX 256
+#define KINDLE_KBD_MAX_KEYS 48
+
+typedef enum {
+    KINDLE_KEY_CHAR = 0, KINDLE_KEY_SHIFT, KINDLE_KEY_BACKSPACE,
+    KINDLE_KEY_LAYER, KINDLE_KEY_SPACE, KINDLE_KEY_DONE
+} kindle_key_kind_t;
+
+typedef struct {
+    kindle_key_kind_t kind;
+    const char *label;  /* what is drawn (upper-case while shift is on) */
+    const char *text;   /* KINDLE_KEY_CHAR: the UTF-8 appended; else NULL */
+    kindle_rect_t r;
+} kindle_key_t;
+
+typedef enum { KINDLE_KBD_LETTERS = 0, KINDLE_KBD_SYMBOLS } kindle_kbd_layer_t;
+
+typedef enum {
+    KINDLE_KBD_NONE = 0, /* nothing changed */
+    KINDLE_KBD_TEXT,     /* text changed */
+    KINDLE_KBD_LAYOUT,   /* layer/shift toggled: key labels differ, redraw */
+    KINDLE_KBD_DONE      /* done key pressed */
+} kindle_kbd_result_t;
+
+typedef struct {
+    kindle_rect_t area;
+    kindle_font_t *font;       /* not owned */
+    const char *done_label;    /* not copied */
+    kindle_kbd_layer_t layer;
+    int shift;                 /* one-shot: cleared by the next character */
+    char text[KINDLE_KBD_TEXT_MAX];
+    size_t max;                /* max bytes of text, < KINDLE_KBD_TEXT_MAX */
+    kindle_key_t keys[KINDLE_KBD_MAX_KEYS];
+    int nkeys;
+} kindle_kbd_t;
+
+/* The bottom 3/8: {0, h - h*3/8, w, h*3/8} (384 px of 1024). */
+kindle_rect_t kindle_kbd_area(int screen_w, int screen_h);
+/* initial is cut to max bytes (on a code point boundary). */
+void kindle_kbd_init(kindle_kbd_t *k, kindle_rect_t area, kindle_font_t *font,
+                     const char *initial, size_t max, const char *done_label);
+/* Index of the key containing (x, y), or -1 (also for the gaps). */
+int kindle_kbd_hit(const kindle_kbd_t *k, int x, int y);
+/* Apply a key: state only, no drawing. A character that would push the text
+ * past max bytes, or backspace on empty text, returns KINDLE_KBD_NONE.
+ * A press that changes the text returns KINDLE_KBD_TEXT (a shifted letter
+ * included; check k->shift to see that the labels changed). The shift and
+ * layer keys return KINDLE_KBD_LAYOUT. */
+kindle_kbd_result_t kindle_kbd_press(kindle_kbd_t *k, int key);
+/* Whole keyboard (area filled with the gray tray). No refresh. */
+void kindle_kbd_draw(kindle_fb_t *fb, const kindle_kbd_t *k);
+void kindle_kbd_draw_key(kindle_fb_t *fb, const kindle_kbd_t *k, int key, int inverted);
+/* Tap at (x,y): invert the key + DU refresh of the key only, press, redraw
+ * the key normally (DU of the key; GL16 of the key for the gray backspace
+ * and done keys, which DU would turn black or white); when the labels changed (KINDLE_KBD_LAYOUT,
+ * or shift consumed by a letter, which still returns KINDLE_KBD_TEXT) it
+ * instead redraws the keyboard area with one partial GL16. Never a GC16 or full refresh. A tap
+ * that hits no key does nothing (KINDLE_KBD_NONE). */
+kindle_kbd_result_t kindle_kbd_tap(kindle_kbd_t *k, kindle_fb_t *fb, int x, int y);
 
 /* ---- Sleep screen (kindle-sleep.c) ------------------------------------------
  * Punk graffiti: one slogan of assets/sleep-slogans.txt in big figlet

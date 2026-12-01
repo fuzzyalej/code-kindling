@@ -188,11 +188,20 @@ void settings_draw(settings_t *s, kl_ui_t *ui)
     "Use scp/SFTP over WiFi or USB networking, or reboot into the stock Kindle "       \
     "software for USB transfer."
 
+static void reboot_now(kl_ui_t *ui)
+{
+    if (ui->reboot)
+        ui->reboot(ui, 0);
+    sys_reboot();
+    if (ui->reboot)
+        ui->reboot(ui, 1); /* still here: the reboot failed */
+}
+
 static void do_reboot(kl_ui_t *ui)
 {
     ui_notice(ui, "Rebooting\xe2\x80\xa6", "Code Kindling will start again in a moment.");
     if (!ui->render_only)
-        sys_reboot();
+        reboot_now(ui);
 }
 
 static void do_boot_to_stock(kl_ui_t *ui)
@@ -209,7 +218,7 @@ static void do_boot_to_stock(kl_ui_t *ui)
               "The stock Kindle software will start.\n\n"
               "To come back to Code Kindling, create the file kindling/boot.flag on the "
               "Kindle's USB drive and restart the Kindle.");
-    sys_reboot();
+    reboot_now(ui);
 }
 
 /* Redraw a single row and push it with a quick partial refresh. */

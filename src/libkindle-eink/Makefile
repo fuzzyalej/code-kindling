@@ -32,7 +32,7 @@ CPPFLAGS += -Iinclude
 
 PREFIX ?= /usr
 LIB    := libkindle-eink.a
-SRCS   := kindle-fb.c kindle-epdc.c kindle-touch.c kindle-font.c kindle-sleep.c
+SRCS   := kindle-fb.c kindle-epdc.c kindle-touch.c kindle-font.c kindle-sleep.c kindle-kbd.c
 OBJS   := $(SRCS:.c=.o)
 HDRS   := include/kindle-eink.h kindle-internal.h kindle-mxcfb.h \
           kindle-cellfont.h kindle-sleep-art.h

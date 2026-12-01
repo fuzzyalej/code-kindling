@@ -28,11 +28,11 @@ SRC      := ../../src/kindling-reader
 LAUNCHER := ../../src/kindling-launcher
 WARN     := -Wall -Wextra -Werror -Wno-format-truncation -std=gnu11
 CFLAGS   ?= -O1 -g
-CPPFLAGS += -I$(SRC) -I../../src/libkindle-eink/include -I$(LAUNCHER) -I..
+CPPFLAGS += -D_FILE_OFFSET_BITS=64 -I$(SRC) -I../../src/libkindle-eink/include -I$(LAUNCHER) -I..
 SANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
 
 # Pure modules under test (more are added by later tasks).
-MODS     := style.c store.c policy.c events.c
+MODS     := style.c store.c policy.c events.c coverfmt.c
 MOD_SRCS := $(addprefix $(SRC)/,$(MODS)) $(LAUNCHER)/util.c
 HDRS     := $(wildcard $(SRC)/*.h) ../test-harness.h
 
@@ -50,7 +50,7 @@ endif
 BUILD ?= .
 BINS  := $(addprefix $(BUILD)/,$(TESTS))
 
-DOC_SRCS := $(SRC)/doc.c $(SRC)/paginate.c $(MOD_SRCS)
+DOC_SRCS := $(SRC)/doc.c $(SRC)/paginate.c $(SRC)/cover.c $(MOD_SRCS)
 LIBSRC    := ../../src/libkindle-eink
 EINK_SRCS := $(addprefix $(LIBSRC)/,kindle-fb.c kindle-epdc.c kindle-touch.c kindle-font.c kindle-sleep.c)
 UI_SRCS   := $(SRC)/menu.c $(SRC)/toc.c

@@ -35,7 +35,8 @@ LIBDIR   := ../libkindle-eink
 LIB      := $(LIBDIR)/libkindle-eink.a
 CFLAGS   ?= -O2
 CFLAGS   += -Wall -Wextra -Werror -std=gnu11
-CPPFLAGS += -I$(LAUNCHER) -I$(LIBDIR)/include $(MUPDF_CFLAGS) \
+# 64-bit off_t: stat() of a book over 2 GB must not fail with EOVERFLOW on 32-bit ARM
+CPPFLAGS += -D_FILE_OFFSET_BITS=64 -I$(LAUNCHER) -I$(LIBDIR)/include $(MUPDF_CFLAGS) \
             -DKINDLING_VERSION='"$(KINDLING_VERSION)"'
 ifeq ($(strip $(MUPDF_LIBS)),)
 LDLIBS   += $(LIB) $(FREETYPE_LIBS) -lm
@@ -45,7 +46,7 @@ endif
 
 PREFIX ?= /usr
 BIN    := kindling-reader
-SRCS   := main.c style.c store.c policy.c events.c doc.c paginate.c view.c fonts.c menu.c toc.c
+SRCS   := main.c style.c store.c policy.c events.c coverfmt.c doc.c paginate.c cover.c view.c fonts.c menu.c toc.c
 OBJS   := $(SRCS:.c=.o) util.o
 HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h
 

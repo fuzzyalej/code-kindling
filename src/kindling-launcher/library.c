@@ -13,8 +13,175 @@
 
 static const char *const skip_top[] = {"kindling", "system", "extensions", "koreader", "documents"};
 
+int kl_shelf_of(const char *reldir, char *out, size_t n)
+{
+    if (strncmp(reldir, "documents/", 10) != 0 || !reldir[10])
+        return 0;
+    size_t len = strcspn(reldir + 10, "/");
+    if (len == 0 || len >= n)
+        return 0;
+    memcpy(out, reldir + 10, len);
+    out[len] = '\0';
+    return 1;
+}
+
+const char *kl_book_display(const kl_book_t *b, char *buf, size_t n)
+{
+    if (b->title) {
+        kl_strlcpy(buf, b->title, n);
+        return buf;
+    }
+    kl_strlcpy(buf, b->name, n);
+    char *dot = strrchr(buf, '.');
+    if (dot && dot != buf)
+        *dot = '\0';
+    return buf;
+}
+
+static int set_str(char **dst, const char *s)
+{
+    char *c = (s && *s) ? strdup(s) : NULL;
+    if (s && *s && !c)
+        return -1;
+    free(*dst);
+    *dst = c;
+    return 0;
+}
+
+int kl_book_set_meta(kl_book_t *b, const char *title, const char *author)
+{
+    if (set_str(&b->title, title) < 0 || set_str(&b->author, author) < 0)
+        return -1;
+    return 0;
+}
+
+int kl_book_matches(const kl_book_t *b, const char *query)
+{
+    char q[256];
+    kl_strlcpy(q, query ? query : "", sizeof q);
+    char *s = q;
+    while (*s == ' ' || *s == '\t')
+        s++;
+    size_t len = strlen(s);
+    while (len && (s[len - 1] == ' ' || s[len - 1] == '\t'))
+        s[--len] = '\0';
+    if (!*s)
+        return 1;
+    return (b->title && kl_icontains(b->title, s)) || (b->author && kl_icontains(b->author, s)) ||
+           kl_icontains(b->name, s);
+}
+
+int kl_library_find(const kl_booklist_t *l, const char *path)
+{
+    for (int i = 0; i < l->n; i++)
+        if (strcmp(l->v[i].path, path) == 0)
+            return i;
+    return -1;
+}
+
+int kl_library_filter(const kl_booklist_t *l, const char *shelf, int unshelved,
+                      const char *query, kl_view_t *out)
+{
+    out->v = NULL;
+    out->n = out->cap = 0;
+    if (l->n > 0) {
+        out->v = malloc((size_t)l->n * sizeof *out->v);
+        if (!out->v)
+            return -1;
+        out->cap = l->n;
+    }
+    for (int i = 0; i < l->n; i++) {
+        const kl_book_t *b = &l->v[i];
+        if (shelf ? !(b->shelf && strcmp(b->shelf, shelf) == 0) : (unshelved && b->shelf))
+            continue;
+        if (kl_book_matches(b, query))
+            out->v[out->n++] = i;
+    }
+    return out->n;
+}
+
+void kl_view_free(kl_view_t *v)
+{
+    free(v->v);
+    v->v = NULL;
+    v->n = v->cap = 0;
+}
+
+static int name_cmp(const void *a, const void *b)
+{
+    return kl_natcmp(*(char *const *)a, *(char *const *)b);
+}
+
+int kl_shelves_load(const char *root, const kl_booklist_t *l, kl_shelves_t *out)
+{
+    memset(out, 0, sizeof *out);
+    for (int i = 0; i < l->n; i++)
+        if (!l->v[i].shelf)
+            out->unshelved++;
+    char docs[PATH_MAX];
+    if (kl_snprintf(docs, sizeof docs, "%s/documents", root) < 0)
+        return 0;
+    DIR *d = opendir(docs);
+    if (!d)
+        return 0;
+    int cap = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.')
+            continue;
+        size_t nl = strlen(e->d_name);
+        if (nl >= 4 && kl_strcasecmp(e->d_name + nl - 4, ".sdr") == 0)
+            continue;
+        struct stat st;
+        if (fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0 || !S_ISDIR(st.st_mode))
+            continue;
+        if (out->n == cap) {
+            int nc = cap ? cap * 2 : 16;
+            char **nn = realloc(out->name, (size_t)nc * sizeof *nn);
+            if (!nn)
+                goto oom;
+            out->name = nn;
+            cap = nc;
+        }
+        char *s = strdup(e->d_name);
+        if (!s)
+            goto oom;
+        out->name[out->n++] = s;
+    }
+    closedir(d);
+    if (out->n > 1)
+        qsort(out->name, (size_t)out->n, sizeof *out->name, name_cmp);
+    if (out->n) {
+        out->count = calloc((size_t)out->n, sizeof *out->count);
+        if (!out->count) {
+            kl_shelves_free(out);
+            return -1;
+        }
+        for (int i = 0; i < l->n; i++)
+            for (int j = 0; l->v[i].shelf && j < out->n; j++)
+                if (strcmp(l->v[i].shelf, out->name[j]) == 0) {
+                    out->count[j]++;
+                    break;
+                }
+    }
+    return out->n;
+oom:
+    closedir(d);
+    kl_shelves_free(out);
+    return -1;
+}
+
+void kl_shelves_free(kl_shelves_t *s)
+{
+    for (int i = 0; i < s->n; i++)
+        free(s->name[i]);
+    free(s->name);
+    free(s->count);
+    memset(s, 0, sizeof *s);
+}
+
 int kl_library_add(kl_booklist_t *l, const char *path, const char *reldir, uint64_t size,
-                   kl_format_t fmt)
+                   int64_t mtime, kl_format_t fmt)
 {
     if (l->n >= KL_LIB_MAX_BOOKS) {
         l->truncated = 1;
@@ -30,12 +197,18 @@ int kl_library_add(kl_booklist_t *l, const char *path, const char *reldir, uint6
     }
     char *p = strdup(path);
     char *d = strdup(reldir ? reldir : "");
-    if (!p || !d) {
+    char sh[PATH_MAX];
+    char *s = kl_shelf_of(reldir ? reldir : "", sh, sizeof sh) ? strdup(sh) : NULL;
+    if (!p || !d || (!s && kl_shelf_of(reldir ? reldir : "", sh, sizeof sh))) {
         free(p);
         free(d);
+        free(s);
         return -1;
     }
     kl_book_t *b = &l->v[l->n++];
+    memset(b, 0, sizeof *b);
+    b->shelf = s;
+    b->mtime = mtime;
     b->path = p;
     const char *slash = strrchr(p, '/');
     b->name = slash ? slash + 1 : p;
@@ -82,7 +255,8 @@ static void scan_dir(kl_booklist_t *l, const char *dir, const char *rel, int dep
             scan_dir(l, path, sub, depth + 1, 0);
         } else if (S_ISREG(st.st_mode)) {
             kl_format_t f = kl_format_of(e->d_name);
-            if (f != KL_FMT_NONE && kl_library_add(l, path, rel, (uint64_t)st.st_size, f) < 0 &&
+            if (f != KL_FMT_NONE && kl_library_add(l, path, rel, (uint64_t)st.st_size,
+                                              (int64_t)st.st_mtime, f) < 0 &&
                 l->truncated)
                 break;
         }
@@ -93,10 +267,8 @@ static void scan_dir(kl_booklist_t *l, const char *dir, const char *rel, int dep
 static int book_cmp(const void *a, const void *b)
 {
     const kl_book_t *x = a, *y = b;
-    int c = kl_strcasecmp(x->name, y->name);
-    if (c)
-        return c;
-    c = strcmp(x->name, y->name);
+    char dx[PATH_MAX], dy[PATH_MAX];
+    int c = kl_natcmp(kl_book_display(x, dx, sizeof dx), kl_book_display(y, dy, sizeof dy));
     if (c)
         return c;
     return strcmp(x->path, y->path);
@@ -113,6 +285,9 @@ void kl_library_free(kl_booklist_t *l)
     for (int i = 0; i < l->n; i++) {
         free(l->v[i].path);
         free(l->v[i].dir);
+        free(l->v[i].shelf);
+        free(l->v[i].title);
+        free(l->v[i].author);
     }
     free(l->v);
     l->v = NULL;

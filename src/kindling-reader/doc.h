@@ -42,6 +42,17 @@ typedef struct { rd_toc_entry_t *v; int n; } rd_toc_t;
  * for the rest of the process; failures are still reported by doc.c. The
  * page-count helper uses it: the reader already logged them for the book. */
 void rd_doc_quiet_mupdf(int quiet);
+/* quiet != 0: doc.c's own error lines (MuPDF exceptions it catches) are
+ * dropped for the rest of the process; return values are unchanged. The
+ * cover helper uses it: it logs one line of its own. */
+void rd_doc_quiet_errors(int quiet);
+/* bytes != 0: documents opened from now on allocate through a counting
+ * allocator that fails (MuPDF throws, after emptying its store) once the
+ * process's live MuPDF bytes would exceed bytes; 0: no cap (default). The
+ * count is process-wide: meant for one-document helpers. rd_doc_mem_hit:
+ * 1 once an allocation has been refused. */
+void rd_doc_mem_limit(size_t bytes);
+int rd_doc_mem_hit(void);
 /* $KINDLING_READER_STORE_MB (4..128) else RD_STORE_MB_DEFAULT, in bytes. */
 size_t rd_doc_store_bytes(void);
 /* NULL + message in err on failure. */
@@ -70,6 +81,21 @@ int rd_doc_chapter_loads(const rd_doc_t *d);
 /* gray: w*h bytes, stride w; white-filled first. Reflowable pages render 1:1,
  * fixed-layout pages scaled by min(w/pw, h/ph) and centred. 0 / -1. */
 int rd_doc_render(rd_doc_t *d, rd_loc_t loc, uint8_t *gray, int w, int h);
+/* Metadata key (fz_lookup_metadata, e.g. "info:Title", "info:Author"),
+ * leading/trailing white space trimmed: 1 found non-empty, 0 none, -1 error. */
+int rd_doc_meta(rd_doc_t *d, const char *key, char *buf, size_t n);
+/* Read the zip entry `entry` of the file at path with d's context
+ * (fz_open_archive). *data malloc'd, NUL-terminated (not counted in *len).
+ * 0 / -1. */
+int rd_doc_archive_read(rd_doc_t *d, const char *path, const char *entry,
+                        unsigned char **data, size_t *len);
+/* Decode an image (any format MuPDF knows) to 8-bit gray no larger than
+ * maxw x maxh: drawn through MuPDF's draw device at the fitted size, so the
+ * codec decodes subsampled where it can (JPEG), then it is scaled down;
+ * aspect kept, never enlarged, transparency over white. *gray malloc'd,
+ * stride *w. 0 / -1. */
+int rd_doc_image_gray(rd_doc_t *d, const unsigned char *data, size_t len, int maxw, int maxh,
+                      uint8_t **gray, int *w, int *h);
 /* info:Title, else the file name without directory and extension. */
 void rd_doc_title(rd_doc_t *d, const char *path, char *buf, size_t n);
 /* Flattened outline (depth <= RD_TOC_MAX_DEPTH); n = 0 when none. 0 / -1.

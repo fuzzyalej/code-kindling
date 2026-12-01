@@ -9,7 +9,7 @@
  *   |   rows   (KL_ROW_H each)             |
  *   |   pager  (KL_PAGER_H, optional)      |
  *   +--------------------------------------+  y = h - KL_NAV_H
- *   | [ Home ]  [ Files ]  [ Settings ]    |
+ *   | [ Home ]  [ Organize ]  [ Settings ]    |
  *   +--------------------------------------+  y = h
  *
  * All touch targets are >= 60 px tall.
@@ -26,7 +26,7 @@
 #define KL_PAGER_H 64
 #define KL_MARGIN 16
 
-typedef enum { SCREEN_HOME = 0, SCREEN_FILES, SCREEN_SETTINGS, SCREEN_COUNT } screen_t;
+typedef enum { SCREEN_HOME = 0, SCREEN_ORGANIZE, SCREEN_SETTINGS, SCREEN_COUNT } screen_t;
 
 kindle_rect_t kl_status_rect(int w, int h);
 kindle_rect_t kl_nav_rect(int w, int h);
@@ -83,5 +83,48 @@ int kl_fl_hit(kindle_rect_t row, int x, int y, int cur);
 kindle_rect_t kl_dialog_rect(int w, int h);
 kindle_rect_t kl_dialog_button(int w, int h, int i);
 int kl_dialog_hit(int w, int h, int x, int y); /* 0, 1 or -1 */
+
+/* ---- Home: shelf tabs, search box, cover grid, pager ---- */
+#define KL_TABS_H 64
+#define KL_SEARCH_H 64
+#define KL_GRID_COLS 3
+#define KL_GRID_ROWS 3
+#define KL_THUMB_W 48
+#define KL_THUMB_H 64
+#define KL_THUMB_ROW_H 80
+#define KL_TAB_MAX_W 240
+#define KL_TAB_ARROW_W 64
+
+typedef struct {
+    kindle_rect_t tabs, search, grid, pager;
+} kl_home_layout_t;
+kl_home_layout_t kl_home_layout(int w, int h);
+/* Cell i (row-major) of a cols x rows grid tiling `grid` exactly. */
+kindle_rect_t kl_grid_cell(kindle_rect_t grid, int cols, int rows, int i);
+int kl_grid_hit(kindle_rect_t grid, int cols, int rows, int x, int y); /* cell or -1 */
+kindle_rect_t kl_tile_cover(kindle_rect_t cell); /* KL_COVER_W x KL_COVER_H, centred, 8 px from top */
+kindle_rect_t kl_tile_title(kindle_rect_t cell); /* the line under the cover */
+/* Greedy pages of tabs w[0..n): pages after the first reserve arrow_w on the
+ * left, pages that don't end at n reserve arrow_w on the right; a tab wider
+ * than the space gets a page alone. starts[p] = first tab of page p. Returns
+ * the page count (>= 1, at most max_pages: later tabs are then unreachable). */
+int kl_tabs_paginate(const int *w, int n, int avail, int arrow_w, int *starts, int max_pages);
+kindle_rect_t kl_search_clear(kindle_rect_t search); /* clear button, 64 px at the right */
+
+/* ---- Typing screen: search box, result strip, strip pager, keyboard ---- */
+typedef struct {
+    kindle_rect_t search, strip, strip_pager, kbd;
+} kl_typing_layout_t;
+kl_typing_layout_t kl_typing_layout(int w, int h);
+int kl_strip_rows(const kl_typing_layout_t *t); /* strip.h / KL_THUMB_ROW_H */
+
+/* ---- Choice dialog: title area and n stacked KL_ROW_H buttons ---- */
+kindle_rect_t kl_choice_rect(int w, int h, int n);
+kindle_rect_t kl_choice_button(int w, int h, int n, int i);
+int kl_choice_hit(int w, int h, int n, int x, int y); /* i, -1 outside, -2 inside not on a button */
+
+/* ---- Organize ---- */
+kindle_rect_t kl_org_bar(kindle_rect_t content); /* action bar under the header */
+kindle_rect_t kl_row_check(kindle_rect_t row);   /* checkbox square at the row's left */
 
 #endif

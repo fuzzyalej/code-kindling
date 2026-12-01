@@ -55,6 +55,7 @@ installed as `/usr/share/kindling/fonts/reader/<Face>-<Style>.ttf` with
 | `kindling-reader BOOK` | read BOOK |
 | `kindling-reader --version` | print `kindling-reader <version>` |
 | `kindling-reader --paginate SIZE FACE BOOK` | the background page counter. The reader runs itself this way (`/proc/self/exe`). SIZE is the size index 0..5, FACE `literata` or `inter`. Exit 0: the counts are in BOOK's page-count cache |
+| `kindling-reader --cover BOOK OUTDIR` | the launcher's cover helper (one book per process, nice 19, never touches the display). Writes `OUTDIR/<key>.pgm` (150x200 8-bit PGM, when a cover could be made) and then `OUTDIR/<key>.meta` (`v=1`, `title=`, `author=`, `cover=0\|1`; written last, it marks the book done). EPUB: the OPF cover image and dc:title/dc:creator; other formats, or an EPUB without a usable cover image: the first page with ink (up to 3 blank pages skipped) and `info:Title`/`info:Author`. MuPDF memory is capped (`KINDLING_READER_COVER_MB`); a run without a cover removes a stale `<key>.pgm`. Exit 0 done, 1 bad arguments or OUTDIR not writable, 2 the book can't be read or opened (nothing written) |
 | `kindling-reader --render DIR BOOK [SHOTS]` | host: render screens into a 758x1024 memory framebuffer and write `DIR/<stem>-NN-<name>.pgm`. SHOTS is a comma-separated list from `first`, `next`, `last`, `menu`, `menu-larger`, `menu-inter`, `contents`, `contents-p2`, `sleep`. Settings and position live in a private temporary `KINDLING_STORAGE`; the real `settings.conf` is never written |
 
 Exit codes:
@@ -62,7 +63,7 @@ Exit codes:
 | code | meaning |
 |---|---|
 | 0 | Library tapped, or SIGTERM/SIGINT (position saved) |
-| 1 | bad arguments; `--render`: a PGM could not be written |
+| 1 | bad arguments; `--render`: a PGM could not be written; `--cover`: OUTDIR not writable |
 | 2 | the document can't be opened (or reopened after a restyle) |
 | 3 | framebuffer, touchscreen or UI font (`Inter-Regular.ttf`) missing, or the touchscreen keeps failing |
 
@@ -147,6 +148,7 @@ meaning there.
 | `KINDLING_SLEEP_STATE` | `<storage>/kindling/sleep-slogan` | sleep-screen slogan rotation, shared with the launcher (libkindle-eink) |
 | `KINDLING_READER_FONTS` | `/usr/share/kindling/fonts/reader` | book and UI fonts (`<Face>-<Style>.ttf`) |
 | `KINDLING_READER_STORE_MB` | `24` | MuPDF store budget, 4..128 MB (the helper uses the same) |
+| `KINDLING_READER_COVER_MB` | `96` | `--cover` only: cap on the helper's MuPDF memory, 16..1024 MB. A page or cover image that needs more gets no cover (`cover=0`, exit 0) |
 | `KINDLING_READER_FULL_EVERY` | `6` | GC16 every N page turns, 1..100 |
 | `KINDLING_READER_TURN_MODE` | `gl16` | `gl16` or `reagl` |
 | `KINDLING_TOUCH_RANGE` | unset | `minx,maxx,miny,maxy` raw touch range override (calibration aid) |

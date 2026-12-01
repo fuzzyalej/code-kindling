@@ -9,3 +9,5 @@
 /test_system
 /launcher-mock
 /test_bootgood
+/test_covercache
+/test_covers

@@ -23,10 +23,11 @@ SANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-r
 FB_SRC    := $(LIBDIR)/kindle-fb.c $(LIBDIR)/kindle-epdc.c
 TOUCH_SRC := $(LIBDIR)/kindle-touch.c
 FONT_SRC  := $(LIBDIR)/kindle-font.c
+KBD_SRC   := $(LIBDIR)/kindle-kbd.c
 SLEEP_SRC := $(LIBDIR)/kindle-sleep.c
 HDRS      := $(wildcard $(LIBDIR)/include/*.h $(LIBDIR)/*.h) test-harness.h
 
-TESTS := test-fb test-touch test-font test-sleep
+TESTS := test-fb test-touch test-font test-sleep test-kbd
 
 # BUILD selects the output directory (sanitizer binaries go to san/).
 BUILD ?= .
@@ -47,6 +48,11 @@ $(BUILD)/test-font: test-font.c $(FONT_SRC) $(FB_SRC) $(HDRS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) $(FREETYPE_CFLAGS) -DTEST_FONT='"$(TEST_FONT)"' $(CFLAGS) $(WARN) $(EXTRA) -o $@ \
 	    test-font.c $(FONT_SRC) $(FB_SRC) $(FREETYPE_LIBS)
+
+$(BUILD)/test-kbd: test-kbd.c $(KBD_SRC) $(FONT_SRC) $(FB_SRC) $(HDRS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) $(FREETYPE_CFLAGS) -DTEST_FONT='"$(TEST_FONT)"' $(CFLAGS) $(WARN) $(EXTRA) -o $@ \
+	    test-kbd.c $(KBD_SRC) $(FONT_SRC) $(FB_SRC) $(FREETYPE_LIBS)
 
 # The sleep screen needs no FreeType (built-in cell font).
 $(BUILD)/test-sleep: test-sleep.c $(SLEEP_SRC) $(FB_SRC) $(HDRS)

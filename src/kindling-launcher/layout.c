@@ -1,5 +1,6 @@
 /* layout.c — see layout.h. */
 #include "layout.h"
+#include "util.h"
 
 static kindle_rect_t R(int x, int y, int w, int h)
 {
@@ -200,4 +201,139 @@ int kl_fl_hit(kindle_rect_t r, int x, int y, int cur)
             return c == (i + 1) * 10 ? i * 10 : (i + 1) * 10;
     }
     return -1;
+}
+
+kl_home_layout_t kl_home_layout(int w, int h)
+{
+    kl_home_layout_t l;
+    kindle_rect_t c = kl_content_rect(w, h);
+    int y = c.y;
+    l.tabs = R(0, y, w, KL_TABS_H);
+    y += KL_TABS_H;
+    l.search = R(0, y, w, KL_SEARCH_H);
+    y += KL_SEARCH_H;
+    int gh = c.y + c.h - KL_PAGER_H - y;
+    l.grid = R(0, y, w, gh > 0 ? gh : 0);
+    l.pager = R(0, c.y + c.h - KL_PAGER_H, w, KL_PAGER_H);
+    return l;
+}
+
+kindle_rect_t kl_grid_cell(kindle_rect_t g, int cols, int rows, int i)
+{
+    if (cols <= 0 || rows <= 0 || i < 0 || i >= cols * rows)
+        return R(0, 0, 0, 0);
+    int c = i % cols, r = i / cols;
+    int x0 = g.x + c * g.w / cols, x1 = g.x + (c + 1) * g.w / cols;
+    int y0 = g.y + r * g.h / rows, y1 = g.y + (r + 1) * g.h / rows;
+    return R(x0, y0, x1 - x0, y1 - y0);
+}
+
+int kl_grid_hit(kindle_rect_t g, int cols, int rows, int x, int y)
+{
+    if (cols <= 0 || rows <= 0)
+        return -1;
+    for (int i = 0; i < cols * rows; i++)
+        if (contains(kl_grid_cell(g, cols, rows, i), x, y))
+            return i;
+    return -1;
+}
+
+kindle_rect_t kl_tile_cover(kindle_rect_t cell)
+{
+    return R(cell.x + (cell.w - KL_COVER_W) / 2, cell.y + 8, KL_COVER_W, KL_COVER_H);
+}
+
+kindle_rect_t kl_tile_title(kindle_rect_t cell)
+{
+    kindle_rect_t c = kl_tile_cover(cell);
+    int y = c.y + c.h + 4;
+    int h = cell.y + cell.h - 4 - y;
+    return R(cell.x + 4, y, cell.w - 8, h > 0 ? h : 0);
+}
+
+int kl_tabs_paginate(const int *w, int n, int avail, int arrow_w, int *starts, int max_pages)
+{
+    int pages = 0, s = 0;
+    do {
+        int left = s > 0 ? arrow_w : 0;
+        int e = s, used = left;
+        while (e < n && used + w[e] <= avail) /* try to finish with no right arrow */
+            used += w[e++];
+        if (e < n) { /* more follows: reserve the right arrow */
+            e = s;
+            used = left + arrow_w;
+            while (e < n && used + w[e] <= avail)
+                used += w[e++];
+            if (e == s)
+                e = s + 1; /* too wide: alone on its page */
+        }
+        if (pages < max_pages)
+            starts[pages++] = s;
+        else
+            break;
+        s = e;
+    } while (s < n);
+    return pages;
+}
+
+kindle_rect_t kl_search_clear(kindle_rect_t s)
+{
+    return R(s.x + s.w - 64, s.y, 64, s.h);
+}
+
+kl_typing_layout_t kl_typing_layout(int w, int h)
+{
+    kl_typing_layout_t t;
+    t.kbd = kindle_kbd_area(w, h);
+    t.search = R(0, KL_STATUS_H, w, KL_SEARCH_H);
+    int y = KL_STATUS_H + KL_SEARCH_H;
+    int sh = t.kbd.y - KL_PAGER_H - y;
+    t.strip = R(0, y, w, sh > 0 ? sh : 0);
+    t.strip_pager = R(0, t.kbd.y - KL_PAGER_H, w, KL_PAGER_H);
+    return t;
+}
+
+int kl_strip_rows(const kl_typing_layout_t *t)
+{
+    return t->strip.h / KL_THUMB_ROW_H;
+}
+
+#define CHOICE_TITLE_H 96
+#define CHOICE_GAP 8
+#define CHOICE_PAD 24
+
+kindle_rect_t kl_choice_rect(int w, int h, int n)
+{
+    int dw = w - 2 * 48;
+    int dh = CHOICE_TITLE_H + n * (KL_ROW_H + CHOICE_GAP) + CHOICE_PAD - CHOICE_GAP;
+    return R((w - dw) / 2, (h - dh) / 2, dw, dh);
+}
+
+kindle_rect_t kl_choice_button(int w, int h, int n, int i)
+{
+    if (i < 0 || i >= n)
+        return R(0, 0, 0, 0);
+    kindle_rect_t d = kl_choice_rect(w, h, n);
+    return R(d.x + CHOICE_PAD, d.y + CHOICE_TITLE_H + i * (KL_ROW_H + CHOICE_GAP), d.w - 2 * CHOICE_PAD,
+             KL_ROW_H);
+}
+
+int kl_choice_hit(int w, int h, int n, int x, int y)
+{
+    if (!contains(kl_choice_rect(w, h, n), x, y))
+        return -1;
+    for (int i = 0; i < n; i++)
+        if (contains(kl_choice_button(w, h, n, i), x, y))
+            return i;
+    return -2;
+}
+
+kindle_rect_t kl_org_bar(kindle_rect_t c)
+{
+    return R(c.x, c.y + KL_HEADER_H, c.w, KL_ROW_H);
+}
+
+kindle_rect_t kl_row_check(kindle_rect_t r)
+{
+    return R(r.x + KL_MARGIN, r.y + (r.h - 40) / 2, 40, 40);
 }

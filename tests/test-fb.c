@@ -171,6 +171,49 @@ static void test_lines_and_outline(void)
     kindle_fb_close(fb);
 }
 
+static void test_round_rect(void)
+{
+    kindle_fb_t *fb = kindle_fb_open();
+    kindle_rect_t r = {100, 100, 20, 16};
+    kindle_fb_clear(fb, KINDLE_WHITE);
+    /* radius 0 = plain rect */
+    kindle_fb_round_rect(fb, r, 0, 0x05);
+    CHECK_EQ_INT(count_val(fb, 0x05), 20 * 16);
+    kindle_fb_clear(fb, KINDLE_WHITE);
+    kindle_fb_round_rect(fb, r, 4, 0x05);
+    long full = count_val(fb, 0x05);
+    CHECK(full < 20 * 16 && full > 20 * 16 - 4 * 16);
+    /* corners cut, edge midpoints and the 4-fold symmetric corners kept */
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 100, 100), KINDLE_WHITE);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 119, 115), KINDLE_WHITE);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 110, 100), 0x05);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 100, 108), 0x05);
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 20; x++) {
+            uint8_t v = kindle_fb_get_pixel(fb, 100 + x, 100 + y);
+            CHECK_EQ_INT(kindle_fb_get_pixel(fb, 119 - x, 100 + y), v);
+            CHECK_EQ_INT(kindle_fb_get_pixel(fb, 100 + x, 115 - y), v);
+        }
+    /* the outline ring plus the inner rounded rect tile the filled shape */
+    kindle_fb_clear(fb, KINDLE_WHITE);
+    kindle_fb_round_rect(fb, (kindle_rect_t){102, 102, 16, 12}, 2, 0x06);
+    kindle_fb_round_rect_outline(fb, r, 4, 2, 0x07);
+    CHECK_EQ_INT(count_val(fb, 0x06) + count_val(fb, 0x07), full);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 100, 100), KINDLE_WHITE);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 110, 101), 0x07);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 110, 102), 0x06);
+    /* thickness >= half the box => solid; <= 0 => nothing; off-screen ok */
+    kindle_fb_clear(fb, KINDLE_WHITE);
+    kindle_fb_round_rect_outline(fb, r, 4, 8, 0x08);
+    CHECK_EQ_INT(count_val(fb, 0x08), full);
+    kindle_fb_round_rect_outline(fb, (kindle_rect_t){200, 200, 6, 6}, 2, 0, 0x09);
+    CHECK_EQ_INT(count_val(fb, 0x09), 0);
+    kindle_fb_round_rect_outline(fb, (kindle_rect_t){750, 1000, 100, 100}, 4, 3, 0x0A);
+    kindle_fb_round_rect(fb, (kindle_rect_t){-50, -50, 100, 100}, 500, 0x0B);
+    CHECK(count_val(fb, 0x0A) > 0 && count_val(fb, 0x0B) > 0);
+    kindle_fb_close(fb);
+}
+
 static void test_blit(void)
 {
     kindle_fb_t *fb = kindle_fb_open();
@@ -449,6 +492,7 @@ int main(void)
     RUN(test_rect_clipping);
     RUN(test_clear_fills_everything);
     RUN(test_lines_and_outline);
+    RUN(test_round_rect);
     RUN(test_blit);
     RUN(test_stride_and_canaries);
     RUN(test_rect_helpers);

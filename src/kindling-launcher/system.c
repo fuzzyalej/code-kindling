@@ -11,6 +11,7 @@
 #include <limits.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -230,6 +231,9 @@ int sys_info(sys_info_row_t *rows, int max)
 
 void sys_reboot(void)
 {
+    /* The system is going down: let runit's SIGTERM end us at once instead
+     * of waiting out the sleeps below (the launcher's handler only flags). */
+    signal(SIGTERM, SIG_DFL);
     sync();
     if (access("/sbin/kindling-shutdown", X_OK) == 0) {
         /* clean: stops runit services, stage 3 then runs reboot -f */

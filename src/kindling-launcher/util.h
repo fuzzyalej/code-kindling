@@ -110,4 +110,30 @@ long kl_sleep_next(long seconds);
 /* "5 min", "10 min", "30 min", "Never", "N s". */
 void kl_sleep_label(long seconds, char *buf, size_t n);
 
+/* ---- book identity, ordering, search, cover metadata --------------------- */
+
+#define KL_COVER_W 150 /* cover PGM written by kindling-reader --cover */
+#define KL_COVER_H 200
+
+/* FNV-1a 64; start with h = 0xcbf29ce484222325. */
+uint64_t kl_fnv1a64(uint64_t h, const void *p, size_t n);
+/* Stable book key: 16 hex digits of FNV-1a over "<size>:" + first 64 KiB.
+ * 0 / -1 (unreadable or not a regular file). */
+int kl_book_key(const char *path, char hex[17]);
+/* Natural order, ASCII case-insensitive: digit runs compare by value. */
+int kl_natcmp(const char *a, const char *b);
+/* 1 if needle occurs in hay (ASCII case-insensitive; "" matches), else 0. */
+int kl_icontains(const char *hay, const char *needle);
+
+typedef struct {
+    char title[256], author[256];
+    int cover;
+} kl_meta_t;
+/* "v=1\ntitle=...\nauthor=...\ncover=0|1\n". 0 / -1 (buffer too small). */
+int kl_meta_format(const kl_meta_t *m, char *buf, size_t n);
+/* Parse the above (unknown keys ignored). 0 / -1 (no "v=1" line). */
+int kl_meta_parse(const char *text, kl_meta_t *m);
+/* Bytes < 0x20 -> ' ', collapse space runs, trim. */
+void kl_field_clean(char *s);
+
 #endif

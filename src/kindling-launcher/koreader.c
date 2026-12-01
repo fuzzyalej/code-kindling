@@ -1,6 +1,7 @@
 /* koreader.c — see koreader.h. */
 #define _GNU_SOURCE
 #include "koreader.h"
+#include "exec.h"
 #include "paths.h"
 #include "util.h"
 
@@ -171,10 +172,8 @@ static int run_once(const char *dir, const char *ko_home, const char *log, const
         child_exec(dir, ko_home, log, file);
 
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR)
-            return -1;
-    }
+    if (kl_wait_child(pid, &status) < 0) /* SIGTERM to the launcher: KOReader too */
+        return -1;
     /* KOReader is its own session/process-group leader: clean up anything it
      * left behind (koreader.sh does `killall reader.lua` for the same reason). */
     kill(-pid, SIGTERM);
@@ -198,7 +197,7 @@ int koreader_launch_in(const char *dir, const char *ko_home, const char *filepat
     }
     koreader_cleanup(dir, ko_home);
     int rc = KL_KOREADER_RESTART;
-    for (int i = 0; rc == KL_KOREADER_RESTART && i <= KL_KOREADER_MAX_RESTARTS; i++) {
+    for (int i = 0; rc == KL_KOREADER_RESTART && !kl_quit_requested && i <= KL_KOREADER_MAX_RESTARTS; i++) {
         if (logp)
             trim_log(logp); /* before every (re)start */
         rc = run_once(dir, ko_home ? ko_home : dir, logp, filepath);

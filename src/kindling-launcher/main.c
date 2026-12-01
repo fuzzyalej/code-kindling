@@ -12,7 +12,18 @@
  * timer that fires at each minute boundary to redraw the status bar clock.
  * Every gesture touches $KINDLING_ACTIVITY (powerd's idle timer). On
  * "suspend" the sleep screen is drawn; on "wake" everything is redrawn with
- * a full GC16 refresh.
+ * a full GC16 refresh (and a library rescan).
+ *
+ * Background covers (covers.h): while the cover scheduler is busy the poll
+ * wait is capped at KL_COVER_TICK_MS and covers_tick() runs after every
+ * poll without input; changes reach the main loop as KL_IN_COVERS. The
+ * helper is paused while a book is open; the library is rescanned when the
+ * book closes.
+ *
+ * SIGTERM (runit's "sv stop"): the handler sets kl_quit_requested and
+ * writes a byte to a self-pipe that app_wait polls, so the flag is seen
+ * right away; a running reader is stopped (kl_wait_child), the cover helper
+ * killed, the index saved and the launcher exits 0.
  *
  * Boot-loop guard (bootgood.h): once this process has run for 60 s, shown a
  * full refresh and seen a touch, it deletes kindling/boot.attempts and
@@ -20,6 +31,7 @@
  */
 #define _GNU_SOURCE
 #include "bootgood.h"
+#include "exec.h"
 #include "koreader.h"
 #include "reader.h"
 #include "paths.h"
@@ -49,11 +61,68 @@ typedef struct {
     size_t fifo_len;
     long clock_min;          /* minute shown by the status bar clock */
     screen_t screen;
+    kl_covers_t covers;      /* cover cache + scheduler */
+    int covers_pending;      /* KL_COVERS_* bits not handled by the main loop yet */
+    int wake_pending;        /* a wake the main loop has not rescanned for yet */
     home_t home;
-    filemgr_t files;
+    organize_t org;
     settings_t settings;
     kl_bootgood_t boot;      /* boot-loop counter: "this boot is good" */
 } app_t;
+
+static void log_msg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+static int g_quit_pipe[2] = {-1, -1}; /* self-pipe: SIGTERM wakes app_wait's poll */
+static pid_t g_main_pid;               /* the launcher (not a child before its exec) */
+
+/* Async-signal-safe: a flag, a write() and a kill(). A forked child that has
+ * not reset its handlers yet does nothing (the pipe is shared). A running
+ * reader is stopped right here, so a SIGTERM landing just before
+ * kl_wait_child's waitpid() is not lost. */
+static void on_sigterm(int sig)
+{
+    (void)sig;
+    if (getpid() != g_main_pid)
+        return;
+    int e = errno;
+    kl_quit_requested = 1;
+    pid_t r = (pid_t)kl_wait_pid;
+    if (r > 0 && kill(-r, SIGTERM) < 0)
+        kill(r, SIGTERM);
+    if (g_quit_pipe[1] >= 0) {
+        ssize_t w = write(g_quit_pipe[1], "q", 1); /* full pipe: already woken */
+        (void)w;
+    }
+    errno = e;
+}
+
+/* No SA_RESTART: a reader's waitpid sees EINTR (kl_wait_child). */
+static void sigterm_install(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sigterm;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, NULL);
+}
+
+static void signals_init(void)
+{
+    g_main_pid = getpid();
+    if (pipe2(g_quit_pipe, O_NONBLOCK | O_CLOEXEC) < 0) {
+        log_msg("pipe: %s", strerror(errno));
+        g_quit_pipe[0] = g_quit_pipe[1] = -1;
+    }
+    sigterm_install();
+}
+
+/* Empty the self-pipe (kl_quit_requested carries the state). */
+static void quit_pipe_drain(void)
+{
+    char buf[64];
+    while (g_quit_pipe[0] >= 0 && read(g_quit_pipe[0], buf, sizeof buf) > 0) {
+    }
+}
 
 static long long mono_ms(void)
 {
@@ -70,7 +139,6 @@ static int ms_to_next_minute(void)
     return (int)(60000 - ms_in_min) + 50;
 }
 
-static void log_msg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void log_msg(const char *fmt, ...)
 {
     va_list ap;
@@ -79,6 +147,38 @@ static void log_msg(const char *fmt, ...)
     vfprintf(stderr, fmt, ap);
     fputc('\n', stderr);
     va_end(ap);
+}
+
+/* SIGTERM: kill the cover helper, save the index, exit 0. */
+static void app_quit(app_t *a) __attribute__((noreturn));
+static void app_quit(app_t *a)
+{
+    log_msg("SIGTERM: exiting");
+    covers_free(&a->covers);
+    exit(0);
+}
+
+/* Settings -> Reboot: no cover helper left running, index saved (pause,
+ * not free: the app stays usable should the reboot fail). */
+static void app_reboot(kl_ui_t *ui, int failed)
+{
+    app_t *a = ui->app;
+    if (!failed) {
+        covers_pause(&a->covers);
+        return;
+    }
+    sigterm_install(); /* sys_reboot set SIGTERM to SIG_DFL */
+    covers_resume(&a->covers);
+}
+
+/* SIGTERM seen inside a wait: the main loop's wait returns KL_IN_TIMEOUT
+ * and the loop quits; a dialog's wait (which may just wait again on a
+ * timeout) quits right here. */
+static kl_in_t quit_seen(app_t *a)
+{
+    if (!a->ui.want_covers)
+        app_quit(a);
+    return KL_IN_TIMEOUT;
 }
 
 /* ---- powerd integration ------------------------------------------------ */
@@ -237,12 +337,25 @@ static int touch_poll_once(app_t *a, kindle_event_t *ev)
     return r;
 }
 
+/* 1 while the background covers must not re-sort the book list: only the
+ * main loop may (a dialog's screen holds row indices into it), and never under
+ * the finger in an Organize shelf view (a tap or a Select checkbox would hit
+ * another book). The held re-sort applies on leaving that view. */
+static int sort_held(const app_t *a, const kl_ui_t *ui)
+{
+    return !ui->want_covers || (a->screen == SCREEN_ORGANIZE && a->org.view == ORG_SHELF);
+}
+
 static kl_in_t app_wait(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms)
 {
     app_t *a = ui->app;
     long long deadline = timeout_ms < 0 ? -1 : mono_ms() + timeout_ms;
     ev->type = KINDLE_EVENT_NONE;
     for (;;) {
+        if (kl_quit_requested)
+            return quit_seen(a);
+        if (ui->want_covers && a->wake_pending)
+            return KL_IN_WAKE; /* a wake that closed a dialog: the main loop rescans */
         if (!a->touch && mono_ms() >= a->touch_retry)
             touch_open(a);
         if (a->touch && a->touch_buffered && touch_poll_once(a, ev) == 1) {
@@ -255,8 +368,13 @@ static kl_in_t app_wait(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms)
             a->clock_min = cur_min;
             return KL_IN_TICK;
         }
+        if (ui->want_covers && a->covers_pending)
+            return KL_IN_COVERS;
         long long now = mono_ms();
         int wait = ms_to_next_minute();
+        a->covers.hold_sort = sort_held(a, ui); /* a held re-sort is no reason to tick */
+        if (covers_busy(&a->covers) && wait > KL_COVER_TICK_MS)
+            wait = KL_COVER_TICK_MS;
         if (deadline >= 0) {
             long long left = deadline - now;
             if (left <= 0)
@@ -275,8 +393,12 @@ static kl_in_t app_wait(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms)
                 wait = r;
         }
 
-        struct pollfd pfd[2];
-        int n = 0, ti = -1, fi = -1;
+        struct pollfd pfd[3];
+        int n = 0, ti = -1, fi = -1, qi = -1;
+        if (g_quit_pipe[0] >= 0) {
+            pfd[n] = (struct pollfd){g_quit_pipe[0], POLLIN, 0};
+            qi = n++;
+        }
         if (a->touch) {
             pfd[n] = (struct pollfd){kindle_touch_fd(a->touch), POLLIN, 0};
             ti = n++;
@@ -288,11 +410,13 @@ static kl_in_t app_wait(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms)
         int rc = poll(pfd, (nfds_t)n, wait);
         if (rc < 0) {
             if (errno == EINTR)
-                continue;
+                continue; /* kl_quit_requested is checked at the top */
             log_msg("poll: %s", strerror(errno));
             usleep(100000);
             continue;
         }
+        if (qi >= 0 && (pfd[qi].revents & POLLIN))
+            quit_pipe_drain();
         if (fi >= 0 && (pfd[fi].revents & POLLIN)) {
             int f = fifo_read(a);
             if (f == 1) {
@@ -300,9 +424,15 @@ static kl_in_t app_wait(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms)
                 ui_draw_sleep(ui);
                 /* Wait for the wake line (or any input) without a deadline. */
                 for (;;) {
-                    struct pollfd w = {a->fifo_fd, POLLIN, 0};
-                    if (poll(&w, 1, 30000) > 0 && fifo_read(a) == 2)
-                        break;
+                    struct pollfd w[2] = {{a->fifo_fd, POLLIN, 0}, {g_quit_pipe[0], POLLIN, 0}};
+                    if (poll(w, g_quit_pipe[0] >= 0 ? 2 : 1, 30000) > 0) {
+                        if (w[1].revents & POLLIN)
+                            quit_pipe_drain();
+                        if (fifo_read(a) == 2)
+                            break;
+                    }
+                    if (kl_quit_requested)
+                        return quit_seen(a);
                     /* Fall back: if powerd died or the suspend aborted
                      * without a wake line, a touch gets us back. */
                     if (a->touch) {
@@ -315,6 +445,7 @@ static kl_in_t app_wait(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms)
             }
             if (f == 2) {
                 log_msg("powerd: wake");
+                a->wake_pending = 1;
                 if (a->touch) { /* drop the wake-up touches */
                     kindle_event_t junk;
                     while (touch_poll_once(a, &junk) == 1) {
@@ -334,6 +465,12 @@ static kl_in_t app_wait(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms)
                 return KL_IN_EVENT;
             }
         }
+        if (rc == 0) { /* no input: background covers */
+            a->covers.hold_sort = sort_held(a, ui);
+            a->covers_pending |= covers_tick(&a->covers, mono_ms());
+            if (ui->want_covers && a->covers_pending)
+                return KL_IN_COVERS;
+        }
     }
 }
 
@@ -350,8 +487,8 @@ static void draw_screen(app_t *a)
     case SCREEN_SETTINGS:
         settings_draw(&a->settings, ui);
         break;
-    case SCREEN_FILES:
-        filemgr_draw(&a->files, ui);
+    case SCREEN_ORGANIZE:
+        organize_draw(&a->org, ui);
         break;
     default:
         break;
@@ -406,6 +543,13 @@ static void show_open_error(app_t *a, const char *path, int rc, int native)
     ui_message(&a->ui, "Cannot open book", msg, 10000);
 }
 
+/* Rescan the library; Organize's rows index into it, so reload them too. */
+static void library_rescan(app_t *a)
+{
+    home_rescan(&a->home);
+    organize_load(&a->org);
+}
+
 /* Run the reader (or KOReader, per format / fallback) on path; the caller redraws afterwards. */
 static void open_file(app_t *a, const char *path)
 {
@@ -422,15 +566,20 @@ static void open_file(app_t *a, const char *path)
         show_open_error(a, path, -1, 0);
         return;
     }
-    ui_notice(&a->ui, "Opening\xe2\x80\xa6", name);
+    ui_notice(&a->ui, "Opening\xe2\x80\xa6", name); /* first: the pause may take 1 s */
+    covers_pause(&a->covers); /* no cover helper while a book is open */
     kindle_fb_wait(a->ui.fb);
     /* Hand the touchscreen to the reader and stop polling while it runs. */
     touch_close(a);
     int rc = native ? reader_launch(reader_bin(), path) : koreader_launch(path);
     log_msg("%s exited: %d", native ? "kindling-reader" : "KOReader", rc);
+    if (kl_quit_requested)
+        app_quit(a); /* SIGTERM while reading: the reader was stopped */
     reopen_display(a); /* a reader that failed early leaves our "Opening" screen */
     fifo_drain(a); /* suspend/wake while reading: we redraw anyway */
     touch_open(a);
+    covers_resume(&a->covers);
+    library_rescan(a); /* books may have been added while reading */
     if (rc != 0)
         show_open_error(a, path, rc, native);
 }
@@ -447,12 +596,8 @@ static void handle_event(app_t *a, const kindle_event_t *ev)
                     a->settings.sub = SET_MAIN;
                     a->settings.loaded = 0;
                 }
-                if (a->screen == SCREEN_FILES)
-                    filemgr_load(&a->files); /* pick up changes made over scp */
-                if (a->screen == SCREEN_HOME && a->files.changed) {
-                    a->files.changed = 0;
-                    a->home.scanned = 0;
-                }
+                if (a->screen == SCREEN_ORGANIZE)
+                    organize_load(&a->org); /* pick up shelves made over scp */
                 ui_flash(ui, kl_nav_button(ui->w, ui->h, nav));
             } else if (a->screen == SCREEN_HOME) {
                 a->home.page = 0; /* tapping Home again: back to page 1 */
@@ -483,13 +628,13 @@ static void handle_event(app_t *a, const kindle_event_t *ev)
         }
         break;
     }
-    case SCREEN_FILES: {
-        kl_action_t act = filemgr_handle(&a->files, ui, ev);
-        if (act.type == KL_ACT_OPEN_FILE) {
-            open_file(a, act.path);
-            filemgr_load(&a->files); /* KOReader may have added .sdr folders */
+    case SCREEN_ORGANIZE: {
+        kl_action_t act = organize_handle(&a->org, ui, ev);
+        if (act.type == KL_ACT_RESCAN) {
+            library_rescan(a);
             redraw(a);
         } else if (act.type == KL_ACT_REDRAW) {
+            organize_load(&a->org); /* rows may have changed while a dialog waited */
             redraw(a);
         }
         break;
@@ -528,12 +673,14 @@ static int load_fonts(kl_ui_t *ui)
         ui->font_l = kindle_font_load(cands[i], 30);
         ui->font_m = kindle_font_load(cands[i], 24);
         ui->font_s = kindle_font_load(cands[i], 19);
+        ui->font_xs = kindle_font_load(cands[i], 14); /* optional */
         if (ui->font_l && ui->font_m && ui->font_s)
             return 0;
         kindle_font_free(ui->font_l);
         kindle_font_free(ui->font_m);
         kindle_font_free(ui->font_s);
-        ui->font_l = ui->font_m = ui->font_s = NULL;
+        kindle_font_free(ui->font_xs);
+        ui->font_l = ui->font_m = ui->font_s = ui->font_xs = NULL;
         log_msg("cannot load font %s", cands[i]);
     }
     return -1;
@@ -544,6 +691,7 @@ static void free_fonts(kl_ui_t *ui)
     kindle_font_free(ui->font_l);
     kindle_font_free(ui->font_m);
     kindle_font_free(ui->font_s);
+    kindle_font_free(ui->font_xs);
 }
 
 /* ---- --render-screens ------------------------------------------------------------ */
@@ -591,15 +739,64 @@ static int render_screens(app_t *a, const char *dir)
     a->screen = SCREEN_HOME;
     draw_screen(a);
     SHOT("home");
-    {
-        kl_list_layout_t l = home_layout(ui);
-        if (kl_page_count(a->home.books.n, kl_list_rows(&l)) > 1) {
-            a->home.page = 1;
+    if (a->home.view.n > KL_GRID_COLS * KL_GRID_ROWS) {
+        a->home.page = 1;
+        draw_screen(a);
+        SHOT("home-page2");
+        a->home.page = 0;
+    }
+    for (int i = 0; i < a->home.ntabs; i++) {
+        if (strcmp(a->home.tabs[i], "One Piece") == 0) {
+            a->home.tab = i + 1;
+            home_refilter(&a->home);
             draw_screen(a);
-            SHOT("home-page2");
-            a->home.page = 0;
+            SHOT("home-shelf");
+            a->home.tab = 0;
+            home_refilter(&a->home);
         }
     }
+    {
+        /* more shelves than one tab page holds: the fixture's three plus
+         * made-up names; "One Piece" selected, its tab page shown */
+        static const char *const many[] = {"Comics", "Detective Stories", "Essays and Letters",
+                                           "History", "Mythology", "One Piece", "Philosophy",
+                                           "Poetry", "Science Fiction", "Travel Writing"};
+        char *names[KL_ARRAY_LEN(many)];
+        memcpy(names, many, sizeof names);
+        char **real = a->home.tabs;
+        int nreal = a->home.ntabs;
+        a->home.tabs = names;
+        a->home.ntabs = (int)KL_ARRAY_LEN(many);
+        a->home.tab = 6; /* "One Piece" */
+        a->home.tab_page = 0;
+        a->home.tab_follow = 1;
+        kl_view_free(&a->home.view);
+        kl_library_filter(&a->home.books, "One Piece", 0, "", &a->home.view);
+        draw_screen(a);
+        SHOT("home-tabs-paged");
+        a->home.tabs = real;
+        a->home.ntabs = nreal;
+        a->home.tab = 0;
+        home_refilter(&a->home);
+    }
+    kl_strlcpy(a->home.query, "zzz", sizeof a->home.query);
+    home_refilter(&a->home);
+    draw_screen(a);
+    SHOT("home-search-nomatch");
+    {
+        /* typing "one": the strip lists the One Piece books; then Done */
+        kindle_kbd_t k;
+        kl_strlcpy(a->home.query, "one", sizeof a->home.query);
+        home_refilter(&a->home);
+        kindle_kbd_init(&k, kl_typing_layout(ui->w, ui->h).kbd, ui->font_m, a->home.query,
+                        sizeof a->home.query - 1, "Done");
+        home_draw_typing(&a->home, ui, &k, 0);
+        SHOT("home-typing");
+        draw_screen(a);
+        SHOT("home-search-results");
+    }
+    a->home.query[0] = '\0';
+    home_refilter(&a->home);
     draw_screen(a);
     show_open_error(a, "/mnt/storage/documents/Example.epub", -1, 0);
     SHOT("koreader-missing");
@@ -609,26 +806,90 @@ static int render_screens(app_t *a, const char *dir)
     draw_screen(a);
     show_open_error(a, "/mnt/storage/documents/Broken.epub", KL_READER_EXIT_OPEN, 1);
     SHOT("reader-open-failed");
-    a->screen = SCREEN_FILES;
+    a->screen = SCREEN_ORGANIZE;
+    a->org.view = ORG_SHELVES;
+    organize_load(&a->org);
     draw_screen(a);
-    SHOT("files-root");
+    SHOT("organize-shelves");
+    a->org.view = ORG_SHELF;
+    kl_strlcpy(a->org.shelf, "Comics", sizeof a->org.shelf);
+    organize_load(&a->org);
+    draw_screen(a);
+    SHOT("organize-shelf");
     {
-        char p[PATH_MAX];
-        kl_snprintf(p, sizeof p, "%s/documents/Comics", kl_storage_root());
-        kl_strlcpy(a->files.cwd, p, sizeof a->files.cwd);
-        filemgr_load(&a->files);
-        draw_screen(a);
-        SHOT("files-subdir");
-        ui_confirm(ui, "Delete",
-                   "Delete \"Krazy Kat 1922.cbr\" (19.1 MB)? This cannot be undone.", "Cancel", "Delete");
-        SHOT("files-delete-confirm");
-        kl_strlcpy(a->files.cwd, kl_storage_root(), sizeof a->files.cwd);
-        filemgr_load(&a->files);
+        char m[512];
+        snprintf(m, sizeof m, "Delete the shelf \xe2\x80\x9c%s\xe2\x80\x9d? Its %d %s to Unshelved. "
+                 "No book is deleted.", a->org.shelf, a->org.rows.n,
+                 a->org.rows.n == 1 ? "book moves" : "books move");
+        ui_confirm(ui, "Delete shelf", m, "Cancel", "Delete");
+        SHOT("organize-delete-shelf-confirm");
     }
+    kl_strlcpy(a->org.shelf, "Science Fiction", sizeof a->org.shelf);
+    organize_load(&a->org);
+    a->org.selecting = 1;
+    for (int i = 0; i < a->org.rows.n && i < 3; i += 2)
+        a->org.sel[i] = 1; /* rows 1 and 3 checked */
+    draw_screen(a);
+    SHOT("organize-select");
+    {
+        /* Select -> Delete: three names (a long one cut), "and 2 more" */
+        char *const sel[] = {
+            "/mnt/storage/documents/Comics/Little Nemo in Slumberland, Volume 1 (1905-1907) - "
+            "The Complete Sunday Pages, Restored Edition.cbz",
+            "/mnt/storage/documents/Comics/Krazy Kat 1922.cbr",
+            "/mnt/storage/documents/One Piece/One Piece 1.cbz",
+            "/mnt/storage/documents/One Piece/One Piece 2.cbz",
+            "/mnt/storage/documents/One Piece/One Piece 3.cbz"};
+        char m[1024];
+        organize_delete_msg(sel, 5, 75431234, m, sizeof m);
+        draw_screen(a);
+        ui_confirm(ui, "Delete books", m, "Cancel", "Delete");
+        SHOT("organize-select-delete-confirm");
+    }
+    a->org.selecting = 0;
+    a->org.view = ORG_SHELVES;
+    a->org.shelf[0] = '\0';
+    organize_load(&a->org);
     a->screen = SCREEN_SETTINGS;
     a->settings.sub = SET_MAIN;
     draw_screen(a);
     SHOT("settings");
+    {
+        /* typographic covers: cover box, no-author cover, thumbnail */
+        kindle_fb_clear(ui->fb, KINDLE_WHITE);
+        kindle_rect_t row = {0, 120, ui->w, KL_COVER_H + 40};
+        kindle_rect_t c0 = kl_grid_cell(row, 3, 1, 0), c1 = kl_grid_cell(row, 3, 1, 1),
+                      c2 = kl_grid_cell(row, 3, 1, 2);
+        ui_typo_cover(ui, kl_tile_cover(c0),
+                      "Little Nemo in Slumberland, Volume 1 - The Complete Sunday Pages",
+                      "Winsor McCay", KL_FMT_EPUB);
+        ui_typo_cover(ui, kl_tile_cover(c1), "The Time Machine", NULL, KL_FMT_MOBI);
+        kindle_rect_t th = {c2.x + (c2.w - KL_THUMB_W) / 2, c2.y + 8, KL_THUMB_W, KL_THUMB_H};
+        ui_typo_cover(ui, th, "Ulysses", "James Joyce", KL_FMT_TXT);
+        th.x -= 60;
+        ui_typo_cover(ui, th, "Dracula", NULL, KL_FMT_EPUB);
+        th.x += 120;
+        ui_typo_cover(ui, th, "Emma", NULL, KL_FMT_MOBI);
+        SHOT("typo-covers");
+    }
+    draw_screen(a);
+    {
+        const char *const labels[] = {"Move to\xe2\x80\xa6", "Rename", "Delete", "Cancel"};
+        ui_choose(ui, "Dracula", "Dracula.epub", labels, 4);
+        SHOT("choose-book");
+    }
+    {
+        const char *const shelves[] = {"Comics", "Science Fiction", "Poetry", "Unshelved"};
+        ui_pick(ui, "Move to shelf", shelves, 4, 1);
+        SHOT("pick-shelf");
+    }
+    {
+        kindle_kbd_t k;
+        kindle_kbd_init(&k, kindle_kbd_area(ui->w, ui->h), ui->font_m, "One Pie", 120, "OK");
+        ui_text_entry_draw(ui, "New shelf", &k, "A shelf or file with that name already exists.");
+        SHOT("entry-new-shelf");
+    }
+    draw_screen(a);
     settings_render_dialog(ui, 0);
     SHOT("settings-usb");
     draw_screen(a);
@@ -677,8 +938,9 @@ int main(int argc, char **argv)
     memset(a, 0, sizeof *a);
     a->fifo_fd = -1;
     a->ui.app = a;
-    home_init(&a->home);
-    filemgr_init(&a->files);
+    covers_init(&a->covers, kl_storage_root(), reader_bin(), render_dir == NULL);
+    home_init(&a->home, &a->covers);
+    organize_init(&a->org, &a->home.books, &a->covers);
     settings_init(&a->settings);
 
     if (load_fonts(&a->ui) < 0) {
@@ -697,8 +959,9 @@ int main(int argc, char **argv)
         a->ui.render_only = 1;
         a->ui.wait = render_wait;
         int rc = render_screens(a, render_dir);
+        covers_free(&a->covers);
         home_free(&a->home);
-        filemgr_free(&a->files);
+        organize_free(&a->org);
         kindle_fb_close(a->ui.fb);
         free_fonts(&a->ui);
         return rc ? 1 : 0;
@@ -713,6 +976,8 @@ int main(int argc, char **argv)
     a->ui.w = kindle_fb_width(a->ui.fb);
     a->ui.h = kindle_fb_height(a->ui.fb);
     a->ui.wait = app_wait;
+    a->ui.reboot = app_reboot;
+    signals_init();
     log_msg("version %s, display %dx%d, storage %s", kl_version(), a->ui.w, a->ui.h,
             kl_storage_root());
 
@@ -733,7 +998,11 @@ int main(int argc, char **argv)
         kindle_event_t ev;
         long long bg = kl_bootgood_wait_ms(&a->boot, mono_ms());
         int timeout = bg < 0 ? -1 : (int)(bg > 3600000 ? 3600000 : bg);
+        a->ui.want_covers = 1;
         kl_in_t in = a->ui.wait(&a->ui, &ev, timeout);
+        a->ui.want_covers = 0;
+        if (kl_quit_requested)
+            app_quit(a);
         kl_bootgood_check(&a->boot, mono_ms());
         switch (in) {
         case KL_IN_EVENT:
@@ -743,8 +1012,25 @@ int main(int argc, char **argv)
             statusbar_update(&a->ui);
             break;
         case KL_IN_WAKE:
+            a->wake_pending = 0;
+            library_rescan(a); /* books may have come in over USB/scp */
             redraw(a);
             break;
+        case KL_IN_COVERS: {
+            int bits = a->covers_pending;
+            a->covers_pending = 0;
+            if (bits & KL_COVERS_RESORTED) {
+                home_refilter(&a->home);
+                organize_load(&a->org); /* row indices went stale */
+                if (a->screen == SCREEN_HOME || a->screen == SCREEN_ORGANIZE)
+                    redraw(a);
+            } else if ((bits & KL_COVERS_TILES) && a->screen == SCREEN_HOME) {
+                home_covers_changed(&a->home, &a->ui);
+            } else if ((bits & KL_COVERS_TILES) && a->screen == SCREEN_ORGANIZE) {
+                organize_covers_changed(&a->org, &a->ui);
+            }
+            break;
+        }
         case KL_IN_TIMEOUT:
             break;
         }

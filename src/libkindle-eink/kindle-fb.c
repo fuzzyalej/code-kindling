@@ -249,6 +249,75 @@ void kindle_fb_rect_outline(kindle_fb_t *fb, kindle_rect_t r, int t, uint8_t gra
     kindle_fb_rect(fb, rgt, gray);
 }
 
+/* Inset of row `row` (0 = top) of an h px tall box with corner radius rad:
+ * how many px at each end of the row lie outside the rounded corners. A pixel
+ * is inside when its centre is within rad of the corner circle's centre. */
+static int round_inset(int row, int h, int rad)
+{
+    int d = row < h - 1 - row ? row : h - 1 - row;
+    if (d >= rad)
+        return 0;
+    /* centre distances in half pixels: dy = 2*rad - (2*d + 1) */
+    long long dy = 2LL * rad - (2LL * d + 1), r2 = 4LL * rad * rad;
+    int in = 0;
+    while (in < rad) {
+        long long dx = 2LL * rad - (2LL * in + 1);
+        if (dx * dx + dy * dy <= r2)
+            break;
+        in++;
+    }
+    return in;
+}
+
+static int clamp_radius(kindle_rect_t r, int rad)
+{
+    if (rad < 0)
+        rad = 0;
+    if (rad > r.w / 2)
+        rad = r.w / 2;
+    if (rad > r.h / 2)
+        rad = r.h / 2;
+    return rad;
+}
+
+void kindle_fb_round_rect(kindle_fb_t *fb, kindle_rect_t r, int rad, uint8_t gray)
+{
+    if (!fb || r.w <= 0 || r.h <= 0)
+        return;
+    rad = clamp_radius(r, rad);
+    for (int row = 0; row < r.h; row++) {
+        int in = round_inset(row, r.h, rad);
+        kindle_fb_hline(fb, r.x + in, r.y + row, r.w - 2 * in, gray);
+    }
+}
+
+void kindle_fb_round_rect_outline(kindle_fb_t *fb, kindle_rect_t r, int rad, int t, uint8_t gray)
+{
+    if (!fb || t <= 0 || r.w <= 0 || r.h <= 0)
+        return;
+    rad = clamp_radius(r, rad);
+    if ((long long)t * 2 >= r.w || (long long)t * 2 >= r.h) {
+        kindle_fb_round_rect(fb, r, rad, gray);
+        return;
+    }
+    /* the hole: r inset by t, with the radius shrunk by t */
+    kindle_rect_t h = {r.x + t, r.y + t, r.w - 2 * t, r.h - 2 * t};
+    int hrad = clamp_radius(h, rad - t);
+    for (int row = 0; row < r.h; row++) {
+        int in = round_inset(row, r.h, rad);
+        int x0 = r.x + in, x1 = r.x + r.w - in;
+        int hrow = row - t;
+        if (hrow < 0 || hrow >= h.h) {
+            kindle_fb_hline(fb, x0, r.y + row, x1 - x0, gray);
+            continue;
+        }
+        int hin = round_inset(hrow, h.h, hrad);
+        int h0 = h.x + hin, h1 = h.x + h.w - hin;
+        kindle_fb_hline(fb, x0, r.y + row, h0 - x0, gray);
+        kindle_fb_hline(fb, h1, r.y + row, x1 - h1, gray);
+    }
+}
+
 void kindle_fb_blit(kindle_fb_t *fb, kindle_rect_t r, const uint8_t *data)
 {
     if (!fb || !data)
