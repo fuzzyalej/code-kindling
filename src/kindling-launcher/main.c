@@ -23,12 +23,6 @@
  * helper is paused while a book is open; the library is rescanned when the
  * book closes.
  *
- * Get Books (getbooks.c) works the same way: while one of its kindling-fetch
- * jobs runs the wait is capped at KL_COVER_TICK_MS and getbooks_tick() polls
- * the jobs after every poll without input; its GB_* bits reach the main loop
- * as KL_IN_FETCH (GB_RESCAN: rescan the library). While a download runs,
- * $KINDLING_ACTIVITY is touched every 30 s so powerd doesn't suspend.
- *
  * SIGTERM (runit's "sv stop"): the handler sets kl_quit_requested and
  * writes a byte to a self-pipe that app_wait polls, so the flag is seen
  * right away; a running reader is stopped (kl_wait_child), the cover helper
@@ -78,9 +72,6 @@ typedef struct {
     kl_usb_edge_t usb_edge;  /* attach on link -> host only (usbfiles.h) */
     home_t home;
     organize_t org;
-    getbooks_t *gb;          /* Get Books screen + its background jobs */
-    int gb_pending;          /* GB_* bits not handled by the main loop yet */
-    long long gb_awake_ms;   /* mono ms of the last keep-awake touch */
     settings_t settings;
     kl_bootgood_t boot;      /* boot-loop counter: "this boot is good" */
 } app_t;
@@ -169,8 +160,6 @@ static void app_quit(app_t *a) __attribute__((noreturn));
 static void app_quit(app_t *a)
 {
     log_msg("SIGTERM: exiting");
-    getbooks_free(a->gb); /* kills its jobs */
-    a->gb = NULL;
     covers_free(&a->covers);
     exit(0);
 }
@@ -393,14 +382,10 @@ static kl_in_t app_wait(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms)
         }
         if (ui->want_covers && a->covers_pending)
             return KL_IN_COVERS;
-        if (ui->want_covers && a->gb_pending)
-            return KL_IN_FETCH;
         long long now = mono_ms();
         int wait = ms_to_next_minute();
         a->covers.hold_sort = sort_held(a, ui); /* a held re-sort is no reason to tick */
         if (covers_busy(&a->covers) && wait > KL_COVER_TICK_MS)
-            wait = KL_COVER_TICK_MS;
-        if (getbooks_busy(a->gb) && wait > KL_COVER_TICK_MS)
             wait = KL_COVER_TICK_MS;
         if (deadline >= 0) {
             long long left = deadline - now;
@@ -492,18 +477,11 @@ static kl_in_t app_wait(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms)
                 return KL_IN_EVENT;
             }
         }
-        if (rc == 0) { /* no input: background covers, Get Books jobs */
+        if (rc == 0) { /* no input: background covers */
             a->covers.hold_sort = sort_held(a, ui);
             a->covers_pending |= covers_tick(&a->covers, mono_ms());
-            a->gb_pending |= getbooks_tick(a->gb);
-            if (getbooks_downloading(a->gb) && mono_ms() - a->gb_awake_ms >= 30000) {
-                touch_activity(); /* keep awake while a book downloads */
-                a->gb_awake_ms = mono_ms();
-            }
             if (ui->want_covers && a->covers_pending)
                 return KL_IN_COVERS;
-            if (ui->want_covers && a->gb_pending)
-                return KL_IN_FETCH;
         }
     }
 }
@@ -523,9 +501,6 @@ static void draw_screen(app_t *a)
         break;
     case SCREEN_ORGANIZE:
         organize_draw(&a->org, ui);
-        break;
-    case SCREEN_GETBOOKS:
-        getbooks_draw(a->gb, ui);
         break;
     default:
         break;
@@ -685,8 +660,6 @@ static void handle_event(app_t *a, const kindle_event_t *ev)
         if (nav >= 0) {
             if (nav == SCREEN_SETTINGS)
                 settings_reset(&a->settings); /* always opens on the main screen */
-            if (nav == SCREEN_GETBOOKS)
-                getbooks_enter(a->gb); /* presets, network state; sends nothing */
             if ((screen_t)nav != a->screen) {
                 a->screen = (screen_t)nav;
                 if (a->screen == SCREEN_ORGANIZE)
@@ -741,32 +714,6 @@ static void handle_event(app_t *a, const kindle_event_t *ev)
         kl_action_t act = settings_handle(&a->settings, ui, ev);
         if (act.type == KL_ACT_REDRAW || act.type == KL_ACT_BACK)
             redraw(a);
-        break;
-    }
-    case SCREEN_GETBOOKS: {
-        kl_action_t act = getbooks_handle(a->gb, ui, ev);
-        switch (act.type) {
-        case KL_ACT_OPEN_FILE:
-            open_file(a, act.path);
-            redraw(a);
-            usb_check(a, 0); /* a computer may have closed the book */
-            break;
-        case KL_ACT_RESCAN:
-            library_rescan(a);
-            redraw(a);
-            break;
-        case KL_ACT_SETTINGS_NETWORK:
-            settings_open_group(&a->settings, SET_G_NETWORK);
-            a->screen = SCREEN_SETTINGS;
-            redraw(a);
-            break;
-        case KL_ACT_REDRAW:
-        case KL_ACT_BACK:
-            redraw(a);
-            break;
-        case KL_ACT_NONE:
-            break;
-        }
         break;
     }
     default:
@@ -1006,15 +953,6 @@ static int render_screens(app_t *a, const char *dir)
     a->org.view = ORG_SHELVES;
     a->org.shelf[0] = '\0';
     organize_load(&a->org);
-    a->screen = SCREEN_GETBOOKS;
-    kindle_fb_clear(ui->fb, KINDLE_WHITE);
-    statusbar_draw(ui);
-    ui_nav(ui, SCREEN_GETBOOKS);
-    {
-        shot_ctx_t sc = {dir, &n, &rc};
-        getbooks_render_shots(a->gb, ui, render_shot, &sc);
-    }
-    a->screen = SCREEN_ORGANIZE;
     {
         /* typographic covers: cover box, no-author cover, thumbnail */
         kindle_fb_clear(ui->fb, KINDLE_WHITE);
@@ -1105,11 +1043,6 @@ int main(int argc, char **argv)
     home_init(&a->home, &a->covers);
     organize_init(&a->org, &a->home.books, &a->covers);
     settings_init(&a->settings);
-    a->gb = getbooks_new(&a->home.books);
-    if (!a->gb) {
-        log_msg("getbooks: out of memory");
-        return 1;
-    }
 
     if (load_fonts(&a->ui) < 0) {
         log_msg("no usable font (set KINDLING_FONT)");
@@ -1127,7 +1060,6 @@ int main(int argc, char **argv)
         a->ui.render_only = 1;
         a->ui.wait = render_wait;
         int rc = render_screens(a, render_dir);
-        getbooks_free(a->gb);
         covers_free(&a->covers);
         home_free(&a->home);
         organize_free(&a->org);
@@ -1207,18 +1139,6 @@ int main(int argc, char **argv)
             } else if ((bits & KL_COVERS_TILES) && a->screen == SCREEN_ORGANIZE) {
                 organize_covers_changed(&a->org, &a->ui);
             }
-            break;
-        }
-        case KL_IN_FETCH: {
-            int bits = a->gb_pending;
-            a->gb_pending = 0;
-            if (bits & GB_RESCAN) {
-                library_rescan(a); /* the new book shows on Home and in Organize */
-                if (a->screen == SCREEN_HOME || a->screen == SCREEN_ORGANIZE)
-                    redraw(a);
-            }
-            if (a->screen == SCREEN_GETBOOKS)
-                getbooks_changed(a->gb, &a->ui, bits);
             break;
         }
         case KL_IN_TIMEOUT:

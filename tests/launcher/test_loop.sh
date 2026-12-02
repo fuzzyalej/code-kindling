@@ -29,10 +29,7 @@
 #      a book opens; a wake and a closed book rescan the library
 #   9. Settings: the fragments in loop.d/*.sh (sorted), one per group stream
 #      (10-groups: the main screen opens and leaves each group); 25-usbfiles: USB
-#      usage and the Connected to computer screen; 60-getbooks: Get Books
-#      (kindling-fetch is tests/launcher/stubs/kindling-fetch, its answers in
-#      $KL_FETCH_DIR)
-#  2c. the Get Books nav button opens its tab
+#      usage and the Connected to computer screen
 #  10. Home order: a book just read (its .pos written) comes first on return
 #
 # Book order (library.h): read books first, then newest file first. The fake
@@ -108,7 +105,6 @@ echo 0 > "$T/reader.rc"
 echo none > "$T/cover.mode"
 mkfifo "$T/touch" "$T/events"
 mkdir "$T/usbfiles" # the kindling-usbfiles stub's state (loop.d/25-usbfiles.sh)
-mkdir "$T/fetch"    # the kindling-fetch stub's answers (loop.d/60-getbooks.sh)
 
 # Writer: keeps the touch FIFO open and turns commands from $T/cmd into
 # input_event structs ("tap X Y" / "long X Y").
@@ -152,16 +148,12 @@ env KINDLING_DEBUG=1 KINDLING_STORAGE="$S" KINDLING_FONT="$HERE/../fonts/DejaVuS
 	KINDLING_MD5SUM=md5sum KINDLING_BOOTLOG="$T/boot.log" KINDLING_SVLOG="$T/svlog" \
 	KINDLING_USB_STATE="$T/usb" KINDLING_DOCIMG_STATE="$T/docimg" \
 	KINDLING_USBFILES="$HERE/stubs/kindling-usbfiles" KL_STUB_USBFILES="$T/usbfiles" \
-	KINDLING_FETCH="$HERE/stubs/kindling-fetch" KL_FETCH_DIR="$T/fetch" \
 	"$BIN" > "$1" 2>&1 &
 LPID=$!
 wait_for 5 grep -q "touch: " "$1"
 }
 start_launcher "$T/log"
 cmd() { echo "$*" > "$T/cmd"; sleep 0.6; }
-# Nav bar (758 px, four buttons of ~190 px): Home, Get Books, Organize, Settings.
-# The old Home (126 990) and Settings (631 992, 672 992) taps still land right.
-HOME_NAV="94 992"; GB_NAV="284 992"; ORG="473 992"; SET_NAV="663 992"
 
 echo "test_loop"
 sleep 2
@@ -245,11 +237,6 @@ check "back on the unfiltered grid: cell 0 opens Alpha" \
 	wait_for 5 sh -c "[ \$(wc -l < '$T/reader.log') -gt $nr ] && tail -n 1 '$T/reader.log' | grep -qx '$S/documents/Alpha.epub'"
 wait_for 3 sh -c "[ \$(grep -c 'kindling-reader exited: 0' '$T/log') -ge 3 ]"
 
-# Get Books: the nav button opens the tab (nothing runs there yet: Task L4).
-cmd tap $GB_NAV
-check "Get Books opens" wait_for 3 grep -q "getbooks: enter" "$T/log"
-cmd tap $HOME_NAV
-
 # A wake rescans; a hung helper is killed before a book opens; a book added
 # while reading shows up once the book closes.
 echo hang > "$T/cover.mode"
@@ -308,7 +295,7 @@ sleep 0.3
 check "the wake rescan found the Organize books, not kindling/" wait_for 3 grep -q "library: 7 books" "$T/log"
 
 # Organize (758x1024). Content = {0, 40, 758, 920} (status 40, nav 64).
-# Nav bar: Organize is the third of four buttons: $ORG = (473, 992).
+# Nav bar middle button: (379, 992).
 # Shelves list: kl_list_layout(content, header 64, pager 64, row 64): row i
 #   centre y = 40 + 64 + 64*i + 32 -> row 0 = (379, 136).
 # Shelf view: header 40..104, kl_org_bar = {0, 104, 758, 64}; its buttons are
@@ -320,7 +307,7 @@ check "the wake rescan found the Organize books, not kindling/" wait_for 3 grep 
 # ui_pick, 2 items: no pager, rows of 64 from 104: row 1 (Unshelved) = (379, 200).
 # Dialogs: kl_dialog_button(1) = {391, 658, 295, 80} -> confirm (538, 698);
 #   a one-button message spans both -> (379, 698).
-SHELF0="379 136"; ROW0="379 208"; BAR_DELETE="379 136"
+ORG="379 992"; SHELF0="379 136"; ROW0="379 208"; BAR_DELETE="379 136"
 CH_MOVE="379 440"; CH_DELETE="379 584"; PICK_UNSHELVED="379 200"
 DLG_OK="538 698"; MSG_OK="379 698"
 cmd tap $ORG
@@ -385,6 +372,7 @@ check "kindling/ books are kept" test -e "$S/kindling/Hidden.epub" -a -e "$S/kin
 # starts and ends on the Settings main screen. Coordinates: the nav bar's
 # Settings button, a group screen's Back button, and row i of the main screen
 # or of a group screen (both have 80 px rows under a 64 px header).
+SET_NAV="631 992"
 SET_BACK="80 72"
 set_xy() { echo "379 $((144 + 80 * $1))"; }
 for f in "$HERE"/loop.d/*.sh; do

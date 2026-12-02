@@ -131,8 +131,8 @@ TEST_FT   = FREETYPE_CFLAGS="$(FREETYPE_CFLAGS)" FREETYPE_LIBS="$(FREETYPE_LIBS)
 $(OUTPUT_DIR)/host/lib/libfreetype.so: | $(BUILDROOT_DIR)/Makefile host-tools
 	$(BR_MAKE) O=$(OUTPUT_DIR) host-freetype
 
-.PHONY: test test-eink test-powerd test-launcher test-splash test-png test-scripts test-fetch
-test: test-eink test-powerd test-launcher test-splash test-png test-scripts test-fetch \
+.PHONY: test test-eink test-powerd test-launcher test-splash test-png test-scripts
+test: test-eink test-powerd test-launcher test-splash test-png test-scripts \
       test-reader \
       test-mupdf-link
 	@echo "=== all host test suites passed ==="
@@ -146,11 +146,6 @@ test-powerd:
 test-launcher: $(TEST_FT_DEP)
 	$(TEST_ENV) $(MAKE) -C $(TOPDIR)/src/kindling-launcher test $(TEST_FT)
 	$(MAKE) -C $(TOPDIR)/src/libkindle-eink clean
-
-# kindling-fetch (Get Books helper): NET=file build, never the network;
-# needs the libexpat headers.
-test-fetch:
-	$(MAKE) -C $(TOPDIR)/src/kindling-fetch test
 
 # kindling-splash needs no FreeType (built-in bitmap font). Renders into
 # memory framebuffers; SPLASH_PREVIEW_DIR=<dir> keeps preview PNGs.

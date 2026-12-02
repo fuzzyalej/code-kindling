@@ -106,9 +106,8 @@ All under `src/`, in C, built by the local Buildroot packages in `package/`.
 | Program | What it is |
 |---|---|
 | `libkindle-eink` | static library: framebuffer, EPDC refresh modes, FreeType text, touch gestures, on-screen keyboard, sleep screens |
-| `kindling-launcher` | Home (cover grid, shelves, search), Organize, Get Books, Settings; the "boot good" check |
+| `kindling-launcher` | Home (cover grid, shelves, search), Organize, Settings; the "boot good" check |
 | `kindling-reader` | the reader, on MuPDF 1.22 (bundled build, static); also the cover, sleep-cover and page-count helpers |
-| `kindling-fetch` | Get Books helper: searches free catalogues and downloads books over HTTPS (libcurl + mbedTLS, expat, jsmn) |
 | `kindling-powerd` | power daemon replacing Amazon's `powerd` |
 | `kindling-splash` | the ASCII boot splash with live boot steps |
 | `scripts/emergency.sh` | the boot switcher; runs on the stock side |
@@ -127,9 +126,8 @@ All under `src/`, in C, built by the local Buildroot packages in `package/`.
    │
    ├─ fork/exec, waits ─▶ kindling-reader BOOK      (same FIFO, files and screen
    │                                                 while a book is open)
-   ├─ background, nice 19 ─▶ kindling-reader --cover BOOK OUTDIR
-   │                                                 (covers + title/author)
-   └─ background job ─▶ kindling-fetch search|browse|get
+   └─ background, nice 19 ─▶ kindling-reader --cover BOOK OUTDIR
+                                                     (covers + title/author)
 ```
 
 - **powerd** writes the status file, applies the frontlight level from the
@@ -146,12 +144,6 @@ All under `src/`, in C, built by the local Buildroot packages in `package/`.
 - **Covers** are made by the reader in helper mode, one book per process, so
   a broken book can only crash the helper. Home shows typographic covers until
   the real ones arrive.
-- **Get Books** runs `kindling-fetch` as a background job, only when the
-  owner searches, browses or taps Get. The helper prints result lines on
-  stdout and ends with an exit code (no network, TLS, disk, …); the launcher
-  parses them. The launcher never links TLS: everything network lives in the
-  helper, so a crash or a hung server costs one job, not the UI. Stop kills
-  the job.
 - **Long work in the reader** (counting pages for a size and typeface, the
   full-screen sleep cover) runs in child processes; a page turn never waits
   for them.
@@ -174,8 +166,6 @@ replaces the whole image. `<storage>` is `/mnt/storage` in Code Kindling
 | `settings.conf` | launcher/powerd/service settings (`KEY=value`) |
 | `reader/` | reader settings (`settings.conf`: `SIZE`, `FACE`, `FULL_EVERY`), positions (`<key>.pos`), page-count caches |
 | `covers/` | cover cache (`<key>.pgm`, `<key>-sleep.pgm`, `index`) |
-| `sources.txt` | Get Books: which sources are on (`<id> on\|off`) |
-| `downloads` | Get Books: one line per saved book (`source`, `id`, `url`, path), so results show On shelf |
 | `last-book` | the last book opened (for the "book cover" sleep screen) |
 | `sleep-slogan` | which graffiti slogan comes next |
 | `wpa_supplicant.conf` | saved WiFi networks |
@@ -197,7 +187,7 @@ positions follow a book when it is renamed or moved.
   `KEY=value` per line, values validated (text values single-quoted).
   Keys: `KINDLING_IDLE_TIMEOUT`, `KINDLING_SSH`, `KINDLING_USB_MODE`
   (`network` default, `files`, `none`), `KINDLING_USB_INET`,
-  `KINDLING_AIRPLANE`, `KINDLING_BOOK_LANGUAGES`, `KINDLING_NTP`, `KINDLING_TZ`,
+  `KINDLING_AIRPLANE`, `KINDLING_NTP`, `KINDLING_TZ`,
   `KINDLING_SLEEP_SCREEN`, `KINDLING_OWNER_NAME`, `_PHONE`, `_EMAIL`,
   `KINDLING_DEVICE_NAME` (sanitised; `/usr/sbin/kindling-devname` prints the
   effective name for runit stage 1's hostname and the usb service's g_ether `iProduct`).
@@ -210,14 +200,6 @@ positions follow a book when it is renamed or moved.
 - Not persisted: the root password (it lives in the image; use
   `authorized_keys`) and anything else written under `/etc`, `/root` or
   `/var` in the image.
-
-## Network
-
-The only traffic is network time (NTP, if on) and what the owner starts in
-Get Books: a search, a list, a download. Nothing is sent at boot, on wake or
-when a tab opens. Every request is HTTPS with the certificate checked
-against the image's CA bundle; a wrong clock therefore shows as a
-certificate error. Details: [src/kindling-fetch/README.md](../src/kindling-fetch/README.md).
 
 ## Books image and USB drive
 

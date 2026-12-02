@@ -15,7 +15,7 @@
 # the Select -> Delete confirmation with the first names, the delete-shelf
 # confirmation), Settings (the main screen, the Boot to stock dialog, each
 # group screen, WiFi, USB file transfer, System information) and the paged
-# text view (first and last page), Get Books. render.d/*.sh add fixtures per group.
+# text view (first and last page). render.d/*.sh add fixtures per group.
 # Needs a font: $KINDLING_FONT, else tests/fonts/DejaVuSans.ttf.
 set -eu
 
@@ -97,12 +97,8 @@ printf 'battery=87\ncharging=1\ncharger_online=1\nfrontlight=40\nstate=awake\nup
 
 FONT=${KINDLING_FONT:-$HERE/../fonts/DejaVuSans.ttf}
 
-# Get Books runs $KINDLING_FETCH only on Search/Browse/Get, never in render
-# mode: the stub is set so nothing real could ever run.
-export KINDLING_FETCH="$HERE/stubs/kindling-fetch"
-
-# Settings and Get Books fixtures and env, one fragment per group stream (they
-# may use $S, $T, $SYS and must `export` what the binary needs).
+# Settings fixtures and env, one fragment per group stream (they may use $S,
+# $T, $SYS and must `export` what the binary needs).
 for f in "$HERE"/render.d/*.sh; do
 	[ -e "$f" ] || continue
 	. "$f"

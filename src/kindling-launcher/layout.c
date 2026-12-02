@@ -387,38 +387,3 @@ kindle_rect_t kl_step_minus(kindle_rect_t row)
     p.x -= 72 + 12;
     return p;
 }
-
-/* ---- Get Books ---- */
-
-kl_gb_layout_t kl_gb_layout(int w, int h)
-{
-    kl_gb_layout_t g;
-    kindle_rect_t c = kl_content_rect(w, h);
-    g.search = R(0, c.y, w, KL_SEARCH_H);
-    g.pager = R(0, c.y + c.h - KL_PAGER_H, w, KL_PAGER_H);
-    int lh = g.pager.y - (c.y + KL_SEARCH_H);
-    g.list = R(0, c.y + KL_SEARCH_H, w, lh > 0 ? lh : 0);
-    return g;
-}
-
-kindle_rect_t kl_gb_row(const kl_gb_layout_t *g, int i)
-{
-    return R(g->list.x, g->list.y + KL_GB_ROW_H * i, g->list.w, KL_GB_ROW_H);
-}
-
-int kl_gb_rows(const kl_gb_layout_t *g)
-{
-    int n = g->list.h / KL_GB_ROW_H;
-    return n > 0 ? n : 1;
-}
-
-kindle_rect_t kl_gb_button(kindle_rect_t row)
-{
-    /* 52 = KL_BTN_H (ui.h): the drawn key; the row is the touch target */
-    return R(row.x + row.w - KL_MARGIN - KL_GB_BTN_W, row.y + (row.h - 52) / 2, KL_GB_BTN_W, 52);
-}
-
-kindle_rect_t kl_gb_search_button(kindle_rect_t s)
-{
-    return R(s.x + s.w - KL_MARGIN - 160, s.y, 160, s.h);
-}

@@ -236,7 +236,7 @@ kindle_rect_t ui_nav_key(const kl_ui_t *ui, int i)
 
 void ui_nav(kl_ui_t *ui, screen_t active)
 {
-    static const char *const labels[SCREEN_COUNT] = {"Home", "Get Books", "Organize", "Settings"};
+    static const char *const labels[SCREEN_COUNT] = {"Home", "Organize", "Settings"};
     ui_tray(ui, kl_nav_rect(ui->w, ui->h));
     /* the screens as keys on the tray, the active one black (the keyboard's
      * pressed look) */

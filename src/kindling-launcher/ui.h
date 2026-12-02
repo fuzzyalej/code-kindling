@@ -30,7 +30,6 @@ typedef enum {
     KL_IN_WAKE,      /* resumed from suspend (or display needs a full redraw) */
     KL_IN_COVERS,    /* background covers changed (only while ui->want_covers) */
     KL_IN_USB,       /* the events FIFO said "usb" (only while ui->want_usb) */
-    KL_IN_FETCH,     /* Get Books jobs changed (only while ui->want_covers) */
 } kl_in_t;
 
 typedef struct kl_ui kl_ui_t;
@@ -248,7 +247,6 @@ typedef enum {
     KL_ACT_BACK,      /* leave the sub-screen */
     KL_ACT_OPEN_FILE, /* open path in the reader */
     KL_ACT_RESCAN,    /* files changed: rescan the library, reload Organize, redraw */
-    KL_ACT_SETTINGS_NETWORK, /* switch to Settings > Network */
 } kl_act_type_t;
 
 typedef struct {
@@ -297,29 +295,6 @@ void organize_delete_msg(char *const *paths, int n, uint64_t total, char *out, s
 /* --render-screens: write the current framebuffer as shot `name`. */
 typedef void (*kl_shot_fn)(kl_ui_t *ui, const char *name, void *ctx);
 
-/* ---- Get Books (getbooks.c) ----------------------------------------------- */
-
-/* Searches free catalogues and downloads books by running $KINDLING_FETCH
- * (kindling-fetch) as kl_job_* background jobs; never runs it on its own
- * (only on Search, a Browse list, Get / Retry). The main loop polls the jobs
- * like the cover scheduler: getbooks_busy caps its wait at KL_COVER_TICK_MS,
- * getbooks_tick runs after every poll without input and its GB_* bits reach
- * the main loop as KL_IN_FETCH. */
-#define GB_ROWS 1     /* getbooks_tick bits: a row's button changed */
-#define GB_LIST 2     /* the list changed (search/browse finished) */
-#define GB_RESCAN 4   /* a book was saved: rescan the library */
-typedef struct getbooks getbooks_t;  /* private to getbooks.c */
-getbooks_t *getbooks_new(kl_booklist_t *books);  /* borrowed list; cleans Downloaded/.part-*; never runs a command */
-void getbooks_free(getbooks_t *g);               /* kills jobs */
-void getbooks_enter(getbooks_t *g);              /* tab opened: first-run presets, network state; no network */
-void getbooks_draw(getbooks_t *g, kl_ui_t *ui);  /* content rect only, no refresh */
-kl_action_t getbooks_handle(getbooks_t *g, kl_ui_t *ui, const kindle_event_t *ev);
-int  getbooks_busy(const getbooks_t *g);         /* a job runs */
-int  getbooks_downloading(const getbooks_t *g);  /* keep-awake */
-int  getbooks_tick(getbooks_t *g);               /* poll jobs (no wait); GB_* bits */
-void getbooks_changed(getbooks_t *g, kl_ui_t *ui, int bits); /* on screen: redraw rows/list, GL16/GC16 */
-void getbooks_render_shots(getbooks_t *g, kl_ui_t *ui, kl_shot_fn shot, void *ctx);
-
 /* ---- settings (settings.c; groups in set_*.c, see setgroup.h) ------------- */
 
 #define SET_GROUP_COUNT 6
@@ -332,7 +307,6 @@ typedef struct {
 
 void settings_init(settings_t *s);   /* callocs each group's state_size; group = -1 */
 void settings_reset(settings_t *s);  /* back to the main screen (nav bar tap) */
-void settings_open_group(settings_t *s, int group); /* enter() + show that group */
 void settings_draw(settings_t *s, kl_ui_t *ui);
 kl_action_t settings_handle(settings_t *s, kl_ui_t *ui, const kindle_event_t *ev);
 /* --render-screens: the main screen, its dialogs and every group's shots. */

@@ -9,7 +9,7 @@
  *   |   rows   (KL_ROW_H each)             |
  *   |   pager  (KL_PAGER_H, optional)      |
  *   +--------------------------------------+  y = h - KL_NAV_H
- *   | [ Home ] [ Get Books ] [ Organize ] [ Settings ] |
+ *   | [ Home ]  [ Organize ]  [ Settings ]    |
  *   +--------------------------------------+  y = h
  *
  * All touch targets are >= 60 px tall.
@@ -26,7 +26,7 @@
 #define KL_PAGER_H 64
 #define KL_MARGIN 16
 
-typedef enum { SCREEN_HOME = 0, SCREEN_GETBOOKS, SCREEN_ORGANIZE, SCREEN_SETTINGS, SCREEN_COUNT } screen_t;
+typedef enum { SCREEN_HOME = 0, SCREEN_ORGANIZE, SCREEN_SETTINGS, SCREEN_COUNT } screen_t;
 
 kindle_rect_t kl_status_rect(int w, int h);
 kindle_rect_t kl_nav_rect(int w, int h);
@@ -142,15 +142,5 @@ int kl_choice_hit(int w, int h, int n, int x, int y); /* i, -1 outside, -2 insid
 /* ---- Organize ---- */
 kindle_rect_t kl_org_bar(kindle_rect_t content); /* action bar under the header */
 kindle_rect_t kl_row_check(kindle_rect_t row);   /* checkbox square at the row's left */
-
-/* ---- Get Books: search row, result rows, pager ---- */
-#define KL_GB_ROW_H 104
-#define KL_GB_BTN_W 200
-typedef struct { kindle_rect_t search, list, pager; } kl_gb_layout_t;
-kl_gb_layout_t kl_gb_layout(int w, int h); /* search {0,40,w,64}; pager {0,h-64-64,w,64}; list between */
-kindle_rect_t kl_gb_row(const kl_gb_layout_t *g, int i);    /* {0, list.y + 104*i, w, 104} */
-int kl_gb_rows(const kl_gb_layout_t *g);                     /* list.h / 104 (7 on 758x1024) */
-kindle_rect_t kl_gb_button(kindle_rect_t row);               /* {w-16-200, row.y+26, 200, 52} */
-kindle_rect_t kl_gb_search_button(kindle_rect_t search);     /* "Search" key, 160 px at the right */
 
 #endif
