@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #define CHECK_EQ_STR(a, b)                                                       \
@@ -320,7 +321,7 @@ static void test_library_scan(void)
     mkd("documents");
     mkfile("documents/Middle.mobi", 5);
     mkd("documents/Book.sdr");
-    mkfile("documents/Book.sdr/meta.txt", 1); /* sidecar skipped */
+    mkfile("documents/Book.sdr/meta.lua", 1); /* *.sdr: a plain folder, no book in it */
     mkd("documents/a");
     mkd("documents/a/b");
     mkd("documents/a/b/c");
@@ -364,7 +365,7 @@ static void test_library_scan(void)
     CHECK(find_book(&l, ".hidden.epub") < 0);
     CHECK(find_book(&l, "rootfs.txt") < 0);
     CHECK(find_book(&l, "x.pdf") < 0);
-    CHECK(find_book(&l, "meta.txt") < 0);
+    CHECK(find_book(&l, "meta.lua") < 0);
     CHECK(find_book(&l, "deep4.txt") < 0);
     CHECK(find_book(&l, "link.epub") < 0);
     CHECK(find_book(&l, "x.txt") < 0);
@@ -448,6 +449,7 @@ static void test_book_display(void)
     kl_library_free(&l);
 }
 
+/* Equal (unopened, same mtime) books: natural order of the displayed title. */
 static void test_library_natural_sort(void)
 {
     kl_booklist_t l = {0};
@@ -462,6 +464,106 @@ static void test_library_natural_sort(void)
     CHECK_EQ_STR(l.v[2].name, "one piece 2.epub");
     CHECK_EQ_STR(l.v[3].name, "One Piece 10.epub");
     kl_library_free(&l);
+}
+
+/* Owner's order (2026-12-02): opened books first, most recently read first;
+ * then the rest, newest file first; ties in natural name order. */
+static void test_book_cmp_order(void)
+{
+    kl_booklist_t l = {0};
+    CHECK_EQ_INT(kl_library_add(&l, "/x/Old unread.epub", "", 1, 100, KL_FMT_EPUB), 0);
+    CHECK_EQ_INT(kl_library_add(&l, "/x/New unread.epub", "", 1, 900, KL_FMT_EPUB), 0);
+    CHECK_EQ_INT(kl_library_add(&l, "/x/Read long ago.epub", "", 1, 50, KL_FMT_EPUB), 0);
+    CHECK_EQ_INT(kl_library_add(&l, "/x/Read today.pdf", "", 1, 10, KL_FMT_PDF), 0);
+    CHECK_EQ_INT(kl_library_add(&l, "/x/Vol 10.cbz", "", 1, 500, KL_FMT_CBZ), 0);
+    CHECK_EQ_INT(kl_library_add(&l, "/x/Vol 2.cbz", "", 1, 500, KL_FMT_CBZ), 0);
+    CHECK_EQ_INT(kl_library_add(&l, "/x/z same.epub", "", 1, 1, KL_FMT_EPUB), 0);
+    CHECK_EQ_INT(kl_library_add(&l, "/x/a same.epub", "", 1, 1, KL_FMT_EPUB), 0);
+    l.v[2].read_at = 1000;
+    l.v[3].read_at = 5000;
+    l.v[6].read_at = l.v[7].read_at = 3000; /* same read time: by name */
+    kl_library_sort(&l);
+    const char *want[] = {"Read today.pdf", "a same.epub", "z same.epub", "Read long ago.epub",
+                          "New unread.epub", "Vol 2.cbz", "Vol 10.cbz", "Old unread.epub"};
+    for (int i = 0; i < 8; i++)
+        CHECK_EQ_STR(l.v[i].name, want[i]);
+    /* opened beats unopened even when the file is much newer */
+    CHECK(kl_book_cmp(&l.v[3], &l.v[4]) < 0);
+    CHECK(kl_book_cmp(&l.v[4], &l.v[3]) > 0);
+    CHECK(kl_book_cmp(&l.v[0], &l.v[0]) == 0);
+    /* a title replaces the file name in the tie break */
+    CHECK_EQ_INT(kl_book_set_meta(&l.v[6], "Aardvark", NULL), 0); /* "Vol 10" */
+    kl_library_sort(&l);
+    CHECK_EQ_STR(l.v[5].name, "Vol 10.cbz");
+    CHECK_EQ_STR(l.v[6].name, "Vol 2.cbz");
+    kl_library_free(&l);
+}
+
+static void set_mtime(const char *rel, long t)
+{
+    char p[PATH_MAX];
+    snprintf(p, sizeof p, "%s/%s", tmproot, rel);
+    struct timeval tv[2] = {{t, 0}, {t, 0}};
+    CHECK_EQ_INT(utimes(p, tv), 0);
+}
+
+/* read_at: the reader's .pos (by key); a "<stem>.sdr" folder counts for nothing. */
+static void test_book_read_at(void)
+{
+    make_tmproot();
+    mkd("kindling");
+    mkd("kindling/reader");
+    mkd("documents");
+    mkfile("documents/pos.epub", 10);
+    mkfile("documents/ko.mobi", 11);
+    mkfile("documents/both.epub", 12);
+    mkfile("documents/none.epub", 13);
+    mkfile("documents/nokey.epub", 14);
+    mkfile("kindling/reader/00000000000000aa.pos", 5);
+    set_mtime("kindling/reader/00000000000000aa.pos", 2000);
+    mkd("documents/ko.sdr");
+    mkfile("documents/ko.sdr/metadata.mobi.lua", 5);
+    set_mtime("documents/ko.sdr/metadata.mobi.lua", 3000);
+    set_mtime("documents/ko.sdr", 1500);
+    set_mtime("documents/ko.mobi", 300); /* unread: newest file first */
+    set_mtime("documents/nokey.epub", 200);
+    set_mtime("documents/none.epub", 100);
+    mkfile("kindling/reader/00000000000000bb.pos", 5);
+    set_mtime("kindling/reader/00000000000000bb.pos", 4000);
+    mkd("documents/both.sdr");
+    set_mtime("documents/both.sdr", 3500);
+    mkd("documents/nokey.sdr");
+    set_mtime("documents/nokey.sdr", 1200);
+    mkfile("kindling/reader/00000000000000cc.pos", 5); /* nobody's */
+
+    kl_booklist_t l = {0};
+    CHECK_EQ_INT(kl_library_scan(tmproot, &l), 5);
+    for (int i = 0; i < l.n; i++) {
+        CHECK(l.v[i].read_at == 0); /* the scan knows no keys */
+        if (strcmp(l.v[i].name, "pos.epub") == 0)
+            kl_strlcpy(l.v[i].key, "00000000000000aa", sizeof l.v[i].key);
+        else if (strcmp(l.v[i].name, "both.epub") == 0)
+            kl_strlcpy(l.v[i].key, "00000000000000bb", sizeof l.v[i].key);
+        else if (strcmp(l.v[i].name, "none.epub") == 0)
+            kl_strlcpy(l.v[i].key, "00000000000000dd", sizeof l.v[i].key);
+    }
+    kl_library_recency(&l, tmproot);
+    kl_library_sort(&l);
+    CHECK_EQ_INT(l.n, 5);
+    if (l.n == 5) {
+        CHECK_EQ_STR(l.v[0].name, "both.epub"); /* its .pos (4000), not the .sdr */
+        CHECK(l.v[0].read_at == 4000);
+        CHECK_EQ_STR(l.v[1].name, "pos.epub");
+        CHECK(l.v[1].read_at == 2000);
+        CHECK_EQ_STR(l.v[2].name, "ko.mobi"); /* .sdr ignored: unread */
+        CHECK(l.v[2].read_at == 0);
+        CHECK_EQ_STR(l.v[3].name, "nokey.epub");
+        CHECK(l.v[3].read_at == 0);
+        CHECK_EQ_STR(l.v[4].name, "none.epub");
+        CHECK(l.v[4].read_at == 0);
+    }
+    kl_library_free(&l);
+    remove_tmproot();
 }
 
 static void make_shelf_tree(void)
@@ -485,11 +587,13 @@ static void test_library_shelves_scan(void)
     kl_booklist_t l = {0};
     CHECK_EQ_INT(kl_library_scan(tmproot, &l), 4);
     kl_shelves_t s;
-    CHECK_EQ_INT(kl_shelves_load(tmproot, &l, &s), 2);
+    CHECK_EQ_INT(kl_shelves_load(tmproot, &l, &s), 3); /* x.sdr is a shelf like any folder */
     CHECK_EQ_STR(s.name[0], "Empty");
     CHECK_EQ_INT(s.count[0], 0);
     CHECK_EQ_STR(s.name[1], "Strategy");
     CHECK_EQ_INT(s.count[1], 2);
+    CHECK_EQ_STR(s.name[2], "x.sdr");
+    CHECK_EQ_INT(s.count[2], 0);
     CHECK_EQ_INT(s.unshelved, 2);
     int b = find_book(&l, "b.epub");
     CHECK(b >= 0 && l.v[b].shelf);
@@ -815,6 +919,51 @@ static void test_nav_labels_count(void)
     CHECK_EQ_INT(SCREEN_ORGANIZE, 1);
 }
 
+static int rect_eq(kindle_rect_t a, kindle_rect_t b)
+{
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
+static void test_set_main_layout(void)
+{
+    CHECK(rect_eq(kl_set_main_row(758, 1024, 0), (kindle_rect_t){0, 104, 758, 80}));
+    CHECK(rect_eq(kl_set_main_row(758, 1024, 5), (kindle_rect_t){0, 504, 758, 80}));
+    kindle_rect_t b0 = kl_set_main_button(758, 1024, 0), b1 = kl_set_main_button(758, 1024, 1);
+    CHECK(b0.y == 888 && b0.h == 64 && b0.x == 16 && b1.x + b1.w == 742 && b0.x + b0.w < b1.x);
+    CHECK_EQ_INT(kl_set_main_hit(758, 1024, 379, 144), 0);
+    CHECK_EQ_INT(kl_set_main_hit(758, 1024, 379, 544), 5);
+    CHECK_EQ_INT(kl_set_main_hit(758, 1024, 100, 920), 6);
+    CHECK_EQ_INT(kl_set_main_hit(758, 1024, 600, 920), 7);
+    CHECK_EQ_INT(kl_set_main_hit(758, 1024, 379, 700), -1);
+    CHECK_EQ_INT(kl_set_main_hit(758, 1024, 379, 80), -1); /* header */
+    CHECK_EQ_INT(kl_set_main_hit(758, 1024, 379, 990), -1); /* nav bar */
+}
+
+static void test_steppers(void)
+{
+    kindle_rect_t r = {0, 104, 758, 80};
+    CHECK(rect_eq(kl_step_plus(r), (kindle_rect_t){670, 112, 72, 64}));
+    CHECK(rect_eq(kl_step_minus(r), (kindle_rect_t){586, 112, 72, 64}));
+}
+
+static void test_swipe_dir(void)
+{
+    kindle_event_t ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = KINDLE_EVENT_SWIPE;
+    ev.swipe.dir = KINDLE_SWIPE_LEFT;
+    CHECK_EQ_INT(kl_swipe_dir(&ev), 1);
+    ev.swipe.dir = KINDLE_SWIPE_RIGHT;
+    CHECK_EQ_INT(kl_swipe_dir(&ev), -1);
+    ev.swipe.dir = KINDLE_SWIPE_UP;
+    CHECK_EQ_INT(kl_swipe_dir(&ev), 0);
+    ev.swipe.dir = KINDLE_SWIPE_DOWN;
+    CHECK_EQ_INT(kl_swipe_dir(&ev), 0);
+    ev.type = KINDLE_EVENT_TAP;
+    ev.tap.x = ev.tap.y = 10;
+    CHECK_EQ_INT(kl_swipe_dir(&ev), 0);
+}
+
 int main(void)
 {
     printf("test_launcher\n");
@@ -834,6 +983,8 @@ int main(void)
     RUN(test_shelf_of);
     RUN(test_book_display);
     RUN(test_library_natural_sort);
+    RUN(test_book_cmp_order);
+    RUN(test_book_read_at);
     RUN(test_library_shelves_scan);
     RUN(test_library_filter);
     RUN(test_nav_hit);
@@ -850,5 +1001,8 @@ int main(void)
     RUN(test_icontains);
     RUN(test_book_key_shared);
     RUN(test_meta_roundtrip);
+    RUN(test_set_main_layout);
+    RUN(test_steppers);
+    RUN(test_swipe_dir);
     return TEST_SUMMARY("test_launcher");
 }

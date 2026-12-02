@@ -61,9 +61,8 @@
  * Idle timer is reset by (a) any event from any opened input device (touch
  * screen, keys) and (b) any change of this file's mtime (or its appearance /
  * disappearance). The launcher simply `touch`es it (utimensat) whenever the
- * user interacts in a way powerd cannot see (e.g. KOReader running its own
- * input loop is still seen via the touch device, but long-running
- * "keep awake" tasks can touch it periodically). Contents are ignored.
+ * user interacts in a way powerd cannot see (e.g. long-running "keep awake"
+ * tasks can touch it periodically). Contents are ignored.
  *
  * ===========================================================================
  * Environment
@@ -128,7 +127,7 @@
 
 #define BATTERY_DIR "/sys/class/power_supply/max77696-battery"
 #define CHARGER_DIR "/sys/class/power_supply/max77696-charger"
-/* Lab126 "wario" platform driver (used by KOReader on PW2) - fallback only. */
+/* Lab126 "wario" platform driver (PW2) - fallback only. */
 #define WARIO_CAPACITY "/sys/devices/system/wario_battery/wario_battery0/battery_capacity"
 #define BL_PLATFORM \
 	"/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-bl.0/backlight/max77696-bl"

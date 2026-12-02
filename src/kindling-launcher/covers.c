@@ -215,6 +215,11 @@ static int set_result(kl_covers_t *c, const char *path, uint64_t size, int64_t m
     const char *t = e ? e->title : title, *a = e ? e->author : author;
     if (!same_str(b->title, t))
         c->titles_changed = 1;
+    int64_t r = kl_book_read_at(b, c->root); /* the key finds its .pos now */
+    if (r != b->read_at) {
+        b->read_at = r;
+        c->titles_changed = 1;
+    }
     kl_book_set_meta(b, t, a);
     b->cover = state == 'c' ? KL_COVER_READY : KL_COVER_NONE;
     b->cover_dirty = 1;
@@ -283,9 +288,13 @@ void covers_attach(kl_covers_t *c, kl_booklist_t *list)
                 b->cover = KL_COVER_QUEUED; /* cover file gone: make it again */
             b->cover_dirty = 1;
         }
+        /* The book just closed: its key is known even if never indexed. */
+        if (!b->key[0] && c->opened_key[0] && strcmp(b->path, c->opened) == 0)
+            kl_strlcpy(b->key, c->opened_key, sizeof b->key);
     }
+    kl_library_recency(list, c->root);
     kl_library_sort(list);
-    c->titles_changed = 0; /* sorted with every title known now */
+    c->titles_changed = 0; /* sorted with every title and read time known now */
     lookup_build(c);
     if (!c->dir[0])
         return;
@@ -294,6 +303,15 @@ void covers_attach(kl_covers_t *c, kl_booklist_t *list)
         int done = b->cover == KL_COVER_READY || b->cover == KL_COVER_NONE;
         if (!b->key[0] || (reader_handles(b->fmt) && !done))
             queue_ins(c, c->nq, b->path);
+    }
+}
+
+void covers_opened(kl_covers_t *c, const char *path, const char key[17])
+{
+    c->opened[0] = c->opened_key[0] = '\0';
+    if (path && key && key_ok(key) && strlen(path) < sizeof c->opened) {
+        kl_strlcpy(c->opened, path, sizeof c->opened);
+        kl_strlcpy(c->opened_key, key, sizeof c->opened_key);
     }
 }
 
@@ -565,7 +583,9 @@ static void prune(kl_covers_t *c)
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         char key[17];
-        if (strlen(e->d_name) < 18 || e->d_name[16] != '.')
+        /* <key>.<ext>, and the reader's full-screen sleep cover <key>-sleep.pgm */
+        if (strlen(e->d_name) < 18 ||
+            (e->d_name[16] != '.' && strcmp(e->d_name + 16, "-sleep.pgm") != 0))
             continue;
         memcpy(key, e->d_name, 16);
         key[16] = '\0';
@@ -820,6 +840,8 @@ int covers_forget_key(kl_covers_t *c, const char *path, const char *key)
         rc |= unlink_quiet(f);
     if (cache_file(c, key, "meta", f, sizeof f) == 0)
         rc |= unlink_quiet(f);
+    if (c->dir[0] && kl_snprintf(f, sizeof f, "%s/%s-sleep.pgm", c->dir, key) == 0)
+        rc |= unlink_quiet(f); /* the reader's full-screen sleep cover */
     /* With a truncated list a copy beyond the cap may share the reading
      * position: keep it. */
     char rd[PATH_MAX];

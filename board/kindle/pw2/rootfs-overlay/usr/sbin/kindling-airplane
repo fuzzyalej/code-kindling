@@ -1,0 +1,33 @@
+#!/bin/sh
+# kindling-airplane on|off — apply Airplane mode (Settings > Network).
+#
+# The launcher saves KINDLING_AIRPLANE=1|0 in settings.conf first, then runs
+# this. The WiFi run scripts (/etc/sv/{wpa_supplicant,wpa_actions,udhcpc}/run)
+# read the same setting at every start, so the choice survives a reboot.
+#
+#   on:  sv down udhcpc, wpa_actions, wpa_supplicant (dependants first),
+#        wlan0 down, unload ath6kl_sdio (the radio off saves power)
+#   off: sv up wpa_supplicant (its run script loads the driver again),
+#        wpa_actions, udhcpc
+# Always exits 0 for on/off (each step is best effort); 2 on a bad argument.
+case ${1-} in
+on)
+	for s in udhcpc wpa_actions wpa_supplicant; do
+		sv down /etc/sv/$s
+	done
+	ifconfig wlan0 down 2>/dev/null
+	# give wpa_supplicant a moment to let go of the interface
+	sleep 1
+	rmmod ath6kl_sdio 2>/dev/null || echo "kindling-airplane: ath6kl_sdio not unloaded"
+	;;
+off)
+	for s in wpa_supplicant wpa_actions udhcpc; do
+		sv up /etc/sv/$s
+	done
+	;;
+*)
+	echo "usage: kindling-airplane on|off" >&2
+	exit 2
+	;;
+esac
+exit 0

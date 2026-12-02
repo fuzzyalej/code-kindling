@@ -46,8 +46,10 @@ endif
 
 PREFIX ?= /usr
 BIN    := kindling-reader
-SRCS   := main.c style.c store.c policy.c events.c coverfmt.c doc.c paginate.c cover.c view.c fonts.c menu.c toc.c
-OBJS   := $(SRCS:.c=.o) util.o
+SRCS   := main.c style.c store.c policy.c events.c coverfmt.c doc.c paginate.c cover.c view.c fonts.c menu.c light.c toc.c
+# Shared with the launcher: util.c, and the sleep screen (sleepprefs.c,
+# sleepscreen.c) so suspend while reading shows the same screen.
+OBJS   := $(SRCS:.c=.o) util.o sleepprefs.o sleepscreen.o
 HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h
 
 .PHONY: all lib clean install test sanitize render
@@ -67,6 +69,13 @@ $(BIN): $(OBJS) lib
 
 # Shared helpers live in the launcher's source directory.
 util.o: $(LAUNCHER)/util.c $(wildcard $(LAUNCHER)/util.h)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+
+sleepprefs.o: $(LAUNCHER)/sleepprefs.c $(LAUNCHER)/sleepprefs.h $(LAUNCHER)/util.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+
+sleepscreen.o: $(LAUNCHER)/sleepscreen.c $(LAUNCHER)/sleepscreen.h $(LAUNCHER)/sleepprefs.h \
+	    $(LIBDIR)/include/kindle-eink.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 install: $(BIN)

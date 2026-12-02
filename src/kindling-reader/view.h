@@ -62,9 +62,12 @@ typedef struct rd_view {
     char title[256];
     rd_mode_t mode;
     rd_menu_layout_t menu; /* RD_MODE_MENU */
+    int light;             /* RD_MODE_MENU: frontlight 0..100, -1 unknown (light.h) */
     int toc_page;          /* RD_MODE_TOC */
     pid_t helper;    /* page-count helper (paginate.h), 0 if none */
     int pages_tried; /* a helper ran (or could not start) for this view */
+    pid_t sleep_helper; /* sleep-cover helper (cover.h --sleep-cover), 0 if none */
+    int sleep_tried;    /* checked (and maybe started) for this view */
     int w, h;
     int renders;     /* rd_doc_render calls so far (tests) */
     int prerendered; /* rd_view_idle done for loc */
@@ -128,7 +131,11 @@ int rd_view_idle_pending(const rd_view_t *v);
  * that size; at most one attempt per opened view (a restyle reopens the
  * view: a new attempt for the new key). */
 /* Start the helper if wanted, once the page is shown and the next page is
- * prerendered (!rd_view_idle_pending). */
+ * prerendered (!rd_view_idle_pending). Then, with no page-count helper
+ * wanted or running, once per view: the sleep-cover helper
+ * (`--sleep-cover BOOK <kindling>/covers`, rd_helper_start: "sleep-cover:
+ * started") if the book has a key, <kindling> (= $KINDLING_STORAGE/kindling)
+ * exists and covers/<key>-sleep.pgm does not (covers/ is created). */
 void rd_view_pages_start(rd_view_t *v);
 /* Reap a finished helper: on success reload the cache (have_pages: exact
  * label and progress mark from the next draw; "pages: total N"; with draw
@@ -137,7 +144,10 @@ void rd_view_pages_start(rd_view_t *v);
  * draw = 0 (suspended: the sleep screen is up) touches neither fb nor
  * panel; the wake redraw shows the new numbers. No-op without a helper. */
 void rd_view_pages_poll(rd_view_t *v, int draw);
-/* Kill and reap a running helper (no-op without one). */
+/* Also reaps a finished sleep-cover helper: "sleep-cover: done" (exit 0) or
+ * "sleep-cover: failed". */
+/* Kill and reap running helpers, both kinds (no-op without one;
+ * "sleep-cover: cancelled"). */
 void rd_view_pages_cancel(rd_view_t *v);
 
 /* Cancel the helper (rd_view_pages_cancel), save the position, free
@@ -168,7 +178,11 @@ void rd_view_menu_close(rd_view_t *v);
  * and chfrac), save the settings only once that worked, then page + menu in
  * one GC16. If the reopen fails: reopen with the old settings (nothing
  * saved; page + old menu, GC16); if that fails too: an error screen (GC16),
- * v closed, v->error set, RD_VIEW_EXIT. Contents -> the contents screen. */
+ * v closed, v->error set, RD_VIEW_EXIT. Contents -> the contents screen.
+ * Light −/+/bar: rd_light_set the new level (menu.h rd_menu_light_level;
+ * the menu reads the level with rd_light_get when it opens), then only the
+ * light row is redrawn, DU ("light: N" in the log; a failed write is logged
+ * and the row stays). */
 rd_view_result_t rd_view_menu_tap(rd_view_t *v, int x, int y);
 /* Contents screen at the page holding the current entry; GC16. */
 void rd_view_toc_open(rd_view_t *v);

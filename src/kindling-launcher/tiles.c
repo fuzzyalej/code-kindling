@@ -8,6 +8,7 @@
 #include <string.h>
 
 #define TYPO_PAD 10
+#define COVER_RADIUS 4 /* a typographic cover: a card with softened corners */
 
 /* Greedy word wrap of text into centred lines of font f inside w; at most
  * max_lines, the last one holding the rest (so ui_text_in cuts it with an
@@ -88,7 +89,7 @@ void ui_typo_cover(kl_ui_t *ui, kindle_rect_t r, const char *title, const char *
                    kl_format_t fmt)
 {
     kindle_fb_rect(ui->fb, r, KINDLE_WHITE);
-    kindle_fb_rect_outline(ui->fb, r, 2, KINDLE_BLACK);
+    kindle_fb_round_rect_outline(ui->fb, r, COVER_RADIUS, 2, KINDLE_BLACK);
     const char *label = kl_format_label(fmt);
     int thumb = r.h < KL_COVER_H;
     kindle_font_t *lf = thumb && ui->font_xs ? ui->font_xs : ui->font_s;

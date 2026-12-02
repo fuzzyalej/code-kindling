@@ -38,7 +38,7 @@ static const struct {
     [KINDLE_REFRESH_GL16] = {WAVEFORM_MODE_GL16, 0},
     [KINDLE_REFRESH_AUTO] = {WAVEFORM_MODE_AUTO, 0},
     [KINDLE_REFRESH_GC16_FAST] = {WAVEFORM_MODE_GC16_FAST, 0},
-    /* KOReader: "REAGL updates (almost) always need to be full" */
+    /* koreader-base: "REAGL updates (almost) always need to be full" */
     [KINDLE_REFRESH_REAGL] = {WAVEFORM_MODE_REAGL, 1},
     [KINDLE_REFRESH_REAGLD] = {WAVEFORM_MODE_REAGLD, 1},
 };

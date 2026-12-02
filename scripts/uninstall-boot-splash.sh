@@ -48,7 +48,7 @@ root=ro
 dir=1
 cur=0123456789abcdef0123456789abcdef
 bak=$AMAZON_SPLASH_MD5
-tmp=0")" || die "cannot reach $(target) (USBNetwork up? see docs/BUILD.md)"
+tmp=0")" || die "cannot reach $(target) (USBNetwork up? see docs/INSTALL.md)"
 [ "$(fact stock)" = 1 ] ||
     die "$(target) is not running stock (no /etc/upstart/system_setup.conf). From Code Kindling's shell use the commands in docs/RECOVERY.md inside 'chroot /proc/1/root'"
 [ "$(fact ota)" = 0 ] || die "an OTA update is running on the device; try again later"

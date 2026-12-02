@@ -1,0 +1,51 @@
+#!/bin/sh
+# kindling-setting NAME [DEFAULT] — print one value of Code Kindling's
+# settings file, for run scripts that must never source it.
+#
+#   file: ${KINDLING_SETTINGS:-/mnt/storage/kindling/settings.conf}
+#         (written only by kindling-launcher: KEY=word or KEY='quoted',
+#          with ' written as '\'')
+#
+# Prints the value of the first NAME= line (an "export " prefix is allowed),
+# single quotes removed, but only if the result is made of
+# [A-Za-z0-9_.,:+<>/-] (an empty value too); otherwise, or when NAME or the
+# file is missing, prints DEFAULT. The value is never evaluated: no eval, no
+# ".", no command substitution of it. Always exits 0.
+name=${1-}
+def=${2-}
+file=${KINDLING_SETTINGS:-/mnt/storage/kindling/settings.conf}
+
+out() { printf '%s\n' "$1"; exit 0; }
+
+case $name in
+'' | [0-9]* | *[!A-Za-z0-9_]*) out "$def" ;;
+esac
+[ -r "$file" ] || out "$def"
+
+# NAME is [A-Za-z0-9_] only, so it is safe inside the sed expression.
+found=$(sed -n -e "s/^[ 	]*\(export[ 	][ 	]*\)\{0,1\}$name=/=/p" "$file" | head -n 1)
+[ -n "$found" ] || out "$def"
+raw=${found#=}
+raw=${raw%"$(printf '\r')"}
+# trailing blanks
+while :; do
+	case $raw in
+	*' ' | *'	') raw=${raw%?} ;;
+	*) break ;;
+	esac
+done
+
+case $raw in
+*\\*) out "$def" ;;            # '\'' (an escaped quote) or any backslash
+\'*\')
+	# 'a''b' -> ab; a lone ' left inside means unbalanced quoting
+	v=$(printf '%s' "$raw" | tr -d "'") ;;
+\'* | *\') out "$def" ;;
+*) v=$raw ;;
+esac
+
+bad='*[!A-Za-z0-9_.,:+<>/-]*'
+case $v in
+$bad) out "$def" ;;
+esac
+out "$v"

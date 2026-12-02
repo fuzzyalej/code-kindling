@@ -114,7 +114,7 @@ RECOVERY (no soldering needed; see docs/RECOVERY.md):
     Hold power ~20s to force a reboot each time.
   * Faster: hold power 20s, boot with USB PLUGGED IN (stock should skip the switch while
     /mnt/us is exported), delete kindling/boot.flag from the USB drive, eject, reboot.
-  * From Code Kindling SSH:  rm /mnt/storage/kindling/boot.flag && reboot -f
+  * From Code Kindling SSH:  rm /mnt/storage/kindling/boot.flag && reboot
   * Stock rootfs broken: 'idme --postmode diags' + reboot -> diags (p2), then
     dd if=/mnt/us/kindling/stock-backup.img of=/dev/mmcblk0p1 bs=1M
 EOF

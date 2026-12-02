@@ -9,7 +9,6 @@
  *   KINDLING_EVENTS      powerd events FIFO           (/run/kindling-events)
  *   KINDLING_ACTIVITY    powerd activity file         (/run/kindling-activity)
  *   KINDLING_FONT        UI font (TTF)
- *   KINDLING_KOREADER    KOReader directory           (/opt/koreader)
  *   KINDLING_WPA_CONF    wpa_supplicant.conf          (<storage>/kindling/wpa_supplicant.conf,
  *                                                     see kl_wpa_conf_path())
  *   KINDLING_RELEASE     release stamp                (/etc/kindling-release)
@@ -51,5 +50,6 @@ const char *kl_sys_path(char *buf, size_t n, const char *path);
 
 #define KL_DEFAULT_FONT "/usr/share/kindling/fonts/DejaVuSans.ttf"
 #define KL_FALLBACK_FONT "/usr/share/fonts/dejavu/DejaVuSans.ttf"
+#define KL_MONO_FONT "/usr/share/fonts/dejavu/DejaVuSansMono.ttf" /* text view, mono */
 
 #endif

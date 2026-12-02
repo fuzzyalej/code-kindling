@@ -1,0 +1,182 @@
+                  ==[ Code Kindling ]==
+
+        Credits // 0x01 file, 0x01 fire, 0x01 author
+
+|=--------------------------------------------------------=|
+|=-------------=[ C O D E   K I N D L I N G ]=------------=|
+|=--------------------------------------------------------=|
+|=-----=[ a custom Linux for the Kindle Paperwhite 2 ]=---=|
+|=--------------------------------------------------------=|
+|=-------------------=[ fuzzyalej ]=----------------------=|
+|=--------------------------------------------------------=|
+
+                                                     )
+   __________  ____  ______                         ( \  )
+  / ____/ __ \/ __ \/ ____/                        ) )( (
+ / /   / / / / / / / __/                          ( (  ) )
+/ /___/ /_/ / /_/ / /___                           \_)(_/
+\____/\____/_____/_____/                         .--------.
+                                                 | .----. |
+    __ __ _____   ______  __    _____   ________ | |~~~~| |
+   / //_//  _/ | / / __ \/ /   /  _/ | / / ____/ | |~~~ | |
+  / ,<   / //  |/ / / / / /    / //  |/ / / __   | |~~~~| |
+ / /| |_/ // /|  / /_/ / /____/ // /|  / /_/ /   | '----' |
+/_/ |_/___/_/ |_/_____/_____/___/_/ |_/\____/    '--[__]--'
+
+             ...a small fire, lit from the inside.
+
+--[ Contents
+
+  0x01 - Intro
+  0x02 - The Kindling
+  0x03 - -=[ Greetz ]=-
+           .1 System    .2 Network   .3 Reading
+           .4 Fonts
+  0x04 - EOF
+--[ 0x01 - Intro
+
+  Code Kindling is a custom Linux system for the Kindle
+  Paperwhite 2. Made by fuzzyalej.
+
+  The rest of this system is made of open-source projects
+  by many other people. Thank you. Each one keeps its own
+  license; the full license texts come with each project's
+  source code.
+
+
+--[ 0x02 - The Kindling
+
+  [+] Code Kindling
+      the launcher, the reader, powerd, the splash screen,
+      the boot switcher and the e-ink library
+      (libkindle-eink)
+  License: MIT
+
+
+--[ 0x03 - -=[ Greetz ]=-
+
+  Shouts to the giants whose shoulders this stands on:
+
+---[ 0x03.1 - System
+
+  [+] Linux 3.0.35-lab126
+      the kernel and its modules
+  License: GPL-2.0
+
+  [+] Buildroot 2024.02.13
+      builds the whole system image
+  License: GPL-2.0+
+
+  [+] glibc 2.38
+      the C library
+  License: LGPL-2.1+ (library), GPL-2.0+ (programs),
+           BSD-3-Clause, MIT
+
+  [+] GCC 12.4 runtime (libgcc, libstdc++)
+  License: GPL-3.0 with the GCC Runtime Library Exception
+
+  [+] BusyBox 1.36.1
+      the shell and the small Unix tools
+  License: GPL-2.0
+
+  [+] runit 2.1.2
+      starts and watches the services
+  License: BSD-3-Clause
+
+
+---[ 0x03.2 - Network
+
+  [+] Dropbear 2024.85
+      SSH server
+  License: MIT, BSD-2-Clause, Public domain, Unlicense,
+           WTFPL
+
+  [+] gesftpserver 2 (Green End SFTP Server)
+      SFTP for file transfer
+  License: GPL-2.0+
+
+  [+] wpa_supplicant 2.10
+      WiFi
+  License: BSD-3-Clause
+
+  [+] libnl 3.9.0
+      netlink library used by wpa_supplicant
+  License: LGPL-2.1+
+
+---[ 0x03.3 - Reading
+
+  [+] FreeType 2.13.3
+      draws the text
+  License: FTL (FreeType License) or GPL-2.0+
+
+  [+] MuPDF 1.22.0
+      opens EPUB, PDF, CBZ, FB2 and XPS in the reader; the
+      reader program, which links it, is therefore under
+      the AGPL as a whole
+  License: AGPL-3.0+
+
+  Libraries built into MuPDF:
+
+  [+] HarfBuzz - text shaping
+  License: MIT
+
+  [+] jbig2dec - JBIG2 images
+  License: AGPL-3.0+
+
+  [+] Little CMS (lcms2mt) - color management
+  License: MIT
+
+  [+] libjpeg (Independent JPEG Group) - JPEG images
+  License: IJG (BSD-like)
+
+  [+] OpenJPEG - JPEG 2000 images
+  License: BSD-2-Clause
+
+  [+] zlib - compression
+  License: Zlib
+
+  [+] Gumbo - HTML parsing
+  License: Apache-2.0
+
+  [+] extract - document text extraction
+  License: AGPL-3.0+
+
+---[ 0x03.4 - Fonts
+
+  [+] DejaVu Sans 2.37
+      the launcher's font; DejaVu Sans Mono Bold is the
+      source of the built-in cell font of the splash
+      screen and libkindle-eink; DejaVu Sans Mono draws
+      this very page
+  License: Bitstream-Vera (DejaVu changes in the public
+           domain)
+
+  [+] Literata 3.103
+      the reader's book font
+  License: OFL-1.1
+
+  [+] Inter 4.1
+      the reader's menus
+  License: OFL-1.1
+
+  [+] Nimbus (URW base 35)
+      MuPDF's built-in PDF fonts
+  License: OFL-1.1
+
+  [+] Charis SIL
+      MuPDF's built-in serif font
+  License: OFL-1.1
+
+
+
+
+
+
+
+--[ 0x04 - EOF
+
+  Keep the fire small, keep the source open.
+
+                                    -- fuzzyalej, 2026
+
+|=[ EOF ]=------------------------------------------------=|

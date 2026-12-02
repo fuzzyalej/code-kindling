@@ -151,6 +151,16 @@ static void test_kbd_layers(void)
     CHECK(!strcmp(k.keys[by_kind(&k, KINDLE_KEY_DONE)].label, "Done"));
 }
 
+#define CHECK_AREA_GC16(kp)                                          \
+    do {                                                             \
+        CHECK_EQ_INT(fb->last_refresh.region.x, (kp)->area.x);       \
+        CHECK_EQ_INT(fb->last_refresh.region.y, (kp)->area.y);       \
+        CHECK_EQ_INT(fb->last_refresh.region.w, (kp)->area.w);       \
+        CHECK_EQ_INT(fb->last_refresh.region.h, (kp)->area.h);       \
+        CHECK_EQ_INT(fb->last_refresh.mode, KINDLE_REFRESH_GC16);    \
+        CHECK_EQ_INT(fb->last_refresh.full, 1);                      \
+    } while (0)
+
 static void test_kbd_tap_refresh(void)
 {
     kindle_kbd_t k;
@@ -197,28 +207,92 @@ static void test_kbd_tap_refresh(void)
     CHECK_EQ_INT(kindle_kbd_tap(&k, fb, 5, 5), KINDLE_KBD_NONE);
     CHECK_EQ_INT(fb->last_refresh.count, n);
 
-    /* shift then a letter: TEXT, and the labels go back via one GL16 */
+    /* shift: no DU invert, one flashing GC16 of the keyboard area */
+    n = fb->last_refresh.count;
     r = k.keys[by_kind(&k, KINDLE_KEY_SHIFT)].r;
     CHECK_EQ_INT(kindle_kbd_tap(&k, fb, r.x + r.w / 2, r.y + r.h / 2), KINDLE_KBD_LAYOUT);
+    CHECK_EQ_INT(fb->last_refresh.count, n + 1);
+    CHECK_AREA_GC16(&k);
+    /* then a letter: TEXT, the labels go back with the same single GC16 */
+    n = fb->last_refresh.count;
     r = k.keys[by_text(&k, "Z")].r;
     CHECK_EQ_INT(kindle_kbd_tap(&k, fb, r.x + r.w / 2, r.y + r.h / 2), KINDLE_KBD_TEXT);
     CHECK(!strcmp(k.text, "qZ"));
     CHECK(!k.shift);
-    CHECK_EQ_INT(fb->last_refresh.region.y, k.area.y);
-    CHECK_EQ_INT(fb->last_refresh.region.w, k.area.w);
-    CHECK_EQ_INT(fb->last_refresh.region.h, k.area.h);
-    CHECK_EQ_INT(fb->last_refresh.mode, KINDLE_REFRESH_GL16);
-    CHECK_EQ_INT(fb->last_refresh.full, 0);
+    CHECK_EQ_INT(fb->last_refresh.count, n + 1);
+    CHECK_AREA_GC16(&k);
 
     int l = by_kind(&k, KINDLE_KEY_LAYER);
     r = k.keys[l].r;
+    n = fb->last_refresh.count;
     CHECK_EQ_INT(kindle_kbd_tap(&k, fb, r.x + r.w / 2, r.y + r.h / 2), KINDLE_KBD_LAYOUT);
-    CHECK_EQ_INT(fb->last_refresh.region.x, k.area.x);
-    CHECK_EQ_INT(fb->last_refresh.region.y, k.area.y);
-    CHECK_EQ_INT(fb->last_refresh.region.w, k.area.w);
-    CHECK_EQ_INT(fb->last_refresh.region.h, k.area.h);
-    CHECK_EQ_INT(fb->last_refresh.mode, KINDLE_REFRESH_GL16);
-    CHECK_EQ_INT(fb->last_refresh.full, 0);
+    CHECK_EQ_INT(fb->last_refresh.count, n + 1);
+    CHECK_AREA_GC16(&k);
+    /* the layer key is drawn normally (gray), not left inverted */
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, r.x + 6, r.y + 6), gray);
+    /* a symbol key press is back to DU */
+    r = k.keys[by_text(&k, "1")].r;
+    CHECK_EQ_INT(kindle_kbd_tap(&k, fb, r.x + r.w / 2, r.y + r.h / 2), KINDLE_KBD_TEXT);
+    CHECK_EQ_INT(fb->last_refresh.mode, KINDLE_REFRESH_DU);
+}
+
+/* Ink bounding box of key i's label: {x0, y0, x1, y1} (inclusive). */
+static void label_ink(const kindle_kbd_t *k, int i, int box[4])
+{
+    kindle_rect_t r = k->keys[i].r;
+    box[0] = box[1] = 1 << 30;
+    box[2] = box[3] = -1;
+    for (int y = r.y + 3; y < r.y + r.h - 3; y++)
+        for (int x = r.x + 4; x < r.x + r.w - 4; x++)
+            if (kindle_fb_get_pixel(fb, x, y) < 0x80) {
+                if (x < box[0]) box[0] = x;
+                if (y < box[1]) box[1] = y;
+                if (x > box[2]) box[2] = x;
+                if (y > box[3]) box[3] = y;
+            }
+}
+
+/* Labels are drawn in a size derived from the key height, not the caller's
+ * (24 px) font: big, but with room to the key edges, and visually centred. */
+static void test_kbd_label_size(void)
+{
+    kindle_text_metrics_t before = kindle_font_measure(font, "W");
+    kindle_kbd_t k;
+    new_kbd(&k, "", 100);
+    kindle_fb_clear(fb, KINDLE_WHITE);
+    kindle_kbd_draw(fb, &k);
+    int box[4];
+    kindle_rect_t r;
+
+    /* ascender letter: 34-50% of the key height */
+    r = k.keys[by_text(&k, "h")].r;
+    label_ink(&k, by_text(&k, "h"), box);
+    int h = box[3] - box[1] + 1;
+    CHECK(h * 100 >= r.h * 34 && h * 100 <= r.h * 50);
+    /* wide letters keep >= 10 px to the key sides */
+    const char *wide[] = {"w", "m"};
+    for (int i = 0; i < 2; i++) {
+        r = k.keys[by_text(&k, wide[i])].r;
+        label_ink(&k, by_text(&k, wide[i]), box);
+        CHECK(box[0] - r.x >= 10 && r.x + r.w - 1 - box[2] >= 10);
+    }
+    /* descenders keep >= 12 px to the bottom edge */
+    const char *desc[] = {"p", "q", "y", "j"};
+    for (int i = 0; i < 4; i++) {
+        r = k.keys[by_text(&k, desc[i])].r;
+        label_ink(&k, by_text(&k, desc[i]), box);
+        CHECK(r.y + r.h - 1 - box[3] >= 12);
+    }
+    /* an x-height letter sits near the middle (within 6 px) */
+    r = k.keys[by_text(&k, "a")].r;
+    label_ink(&k, by_text(&k, "a"), box);
+    int above = box[1] - r.y, below = r.y + r.h - 1 - box[3];
+    CHECK(above - below <= 6 && below - above <= 6);
+
+    /* the caller's font object keeps its size */
+    kindle_text_metrics_t after = kindle_font_measure(font, "W");
+    CHECK_EQ_INT(after.height_px, before.height_px);
+    CHECK_EQ_INT(after.width_px, before.width_px);
 }
 
 int main(void)
@@ -238,6 +312,7 @@ int main(void)
     RUN(test_kbd_max);
     RUN(test_kbd_layers);
     RUN(test_kbd_tap_refresh);
+    RUN(test_kbd_label_size);
     kindle_font_free(font);
     kindle_fb_close(fb);
     return TEST_SUMMARY("test-kbd");

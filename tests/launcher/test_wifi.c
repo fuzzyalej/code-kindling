@@ -214,6 +214,64 @@ static void test_import(void)
     setenv("KINDLING_WPA_CONF", P("wpa.conf"), 1);
 }
 
+/* Password entry: the PSK goes over as PBKDF2 hex, nothing is saved before
+ * the network connects, and a failure leaves no network behind (Review
+ * Focus 4). */
+static void test_add_psk_ok_saves(void)
+{
+    unlink(P("log"));
+    char want[160], hex[65], log[4096];
+    CHECK_EQ_INT(kl_wpa_psk_hex("password1", (const uint8_t *)"Home", 4, hex), 0);
+    CHECK_EQ_INT(wifi_add_psk((const uint8_t *)"Home", 4, "password1"), 3);
+    get(P("log"), log, sizeof log);
+    CHECK(strstr(log, "|add_network\n") != NULL);
+    CHECK(strstr(log, "|set_network|3|ssid|\"Home\"\n") != NULL);
+    CHECK(strstr(log, "|set_network|3|key_mgmt|WPA-PSK\n") != NULL);
+    snprintf(want, sizeof want, "|set_network|3|psk|%s\n", hex);
+    CHECK(strstr(log, want) != NULL);
+    CHECK(strstr(log, "|select_network|3\n") != NULL);
+    CHECK(strstr(log, "save_config") == NULL);
+    CHECK(strstr(log, "remove_network") == NULL);
+    CHECK(strstr(log, "password1") == NULL);
+    CHECK_EQ_INT(wifi_commit(), 0);
+    get(P("log"), log, sizeof log);
+    CHECK(strstr(log, "|save_config\n") != NULL);
+    CHECK(strstr(log, "sv|restart|/etc/sv/udhcpc\n") != NULL);
+    CHECK(strstr(log, "password1") == NULL);
+}
+
+static void test_add_psk_fail_cleans_up(void)
+{
+    unlink(P("log"));
+    char log[4096];
+    setenv("KL_STUB_WPA_FAIL", "psk", 1);
+    CHECK_EQ_INT(wifi_add_psk((const uint8_t *)"Home", 4, "password1"), -1);
+    unsetenv("KL_STUB_WPA_FAIL");
+    get(P("log"), log, sizeof log);
+    CHECK(strstr(log, "|remove_network|3\n") != NULL);
+    CHECK(strstr(log, "select_network") == NULL);
+    CHECK(strstr(log, "save_config") == NULL);
+    CHECK(strstr(log, "password1") == NULL);
+
+    unlink(P("log"));
+    wifi_abandon(3);
+    get(P("log"), log, sizeof log);
+    char *rm = strstr(log, "|remove_network|3\n"), *rc = strstr(log, "|reconfigure\n");
+    CHECK(rm != NULL && rc != NULL && rm < rc);
+    CHECK(strstr(log, "save_config") == NULL);
+
+    /* bad input: nothing sent at all */
+    unlink(P("log"));
+    CHECK_EQ_INT(wifi_add_psk((const uint8_t *)"Home", 4, "short"), -1);
+    CHECK_EQ_INT(wifi_add_psk((const uint8_t *)"", 0, "password1"), -1);
+    CHECK(access(P("log"), F_OK) != 0);
+
+    /* wpa_supplicant down: -1 */
+    setenv("KL_STUB_WPA", "down", 1);
+    CHECK_EQ_INT(wifi_add_psk((const uint8_t *)"Home", 4, "password1"), -1);
+    unsetenv("KL_STUB_WPA");
+}
+
 /* Default conf path follows the storage; rootfs fallback without it. */
 static void test_conf_path(void)
 {
@@ -274,6 +332,8 @@ int main(void)
     RUN(test_run);
     RUN(test_queries);
     RUN(test_connect_open);
+    RUN(test_add_psk_ok_saves);
+    RUN(test_add_psk_fail_cleans_up);
     RUN(test_import);
     nftw(tmp, rm_cb, 16, FTW_DEPTH | FTW_PHYS);
     return TEST_SUMMARY("test_wifi");

@@ -1,6 +1,7 @@
 /* Host tests for the shared sleep screen (kindle-sleep.c): the graffiti
  * screens fit the 758x1024 panel, are pure black/white and distinct, and
- * the slogan rotation persists (and survives an unwritable state file).
+ * the slogan rotation persists (and survives an unwritable state file);
+ * a full-screen PGM is drawn 1:1 or not at all; the owner band.
  * SLEEP_PREVIEW_DIR=dir writes dir/sleep-NN.pgm for every slogan. */
 #include <stdint.h>
 #include <stdio.h>
@@ -211,6 +212,121 @@ static void test_state_path(void)
     unsetenv("KINDLING_STORAGE");
 }
 
+/* ---- full-screen PGM and the owner band ---------------------------------- */
+
+static void write_test_pgm(const char *path, int w, int h)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return;
+    fprintf(f, "P5\n%d %d\n255\n", w, h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            fputc((x + y) & 0xff, f);
+    fclose(f);
+}
+
+static void test_sleep_pgm_ok(void)
+{
+    uint8_t *buf = malloc((size_t)W * H);
+    kindle_fb_t *fb = kindle_fb_open_mem(W, H, W, buf);
+    CHECK(fb && buf);
+    if (!fb || !buf)
+        goto out;
+    memset(buf, 0x80, (size_t)W * H);
+    char path[512];
+    snprintf(path, sizeof path, "%s/ok.pgm", g_tmp);
+    write_test_pgm(path, W, H);
+    CHECK_EQ_INT(kindle_sleep_draw_pgm(fb, path), 0);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 10, 20), 30);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, W - 1, H - 1), (W - 1 + H - 1) & 0xff);
+    unlink(path);
+out:
+    if (fb)
+        kindle_fb_close(fb);
+    free(buf);
+}
+
+static void test_sleep_pgm_wrong_size(void)
+{
+    uint8_t *buf = malloc((size_t)W * H);
+    kindle_fb_t *fb = kindle_fb_open_mem(W, H, W, buf);
+    CHECK(fb && buf);
+    if (!fb || !buf)
+        goto out;
+    memset(buf, 0x80, (size_t)W * H);
+    char path[512];
+    snprintf(path, sizeof path, "%s/small.pgm", g_tmp);
+    write_test_pgm(path, 150, 200);
+    CHECK_EQ_INT(kindle_sleep_draw_pgm(fb, path), -1);
+    int changed = 0;
+    for (size_t i = 0; i < (size_t)W * H; i++)
+        changed += buf[i] != 0x80;
+    CHECK_EQ_INT(changed, 0);
+    unlink(path);
+    /* truncated pixel data: nothing drawn either */
+    snprintf(path, sizeof path, "%s/short.pgm", g_tmp);
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        fprintf(f, "P5\n%d %d\n255\n", W, H);
+        for (int i = 0; i < 1000; i++)
+            fputc(0, f);
+        fclose(f);
+    }
+    CHECK_EQ_INT(kindle_sleep_draw_pgm(fb, path), -1);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 0, 0), 0x80);
+    unlink(path);
+    /* not a PGM, missing */
+    snprintf(path, sizeof path, "%s/junk.pgm", g_tmp);
+    put(path, "hello\n");
+    CHECK_EQ_INT(kindle_sleep_draw_pgm(fb, path), -1);
+    unlink(path);
+    CHECK_EQ_INT(kindle_sleep_draw_pgm(fb, path), -1);
+    CHECK_EQ_INT(kindle_sleep_draw_pgm(fb, NULL), -1);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 0, 0), 0x80);
+out:
+    if (fb)
+        kindle_fb_close(fb);
+    free(buf);
+}
+
+static void test_owner_band(void)
+{
+    uint8_t *buf = malloc((size_t)W * H);
+    kindle_fb_t *fb = kindle_fb_open_mem(W, H, W, buf);
+    kindle_font_t *font = kindle_font_load(TEST_FONT, 22);
+    CHECK(fb && buf && font);
+    if (!fb || !buf || !font)
+        goto out;
+    memset(buf, KINDLE_BLACK, (size_t)W * H);
+    kindle_sleep_owner_band(fb, font, "If found, please contact: Alej");
+    const int top = H - KINDLE_SLEEP_BAND_H;
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 5, top + 10), KINDLE_WHITE);
+    for (int x = 0; x < W; x++)
+        if (kindle_fb_get_pixel(fb, x, top) != KINDLE_BLACK) {
+            CHECK(!"rule row is black");
+            break;
+        }
+    int dark = 0;
+    for (int y = top + 2; y < H; y++)
+        for (int x = 0; x < W; x++)
+            dark += kindle_fb_get_pixel(fb, x, y) < 0x80;
+    CHECK(dark > 50);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 5, top - 1), KINDLE_BLACK);
+    /* NULL / empty text: nothing drawn */
+    memset(buf, 0x80, (size_t)W * H);
+    kindle_sleep_owner_band(fb, font, "");
+    kindle_sleep_owner_band(fb, font, NULL);
+    kindle_sleep_owner_band(fb, NULL, "x");
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 5, top + 10), 0x80);
+out:
+    if (font)
+        kindle_font_free(font);
+    if (fb)
+        kindle_fb_close(fb);
+    free(buf);
+}
+
 int main(void)
 {
     printf("test-sleep\n");
@@ -224,6 +340,9 @@ int main(void)
     RUN(test_rotation_persists);
     RUN(test_rotation_unwritable);
     RUN(test_state_path);
+    RUN(test_sleep_pgm_ok);
+    RUN(test_sleep_pgm_wrong_size);
+    RUN(test_owner_band);
     rmdir(g_tmp);
     return TEST_SUMMARY("test-sleep");
 }

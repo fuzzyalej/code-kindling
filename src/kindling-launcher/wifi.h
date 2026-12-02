@@ -46,6 +46,20 @@ int wifi_select(int id);                           /* select_network + save */
 int wifi_forget(int id);                           /* remove_network + save */
 /* add_network + ssid + key_mgmt NONE + select + save. 0 / -1. */
 int wifi_connect_open(const uint8_t *ssid, size_t len);
+/* Password entry (Settings > Network > WiFi), Review Focus 4: nothing is
+ * saved until the network has connected.
+ * wifi_add_psk: add_network, set_network ssid, key_mgmt WPA-PSK, psk <64 hex>
+ * (PBKDF2 of pass, or pass itself when it is 64 hex digits; the passphrase
+ * never reaches wpa_cli), select_network. No save_config. Returns the new id,
+ * or -1 (bad input, or any step failed: then the network is removed and the
+ * saved config reloaded). */
+#define KL_WIFI_CONNECT_MS 20000
+int wifi_add_psk(const uint8_t *ssid, size_t len, const char *pass);
+/* save_config + wifi_kick_dhcp, after the new network connected. 0 / -1. */
+int wifi_commit(void);
+/* remove_network id + reconfigure: drop an unsaved network and reload the
+ * saved config, which re-enables the networks select_network disabled. */
+void wifi_abandon(int id);
 /* `sv restart <svdir>/udhcpc` (best effort) so a new network gets a lease
  * right away. */
 void wifi_kick_dhcp(void);

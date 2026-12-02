@@ -16,7 +16,6 @@
 #include "covers.h"
 #include "fsops.h"
 #include "library.h"
-#include "wpa_conf.h"
 
 #ifndef KINDLING_VERSION
 #define KINDLING_VERSION "dev"
@@ -69,17 +68,46 @@ int ui_line_h(kindle_font_t *f);
  * y below the last line. */
 int ui_text_wrap(kl_ui_t *ui, kindle_font_t *f, kindle_rect_t r, const char *text, uint8_t gray);
 
-/* Button: 2px black outline (inverted = black fill, white label). */
+/* The look: the on-screen keyboard's visual language (KINDLE_UI_* in
+ * kindle-eink.h). Buttons are keys: 7 px rounded, 1 px black outline, drawn
+ * KL_BTN_H tall centred in their (taller) touch rect; white (plain), black
+ * with a white label (primary: the confirming action, or selected) or
+ * mid-gray (secondary: Back, Cancel). Action bars and the nav bar are
+ * light-gray trays; list rows are white with KINDLE_UI_RULE hairlines.
+ * Only black and white is DU-safe: anything gray is pushed GL16/GC16. */
+#define KL_BTN_H 52
+#define KL_CARD_RADIUS 14
+typedef enum { KL_BTN_PLAIN = 0, KL_BTN_PRIMARY, KL_BTN_SECONDARY } kl_btn_t;
+/* The drawn part of button rect r: KL_BTN_H tall (r.h if smaller), centred. */
+kindle_rect_t ui_button_box(kindle_rect_t r);
+/* Button in touch rect r over `under` (the background its corners show). */
+void ui_button_on(kl_ui_t *ui, kindle_rect_t r, const char *label, kl_btn_t style, uint8_t under);
+/* Plain (or primary when inverted) button on white. */
 void ui_button(kl_ui_t *ui, kindle_rect_t r, const char *label, int inverted);
-/* Invert the pixels of r and push them with a DU refresh (touch feedback). */
+/* Fill r as a tray (KINDLE_UI_TRAY, KINDLE_UI_EDGE hairline on top). */
+void ui_tray(kl_ui_t *ui, kindle_rect_t r);
+/* Selected pill (black, rounded, KL_BTN_H tall) with a white label; an
+ * unselected one is just the label in black. Over `under`. */
+void ui_pill(kl_ui_t *ui, kindle_font_t *f, kindle_rect_t r, const char *label, int on,
+             uint8_t under);
+/* Row separator: a KINDLE_UI_RULE hairline at r's bottom, KL_MARGIN inset. */
+void ui_row_rule(kl_ui_t *ui, kindle_rect_t r);
+/* Invert r (rounded corners) and push it with a DU refresh (touch feedback). */
 void ui_flash(kl_ui_t *ui, kindle_rect_t r);
+/* ui_flash of a button's drawn part (ui_button_box(r)). */
+void ui_press(kl_ui_t *ui, kindle_rect_t r);
+/* The header's bottom rule (KINDLE_UI_EDGE, 1 px) of header row r. */
+void ui_header_rule(kl_ui_t *ui, kindle_rect_t r);
 /* Header bar of a content area: title on the left, optional back button. */
 void ui_header(kl_ui_t *ui, kindle_rect_t r, const char *title, const char *subtitle);
 /* Header with a "Back" button on the left (kl_back_button()). */
 void ui_header_back(kl_ui_t *ui, kindle_rect_t r, const char *title, const char *subtitle);
 /* Pager row: [ < ]  Page x / y  [ > ] (buttons drawn only when usable). */
 void ui_pager(kl_ui_t *ui, kindle_rect_t r, int page, int pages);
+/* Nav bar: a tray with one key per screen, the active one black. */
 void ui_nav(kl_ui_t *ui, screen_t active);
+/* The drawn key of nav button i (inside kl_nav_button, which is the touch area). */
+kindle_rect_t ui_nav_key(const kl_ui_t *ui, int i);
 void ui_clear(kl_ui_t *ui, kindle_rect_t r);
 void ui_full_refresh(kl_ui_t *ui);
 void ui_partial_refresh(kl_ui_t *ui, kindle_rect_t r);
@@ -103,7 +131,8 @@ void ui_draw_sleep(kl_ui_t *ui);
  * timeout, wake). The caller redraws afterwards. */
 int ui_choose(kl_ui_t *ui, const char *title, const char *msg, const char *const *labels, int n);
 /* Full-screen paged list with a Back header; items[current] is marked "(here)"
- * (current < 0: none). Returns the index, or -1 (Back, timeout, wake). */
+ * (current < 0: none); pages with ◀ ▶ and left/right swipes. Returns the index,
+ * or -1 (Back, timeout, wake). */
 int ui_pick(kl_ui_t *ui, const char *title, const char *const *items, int n, int current);
 
 /* ---- covers (tiles.c) ---------------------------------------------------- */
@@ -136,6 +165,7 @@ typedef struct {
     int charging; /* 0/1 */
     int wifi;     /* -1 down, 0..4 bars */
     char clock[8];
+    int airplane; /* 1: draw the airplane instead of the bars (stream N fills it) */
 } kl_statusbar_info_t;
 
 /* Gather battery (powerd status file, sysfs fallback), WiFi and clock. */
@@ -210,7 +240,7 @@ typedef enum {
     KL_ACT_NONE = 0,  /* nothing to do */
     KL_ACT_REDRAW,    /* state changed: full redraw */
     KL_ACT_BACK,      /* leave the sub-screen */
-    KL_ACT_OPEN_FILE, /* open path with KOReader */
+    KL_ACT_OPEN_FILE, /* open path in the reader */
     KL_ACT_RESCAN,    /* files changed: rescan the library, reload Organize, redraw */
 } kl_act_type_t;
 
@@ -255,45 +285,46 @@ kl_action_t organize_handle(organize_t *o, kl_ui_t *ui, const kindle_event_t *ev
  * (each cut to 40 bytes), "and N more". */
 void organize_delete_msg(char *const *paths, int n, uint64_t total, char *out, size_t sz);
 
-/* ---- WiFi screen (wifiscreen.c) ------------------------------------------ */
+/* ---- render mode -------------------------------------------------------- */
 
+/* --render-screens: write the current framebuffer as shot `name`. */
+typedef void (*kl_shot_fn)(kl_ui_t *ui, const char *name, void *ctx);
+
+/* ---- settings (settings.c; groups in set_*.c, see setgroup.h) ------------- */
+
+#define SET_GROUP_COUNT 6
+typedef enum { SET_G_NETWORK = 0, SET_G_DISPLAY, SET_G_READING, SET_G_DEVICE, SET_G_OWNER,
+               SET_G_SYSTEM } set_group_id_t;
 typedef struct {
-    int loaded;
-    int running; /* wpa_supplicant reachable */
-    kl_wpa_status_t st;
-    kl_wpa_saved_t saved[16];
-    int nsaved;
-    kl_wpa_scan_t scan[32];
-    int nscan;
-    int page;
-} wifiscreen_t;
-
-void wifiscreen_refresh(wifiscreen_t *w);
-void wifiscreen_draw(wifiscreen_t *w, kl_ui_t *ui);
-kl_action_t wifiscreen_handle(wifiscreen_t *w, kl_ui_t *ui, const kindle_event_t *ev);
-/* "How to add this protected network" dialog. */
-void wifiscreen_secured_help(kl_ui_t *ui, const kl_wpa_scan_t *sc);
-
-/* ---- settings (settings.c) ------------------------------------------------ */
-
-typedef enum { SET_MAIN = 0, SET_WIFI, SET_SYSINFO } settings_sub_t;
-
-typedef struct {
-    settings_sub_t sub;
-    wifiscreen_t wifi;
-    int loaded;
-    int frontlight;        /* 0..100, -1 unknown */
-    long sleep;            /* seconds, 0 = never */
-    int ssh;               /* 1 on, 0 off, -1 unknown */
-    char wifi_summary[96];
+    int group;                  /* -1 = main screen, else the open group */
+    void *st[SET_GROUP_COUNT];  /* each group's private state */
 } settings_t;
 
-void settings_init(settings_t *s);
-/* Re-read frontlight, sleep timeout, SSH and WiFi state. */
-void settings_load(settings_t *s);
-/* --render-screens: draw the USB (0) / boot-to-stock (1) dialog. */
-void settings_render_dialog(kl_ui_t *ui, int which);
+void settings_init(settings_t *s);   /* callocs each group's state_size; group = -1 */
+void settings_reset(settings_t *s);  /* back to the main screen (nav bar tap) */
 void settings_draw(settings_t *s, kl_ui_t *ui);
 kl_action_t settings_handle(settings_t *s, kl_ui_t *ui, const kindle_event_t *ev);
+/* --render-screens: the main screen, its dialogs and every group's shots. */
+void settings_render_shots(settings_t *s, kl_ui_t *ui, kl_shot_fn shot, void *ctx);
+
+/* ---- paged text view (textview.c) ----------------------------------------- */
+
+/* Modal paged text: Back header (title, subtitle), font_s lines, pager; ◀ ▶ and
+ * left/right swipes. at_end: open on the last page. Copies text (control bytes
+ * sanitized). Returns on Back, 10 min timeout or wake. The caller redraws.
+ * Logs "textview: <title> page <p>/<n>" each time a page is shown. */
+void ui_text_view(kl_ui_t *ui, const char *title, const char *subtitle, const char *text,
+                  size_t len, int at_end);
+/* Render mode: draw page (clamped) full-screen, no refresh, no wait. */
+void ui_text_view_render(kl_ui_t *ui, const char *title, const char *subtitle, const char *text,
+                         size_t len, int page);
+/* Monospace variant for ASCII art (credits): lines are never reflowed; DejaVu
+ * Sans Mono (KL_MONO_FONT, $KINDLING_MONO_FONT) sized so the widest line fits
+ * the width (font_s if the mono font can't load). Opens on the first page. */
+void ui_text_view_mono(kl_ui_t *ui, const char *title, const char *subtitle, const char *text,
+                       size_t len);
+/* Render mode of the above: draws page (clamped); returns the page count. */
+int ui_text_view_mono_render(kl_ui_t *ui, const char *title, const char *subtitle, const char *text,
+                             size_t len, int page);
 
 #endif

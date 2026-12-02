@@ -16,6 +16,9 @@ int rd_book_key(const char *path, rd_key_t *out);
 /* "$KINDLING_STORAGE/kindling/reader" (default storage /mnt/storage). 0 / -1. */
 int rd_state_dir(char *buf, size_t n);
 int rd_state_mkdir(void); /* mkdir -p; 0 / -1 */
+/* "$KINDLING_STORAGE/kindling" (default storage /mnt/storage): settings.conf,
+ * last-book and covers/ shared with the launcher. 0 / -1. */
+int rd_kindling_dir(char *buf, size_t n);
 
 /* chfrac = position inside the chapter, parts per million (0..999999). */
 typedef struct { int chapter, page, chfrac, size_idx; rd_face_t face; int layout; } rd_pos_t;
@@ -30,8 +33,16 @@ int rd_pos_resolve(const rd_pos_t *p, int layout, int size_idx, rd_face_t face,
 /* page * 1000000 / chapter_pages clamped to [0, 999999]. */
 int rd_chfrac(int page, int chapter_pages);
 
-typedef struct { int size_idx; rd_face_t face; } rd_settings_t;
-void rd_settings_load(rd_settings_t *s); /* <dir>/settings.conf; defaults on any error */
+/* <dir>/settings.conf: SIZE=, FACE= (the reader's menu and the launcher's
+ * Settings > Reading) and FULL_EVERY= (Settings > Reading only). Two writers:
+ * the reader rewrites the file with all three keys it loaded, the launcher
+ * changes one key in place (kl_conf_file_set); neither drops the others.
+ * full_every: -1 unset/invalid (the default, RD_FULL_EVERY_DEFAULT), 0 never,
+ * 1..100 pages. */
+#define RD_FULL_EVERY_MAX 100
+typedef struct { int size_idx; rd_face_t face; int full_every; } rd_settings_t;
+void rd_settings_load(rd_settings_t *s); /* defaults on any error */
+/* "SIZE=n\nFACE=f\n" + "FULL_EVERY=n\n" unless full_every is -1; atomic. */
 int rd_settings_save(const rd_settings_t *s);
 
 #define RD_PAGES_MAX_ENTRIES 12

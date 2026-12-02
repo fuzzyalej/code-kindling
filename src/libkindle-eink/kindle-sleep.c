@@ -7,6 +7,10 @@
  * 1-bit 12x24 cell font of the boot splash (kindle-cellfont.h, a copy of
  * src/kindling-splash/font.h). Pure black and white: crisp on e-ink, no
  * FreeType. Draws into the framebuffer only; the caller refreshes (GC16).
+ *
+ * Also the pieces of the other sleep screens chosen in Settings: a
+ * full-screen PGM (the reader's saved book cover) and the owner band (text
+ * in a FreeType font given by the caller).
  */
 #include <errno.h>
 #include <stdio.h>
@@ -142,4 +146,79 @@ void kindle_sleep_draw(kindle_fb_t *fb, int slogan)
         for (int c = 0; s[c] && c < SLEEP_ART_COLS; c++)
             draw_cell(fb, x0 + c * FONT_W, y0 + r * FONT_H, (unsigned char)s[c], fat);
     }
+}
+
+/* ---- Full-screen PGM, owner band ------------------------------------------ */
+
+/* Next header number of a PGM (skips whitespace and # comments); -1 on error. */
+static long pgm_num(FILE *f)
+{
+    int c = fgetc(f);
+    for (;;) {
+        while (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+            c = fgetc(f);
+        if (c != '#')
+            break;
+        while (c != '\n' && c != EOF)
+            c = fgetc(f);
+    }
+    if (c < '0' || c > '9')
+        return -1;
+    long v = 0;
+    while (c >= '0' && c <= '9') {
+        v = v * 10 + (c - '0');
+        if (v > 100000)
+            return -1;
+        c = fgetc(f);
+    }
+    /* exactly one whitespace byte ends the number (the last one before the data) */
+    if (c != ' ' && c != '\t' && c != '\n' && c != '\r')
+        return -1;
+    return v;
+}
+
+int kindle_sleep_draw_pgm(kindle_fb_t *fb, const char *path)
+{
+    if (!fb || !path)
+        return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    int w = kindle_fb_width(fb), h = kindle_fb_height(fb);
+    uint8_t *data = NULL;
+    int rc = -1;
+    if (fgetc(f) != 'P' || fgetc(f) != '5')
+        goto out;
+    long pw = pgm_num(f), ph = pgm_num(f), maxv = pgm_num(f);
+    if (pw != w || ph != h || maxv != 255)
+        goto out;
+    size_t n = (size_t)w * (size_t)h;
+    data = malloc(n);
+    if (!data || fread(data, 1, n, f) != n)
+        goto out;
+    kindle_rect_t all = {0, 0, w, h};
+    kindle_fb_blit(fb, all, data);
+    rc = 0;
+out:
+    free(data);
+    fclose(f);
+    return rc;
+}
+
+void kindle_sleep_owner_band(kindle_fb_t *fb, kindle_font_t *font, const char *text)
+{
+    if (!fb || !font || !text || !*text)
+        return;
+    int w = kindle_fb_width(fb), h = kindle_fb_height(fb);
+    int top = h - KINDLE_SLEEP_BAND_H;
+    kindle_rect_t band = {0, top, w, KINDLE_SLEEP_BAND_H};
+    kindle_fb_rect(fb, band, KINDLE_WHITE);
+    kindle_rect_t rule = {0, top, w, 2};
+    kindle_fb_rect(fb, rule, KINDLE_BLACK);
+    kindle_text_metrics_t m = kindle_font_measure(font, text);
+    int maxw = w - 32;
+    int tw = m.width_px < maxw ? m.width_px : maxw;
+    int x = (w - tw) / 2;
+    int y = top + 2 + (KINDLE_SLEEP_BAND_H - 2 - m.height_px) / 2;
+    kindle_fb_text_clip(fb, x, y, text, font, KINDLE_BLACK, maxw);
 }

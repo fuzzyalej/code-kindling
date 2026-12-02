@@ -478,7 +478,7 @@ fi
 FACTS="$(remote_capture "$(early_facts_script)" "stock=1
 timeout=1
 ota=0
-root=ro")" || die "cannot reach $(target) (USBNetwork up? see docs/BUILD.md)"
+root=ro")" || die "cannot reach $(target) (USBNetwork up? see docs/INSTALL.md)"
 [ "$(fact stock)" = 1 ] || die "$(target) is not running stock (no /etc/upstart/system_setup.conf); boot stock (cable plugged in at boot) first"
 [ "$(fact ota)" = 0 ] || die "an OTA update is running on the device; try again later"
 [ "$(fact timeout)" = 1 ] || die "busybox timeout on the device does not take -t; the hook could never work there"
@@ -506,7 +506,7 @@ summarize() {
         say "rehearsal FAILED ($_sum): do NOT install the early boot hook; investigate with stock fully up"
         [ "$_rc" = 2 ] || _rc=1
     elif [ "$MODE" = run ]; then
-        say "rehearsal PASSED ($_sum). Next: scripts/install-early-boot.sh (staged test plan in docs/specs/2026-11-29-early-boot-design.md)"
+        say "rehearsal PASSED ($_sum). Next: scripts/install-early-boot.sh (staged test plan in docs/EARLY-BOOT.md)"
     else
         say "cleanup done"
     fi

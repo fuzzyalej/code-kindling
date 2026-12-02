@@ -120,7 +120,7 @@
 #     from retrying in a loop during one boot.
 #
 # =============================================================================
-# EARLY MODE (--early; docs/specs/2026-11-29-early-boot-design.md)
+# EARLY MODE (--early; docs/EARLY-BOOT.md)
 # =============================================================================
 #   /etc/upstart/kindling-early.conf (optional, installed on p1 by
 #   scripts/install-early-boot.sh) runs `timeout -t 45 -s KILL sh

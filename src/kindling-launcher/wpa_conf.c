@@ -458,7 +458,7 @@ static void classify(const char *flags, kl_wpa_scan_t *r)
         sec = "WPA";
     if (strstr(flags, "WPA2") || strstr(flags, "RSN"))
         sec = "WPA2";
-    if (strstr(flags, "SAE"))
+    if (strstr(flags, "SAE") && !strstr(flags, "PSK")) /* WPA2/WPA3 transition: PSK works */
         sec = "WPA3";
     if (strstr(flags, "OWE"))
         sec = "OWE";

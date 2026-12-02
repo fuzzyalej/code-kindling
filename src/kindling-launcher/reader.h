@@ -1,9 +1,9 @@
 /*
  * reader.h — run kindling-reader (our own reader) on a book and wait.
  *
- * Handles EPUB, PDF, CBZ, FB2 and XPS. Everything else (CBR, DJVU, MOBI,
- * AZW, AZW3, TXT) still goes to KOReader. The reader has no restart code, so
- * unlike koreader_launch() there is no restart loop here.
+ * Handles EPUB, PDF, CBZ, FB2 and XPS. The other library formats (CBR, DJVU,
+ * MOBI, AZW, AZW3, TXT) can't be opened yet: the launcher shows a message
+ * instead (docs/BACKLOG.md).
  */
 #ifndef KL_READER_H
 #define KL_READER_H

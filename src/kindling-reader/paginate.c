@@ -193,14 +193,10 @@ static void child_exec(char *const argv[], pid_t parent, const sigset_t *mask)
     _exit(127); /* no atexit handlers, no stdio flush of the parent's buffers */
 }
 
-pid_t rd_paginate_start(const char *book, int size_idx, rd_face_t face)
+pid_t rd_helper_start(const char *const argv[], const char *what)
 {
-    if (!book || size_idx < 0 || size_idx >= RD_SIZE_COUNT || face < 0 || face >= RD_FACE_COUNT)
+    if (!argv || !argv[0])
         return 0;
-    char size[4];
-    snprintf(size, sizeof size, "%d", size_idx);
-    char *argv[] = {"kindling-reader", "--paginate", size, (char *)rd_face_key(face),
-                    (char *)book, NULL};
     fflush(stdout); /* nothing buffered twice */
     fflush(stderr);
     sigset_t block, old;
@@ -211,15 +207,26 @@ pid_t rd_paginate_start(const char *book, int size_idx, rd_face_t face)
     pid_t parent = getpid();
     pid_t pid = fork();
     if (pid == 0)
-        child_exec(argv, parent, &old);
+        child_exec((char *const *)argv, parent, &old);
     int e = errno;
     sigprocmask(SIG_SETMASK, &old, NULL); /* a signal that came meanwhile is handled now */
     if (pid < 0) {
-        fprintf(stderr, "kindling-reader: paginate: fork: %s\n", strerror(e));
+        fprintf(stderr, "kindling-reader: %s: fork: %s\n", what, strerror(e));
         return 0;
     }
-    pg_log("pages: started");
+    pg_log("%s: started", what);
     return pid;
+}
+
+pid_t rd_paginate_start(const char *book, int size_idx, rd_face_t face)
+{
+    if (!book || size_idx < 0 || size_idx >= RD_SIZE_COUNT || face < 0 || face >= RD_FACE_COUNT)
+        return 0;
+    char size[4];
+    snprintf(size, sizeof size, "%d", size_idx);
+    const char *const argv[] = {"kindling-reader", "--paginate", size, rd_face_key(face), book,
+                                NULL};
+    return rd_helper_start(argv, "pages");
 }
 
 int rd_paginate_poll(pid_t *pid)
@@ -247,7 +254,7 @@ static pid_t reap_nohang(pid_t pid)
     return r;
 }
 
-void rd_paginate_cancel(pid_t *pid)
+void rd_helper_cancel(pid_t *pid, const char *what)
 {
     if (!pid || *pid <= 0)
         return;
@@ -267,7 +274,12 @@ void rd_paginate_cancel(pid_t *pid)
         do
             r = waitpid(p, NULL, 0);
         while (r < 0 && errno == EINTR);
-        pg_log("pages: helper killed");
+        pg_log("%s: helper killed", what);
     }
-    pg_log("pages: cancelled");
+    pg_log("%s: cancelled", what);
+}
+
+void rd_paginate_cancel(pid_t *pid)
+{
+    rd_helper_cancel(pid, "pages");
 }

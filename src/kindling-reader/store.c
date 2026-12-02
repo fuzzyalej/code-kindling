@@ -35,6 +35,14 @@ int rd_state_dir(char *buf, size_t n)
     return kl_snprintf(buf, n, "%s/kindling/reader", s);
 }
 
+int rd_kindling_dir(char *buf, size_t n)
+{
+    const char *s = getenv("KINDLING_STORAGE");
+    if (!s || !*s)
+        s = "/mnt/storage";
+    return kl_snprintf(buf, n, "%s/kindling", s);
+}
+
 static int mkdir_one(const char *p)
 {
     if (mkdir(p, 0755) == 0 || errno == EEXIST)
@@ -188,6 +196,7 @@ void rd_settings_load(rd_settings_t *s)
     char path[PATH_MAX], buf[256], v[32];
     s->size_idx = RD_SIZE_DEFAULT;
     s->face = RD_FACE_LITERATA;
+    s->full_every = -1;
     if (state_path(path, sizeof path, "settings.conf") != 0 ||
         kl_read_file(path, buf, sizeof buf) < 0)
         return;
@@ -197,14 +206,19 @@ void rd_settings_load(rd_settings_t *s)
     rd_face_t f;
     if (kl_conf_get(buf, "FACE", v, sizeof v) == 0 && rd_face_from_key(v, &f) == 0)
         s->face = f;
+    int fe;
+    if (conf_int(buf, "FULL_EVERY", &fe) == 0 && fe >= 0 && fe <= RD_FULL_EVERY_MAX)
+        s->full_every = fe;
 }
 
 int rd_settings_save(const rd_settings_t *s)
 {
-    char path[PATH_MAX], buf[128];
+    char path[PATH_MAX], buf[128], fe[32] = "";
+    if (s->full_every >= 0 && s->full_every <= RD_FULL_EVERY_MAX)
+        snprintf(fe, sizeof fe, "FULL_EVERY=%d\n", s->full_every);
     if (state_path(path, sizeof path, "settings.conf") != 0 ||
-        kl_snprintf(buf, sizeof buf, "SIZE=%d\nFACE=%s\n", rd_size_clamp(s->size_idx),
-                    rd_face_key(s->face)) != 0)
+        kl_snprintf(buf, sizeof buf, "SIZE=%d\nFACE=%s\n%s", rd_size_clamp(s->size_idx),
+                    rd_face_key(s->face), fe) != 0)
         return -1;
     return kl_write_file_atomic(path, buf, strlen(buf));
 }

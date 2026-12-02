@@ -78,6 +78,22 @@ kindle_rect_t kl_fl_segment(kindle_rect_t row, int i); /* i = 0..9 */
  * segment toggles 10 <-> 0). */
 int kl_fl_hit(kindle_rect_t row, int x, int y, int cur);
 
+/* ---- Settings ---- */
+/* Swipe paging: +1 for KINDLE_SWIPE_LEFT (next page), -1 for SWIPE_RIGHT,
+ * 0 for anything else (UP/DOWN swipes, taps). */
+int kl_swipe_dir(const kindle_event_t *ev);
+#define SET_ROW_H 80
+/* Settings main screen: six group rows under the header (i 0..5:
+ * {0, 104 + 80*i, w, 80}), a rule at y = h - 144 and two buttons at the
+ * bottom (0 Reboot, 1 Boot to stock: kl_hsplit({16, h - 136, w-32, 64}, 2,
+ * 16, i), i.e. y 888 on the 1024 px screen). */
+kindle_rect_t kl_set_main_row(int w, int h, int i);
+kindle_rect_t kl_set_main_button(int w, int h, int i);
+int kl_set_main_hit(int w, int h, int x, int y); /* 0..5 group, 6 Reboot, 7 Stock, -1 */
+/* Stepper buttons at a row's right end: [−] [+], 72 px wide, 8 px inset. */
+kindle_rect_t kl_step_plus(kindle_rect_t row);  /* {row.x+row.w-16-72, row.y+8, 72, row.h-16} */
+kindle_rect_t kl_step_minus(kindle_rect_t row); /* kl_step_plus shifted left by 72+12 */
+
 /* Modal dialog: centred box; two buttons at its bottom (0 = left/cancel,
  * 1 = right/confirm). */
 kindle_rect_t kl_dialog_rect(int w, int h);

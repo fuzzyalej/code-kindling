@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static const char *const skip_top[] = {"kindling", "system", "extensions", "koreader", "documents"};
+static const char *const skip_top[] = {"kindling", "system", "extensions", "documents"};
 
 int kl_shelf_of(const char *reldir, char *out, size_t n)
 {
@@ -129,9 +129,6 @@ int kl_shelves_load(const char *root, const kl_booklist_t *l, kl_shelves_t *out)
     while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.')
             continue;
-        size_t nl = strlen(e->d_name);
-        if (nl >= 4 && kl_strcasecmp(e->d_name + nl - 4, ".sdr") == 0)
-            continue;
         struct stat st;
         if (fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0 || !S_ISDIR(st.st_mode))
             continue;
@@ -220,9 +217,6 @@ int kl_library_add(kl_booklist_t *l, const char *path, const char *reldir, uint6
 
 static int skipped_dir(const char *name, int depth)
 {
-    size_t n = strlen(name);
-    if (n >= 4 && kl_strcasecmp(name + n - 4, ".sdr") == 0)
-        return 1;
     if (depth == 0)
         for (size_t i = 0; i < KL_ARRAY_LEN(skip_top); i++)
             if (strcmp(name, skip_top[i]) == 0)
@@ -264,9 +258,31 @@ static void scan_dir(kl_booklist_t *l, const char *dir, const char *rel, int dep
     closedir(d);
 }
 
-static int book_cmp(const void *a, const void *b)
+int64_t kl_book_read_at(const kl_book_t *b, const char *root)
 {
-    const kl_book_t *x = a, *y = b;
+    char f[PATH_MAX];
+    struct stat st;
+    if (b->key[0] && root &&
+        kl_snprintf(f, sizeof f, "%s/kindling/reader/%s.pos", root, b->key) == 0 &&
+        stat(f, &st) == 0 && S_ISREG(st.st_mode))
+        return (int64_t)st.st_mtime;
+    return 0;
+}
+
+void kl_library_recency(kl_booklist_t *l, const char *root)
+{
+    for (int i = 0; i < l->n; i++)
+        l->v[i].read_at = kl_book_read_at(&l->v[i], root);
+}
+
+int kl_book_cmp(const kl_book_t *x, const kl_book_t *y)
+{
+    if ((x->read_at != 0) != (y->read_at != 0))
+        return x->read_at ? -1 : 1;
+    if (x->read_at != y->read_at)
+        return x->read_at > y->read_at ? -1 : 1;
+    if (x->mtime != y->mtime)
+        return x->mtime > y->mtime ? -1 : 1;
     char dx[PATH_MAX], dy[PATH_MAX];
     int c = kl_natcmp(kl_book_display(x, dx, sizeof dx), kl_book_display(y, dy, sizeof dy));
     if (c)
@@ -274,10 +290,15 @@ static int book_cmp(const void *a, const void *b)
     return strcmp(x->path, y->path);
 }
 
+static int book_qcmp(const void *a, const void *b)
+{
+    return kl_book_cmp(a, b);
+}
+
 void kl_library_sort(kl_booklist_t *l)
 {
     if (l->n > 1)
-        qsort(l->v, (size_t)l->n, sizeof *l->v, book_cmp);
+        qsort(l->v, (size_t)l->n, sizeof *l->v, book_qcmp);
 }
 
 void kl_library_free(kl_booklist_t *l)

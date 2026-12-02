@@ -48,8 +48,16 @@
  * arguments, not reflowable, a chapter failed to count, the key changed,
  * save failed), 2 no key / the book can't be opened or laid out. */
 int rd_paginate_run(const char *book, int size_idx, rd_face_t face);
-/* fork + exec /proc/self/exe --paginate SIZE FACE BOOK; the child's pid, or
- * 0 on failure. Logs "pages: started". */
+/* fork + exec /proc/self/exe with argv (argv[0] is only the name), with the
+ * hygiene above (close-on-exec sweep, signals, PR_SET_PDEATHSIG). The
+ * child's pid, or 0 on failure. Logs "<what>: started". Shared by the page
+ * counter and the sleep-cover helper (cover.h). */
+pid_t rd_helper_start(const char *const argv[], const char *what);
+/* rd_paginate_cancel for any helper: logs "<what>: helper killed" /
+ * "<what>: cancelled". */
+void rd_helper_cancel(pid_t *pid, const char *what);
+/* rd_helper_start of /proc/self/exe --paginate SIZE FACE BOOK; the child's
+ * pid, or 0 on failure. Logs "pages: started". */
 pid_t rd_paginate_start(const char *book, int size_idx, rd_face_t face);
 /* waitpid(WNOHANG): 1 exited 0 (*pid = 0), 0 still running, -1 failed or
  * killed (*pid = 0). -1 without a child (*pid <= 0). */

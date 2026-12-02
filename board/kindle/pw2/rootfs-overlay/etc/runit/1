@@ -114,11 +114,27 @@ if ! is_mounted "$STORAGE"; then
 	fi
 	is_mounted "$STORAGE" && log "mounted $STORAGE" || log "WARNING: $STORAGE not mounted"
 fi
-# KOReader and Kindle habits expect /mnt/us; make it the same storage.
+# Kindle habits (USB, scripts) expect /mnt/us; make it the same storage.
 mkdir -p /mnt/us
 if is_mounted "$STORAGE" && ! is_mounted /mnt/us; then
 	mount -o bind "$STORAGE" /mnt/us
 fi
+
+# --- clock ---------------------------------------------------------------------
+# The RTC (max77696, /dev/rtc0) is kept in UTC (kindling-ntp-sync writes it
+# with `hwclock -w -u`). Under the dual-boot switcher the stock system has
+# usually set the clock already, so it is only read when this boot finds the
+# clock unset (year < 2025). The time zone is applied in stage 2 (TZ).
+year=$(date +%Y 2>/dev/null)
+case $year in '' | *[!0-9]*) year=9999 ;; esac
+if [ "$year" -lt 2025 ]; then
+	if hwclock -s -u 2>/dev/null; then
+		log "clock was unset: set from the RTC: $(date)"
+	else
+		log "WARNING: clock unset and the RTC could not be read"
+	fi
+fi
+# --- clock end
 
 # --- splash for the next early boot --------------------------------------------
 # kindling/splash.png is what the stock eips draws when emergency.sh --early

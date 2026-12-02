@@ -1347,6 +1347,56 @@ static void test_cover_key_matches(void)
     coverdir_rm();
 }
 
+/* ---- sleep cover helper (cover.c, --sleep-cover) ---------------------------- */
+
+static int sleep_cover_run(const char *book, const char *outdir)
+{
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0)
+        _exit(rd_sleep_cover_run(book, outdir));
+    int st;
+    if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+        return -1;
+    return WEXITSTATUS(st);
+}
+
+static void test_sleep_cover_fixture(void)
+{
+    coverdir_new();
+    CHECK_EQ_INT(sleep_cover_run(fix("cover.epub"), coverdir), RD_COVER_OK);
+    char hex[17], path[512];
+    CHECK_EQ_INT(cover_key(fix("cover.epub"), hex), 0);
+    snprintf(path, sizeof path, "%s/%s-sleep.pgm", coverdir, hex);
+    uint8_t *px = NULL;
+    int w = 0, h = 0;
+    CHECK_EQ_INT(pgm_load(path, &px, &w, &h), 0);
+    CHECK_EQ_INT(w, RD_SLEEP_COVER_W);
+    CHECK_EQ_INT(h, RD_SLEEP_COVER_H);
+    if (px && w == RD_SLEEP_COVER_W && h == RD_SLEEP_COVER_H) {
+        /* 300x450 image fitted to 758x1024: 682 px wide, white letterbox */
+        CHECK(px[0] >= 0xF0);
+        int v = px[(h / 2) * w + w / 2];
+        CHECK(v >= 0x40 - 8 && v <= 0x40 + 8);
+    }
+    free(px);
+    CHECK_EQ_INT(dir_entries(coverdir), 1); /* only the sleep cover, no temp files */
+    /* first-page fallback (no cover image) also gives a full-size PGM */
+    CHECK_EQ_INT(sleep_cover_run(fix("small.epub"), coverdir), RD_COVER_OK);
+    CHECK_EQ_INT(cover_key(fix("small.epub"), hex), 0);
+    snprintf(path, sizeof path, "%s/%s-sleep.pgm", coverdir, hex);
+    CHECK_EQ_INT(pgm_load(path, &px, &w, &h), 0);
+    CHECK(w == RD_SLEEP_COVER_W && h == RD_SLEEP_COVER_H);
+    free(px);
+    /* broken EPUB: RD_COVER_OPEN, no file */
+    CHECK_EQ_INT(sleep_cover_run(fix("broken.epub"), coverdir), RD_COVER_OPEN);
+    CHECK_EQ_INT(dir_entries(coverdir), 2);
+    CHECK_EQ_INT(sleep_cover_run(fix("cover.epub"), "/nonexistent/dir"), RD_COVER_FAIL);
+    coverdir_rm();
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 5 && strcmp(argv[1], "--paginate") == 0)
@@ -1399,6 +1449,7 @@ int main(int argc, char **argv)
     RUN(test_cover_broken);
     RUN(test_cover_outdir_missing);
     RUN(test_cover_key_matches);
+    RUN(test_sleep_cover_fixture);
     if (TEST_SUMMARY("test_doc"))
         return 1;
     puts("ALL DOC TESTS PASSED");

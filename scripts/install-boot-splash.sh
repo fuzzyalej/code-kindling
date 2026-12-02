@@ -103,7 +103,7 @@ cur=$AMAZON_SPLASH_MD5
 bak=none
 tmp=0
 localized=
-free=999999")" || die "cannot reach $(target) (USBNetwork up? see docs/BUILD.md)"
+free=999999")" || die "cannot reach $(target) (USBNetwork up? see docs/INSTALL.md)"
 
 [ "$(fact stock)" = 1 ] ||
     die "$(target) is not running stock (no /etc/upstart/system_setup.conf). From Code Kindling: plug the USB cable in, reboot (stock boots), enable USBNetwork, retry."

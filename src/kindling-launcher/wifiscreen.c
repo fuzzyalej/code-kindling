@@ -4,22 +4,29 @@
  *   [◀ Back]  WiFi
  *   status: connected SSID / IP, or why not
  *   [ Scan ] [ Import ] [ Refresh ]
- *   SAVED NETWORKS      tap = connect, long-press = forget
- *   AVAILABLE NETWORKS  tap open network = connect; secured = how to add it
+ *   SAVED NETWORKS      tap = connect (connected one: Forget / Close),
+ *                       long-press = forget
+ *   AVAILABLE NETWORKS  tap open network = connect; WPA/WPA2 = password
  *   pager
  *
- * There is no on-screen keyboard: WPA networks are added through
- * kindling/wifi.txt (see wifi.h for the import flow).
+ * Password entry (docs/plans/2026-12-01-settings.md, Task N2): the keyboard
+ * asks for the password (8-63 characters, or 64 hex), wifi_add_psk adds the
+ * network without saving it, and only once wpa_supplicant reports COMPLETED
+ * for that SSID (polled every second for KL_WIFI_CONNECT_MS) is the config
+ * saved. Otherwise the network is removed again and the saved config
+ * reloaded, and the user may retype. kindling/wifi.txt (Import) still works.
  */
 #define _GNU_SOURCE
 #include "paths.h"
+#include "setgroup.h"
+#include "netcfg.h"
 #include "ui.h"
 #include "util.h"
 #include "wifi.h"
+#include "wifiscreen.h"
 
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 #define STATUS_H 92
 #define BUTTONS_H 76
@@ -78,7 +85,7 @@ static int build_items(const wifiscreen_t *w, item_t *it)
     int n = 0;
     it[n++] = (item_t){IT_SECTION, 0, "SAVED NETWORKS"};
     if (w->nsaved == 0)
-        it[n++] = (item_t){IT_TEXT, 0, w->running ? "None yet: add them with kindling/wifi.txt"
+        it[n++] = (item_t){IT_TEXT, 0, w->running ? "None yet: tap a network below"
                                                   : "Unavailable (WiFi service not running)"};
     for (int i = 0; i < w->nsaved; i++)
         it[n++] = (item_t){IT_SAVED, i, NULL};
@@ -88,6 +95,13 @@ static int build_items(const wifiscreen_t *w, item_t *it)
     for (int i = 0; i < w->nscan; i++)
         it[n++] = (item_t){IT_SCAN, i, NULL};
     return n;
+}
+
+/* Networks we can join with a password: WPA/WPA2-PSK (not WEP, EAP or
+ * SAE-only WPA3). */
+static int psk_ok(const kl_wpa_scan_t *sc)
+{
+    return !strcmp(sc->security, "WPA2") || !strcmp(sc->security, "WPA");
 }
 
 static int saved_index(const wifiscreen_t *w, const char *ssid)
@@ -125,7 +139,7 @@ static void draw_item(const wifiscreen_t *w, kl_ui_t *ui, kindle_rect_t r, const
     case IT_SECTION: {
         kindle_rect_t t = {r.x, r.y + r.h / 3, r.w, r.h * 2 / 3};
         ui_text_in(ui, ui->font_s, t, KL_MARGIN, KL_ALIGN_LEFT, it->text, KINDLE_GRAY(4));
-        kindle_fb_hline(ui->fb, r.x + KL_MARGIN, r.y + r.h - 2, r.w - 2 * KL_MARGIN, KINDLE_GRAY(4));
+        kindle_fb_hline(ui->fb, r.x + KL_MARGIN, r.y + r.h - 1, r.w - 2 * KL_MARGIN, KINDLE_UI_EDGE);
         return;
     }
     case IT_TEXT:
@@ -133,7 +147,7 @@ static void draw_item(const wifiscreen_t *w, kl_ui_t *ui, kindle_rect_t r, const
         return;
     case IT_SAVED: {
         const kl_wpa_saved_t *s = &w->saved[it->idx];
-        const char *sub = s->current ? "Connected \xc2\xb7 long-press to forget"
+        const char *sub = s->current ? "Connected \xc2\xb7 tap to forget"
                           : s->disabled ? "Disabled \xc2\xb7 tap to connect"
                                         : "Tap to connect \xc2\xb7 long-press to forget";
         const char *tag = s->current ? "\xe2\x9c\x93" : ""; /* ✓ */
@@ -147,13 +161,14 @@ static void draw_item(const wifiscreen_t *w, kl_ui_t *ui, kindle_rect_t r, const
         int saved = saved_index(w, sc->ssid_text) >= 0;
         char sub[96];
         snprintf(sub, sizeof sub, "%s \xc2\xb7 %d dBm \xc2\xb7 %s", sc->security, sc->dbm,
-                 saved ? "saved" : sc->secure ? "add via wifi.txt" : "tap to connect");
+                 saved ? "saved" : !sc->secure ? "tap to connect"
+                                 : psk_ok(sc) ? "tap to enter the password" : "not supported");
         draw_two_line(ui, r, 50, sc->ssid_text, sub);
         draw_bars(ui, r.x + r.w - KL_MARGIN - 34, r.y + (r.h - 26) / 2, kl_signal_bars(sc->dbm));
         break;
     }
     }
-    kindle_fb_hline(ui->fb, r.x + KL_MARGIN, r.y + r.h - 1, r.w - 2 * KL_MARGIN, KINDLE_GRAY(11));
+    ui_row_rule(ui, r);
 }
 
 static void draw_status(const wifiscreen_t *w, kl_ui_t *ui)
@@ -173,7 +188,7 @@ static void draw_status(const wifiscreen_t *w, kl_ui_t *ui)
         snprintf(l2, sizeof l2, "Tap a saved network to connect");
     }
     kindle_rect_t box = kl_inset(s, 8);
-    kindle_fb_rect_outline(ui->fb, box, 2, KINDLE_GRAY(8));
+    kindle_fb_round_rect_outline(ui->fb, box, KINDLE_UI_RADIUS, KINDLE_UI_LINE, KINDLE_UI_EDGE);
     int lh_m = ui_line_h(ui->font_m);
     int top = box.y + (box.h - lh_m - ui_line_h(ui->font_s)) / 2;
     ui_text_at(ui, ui->font_m, box.x + 12, top, box.w - 24, l1, KINDLE_BLACK);
@@ -189,8 +204,11 @@ void wifiscreen_draw(wifiscreen_t *w, kl_ui_t *ui)
     ui_header_back(ui, header_rect(ui), "WiFi", kl_env("KINDLING_WIFI_IFACE", "wlan0"));
     draw_status(w, ui);
     static const char *const labels[] = {"Scan", "Import", "Refresh"};
+    kindle_rect_t s = status_rect(ui);
+    ui_tray(ui, (kindle_rect_t){c.x, s.y + s.h, c.w, BUTTONS_H});
     for (int i = 0; i < 3; i++)
-        ui_button(ui, kl_hsplit(buttons_rect(ui), 3, 12, i), labels[i], 0);
+        ui_button_on(ui, kl_hsplit(buttons_rect(ui), 3, 12, i), labels[i], KL_BTN_PLAIN,
+                     KINDLE_UI_TRAY);
 
     item_t items[MAX_ITEMS];
     int n = build_items(w, items);
@@ -206,70 +224,91 @@ void wifiscreen_draw(wifiscreen_t *w, kl_ui_t *ui)
     ui_pager(ui, kl_list_pager(&l), w->page, kl_page_count(n, rows));
 }
 
-/* Wait ms while staying responsive to suspend/wake (events are dropped). */
-static void pause_ms(kl_ui_t *ui, int ms)
-{
-    if (ui->render_only || !ui->wait)
-        return;
-    kindle_event_t ev;
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
-    for (;;) {
-        clock_gettime(CLOCK_MONOTONIC, &t1);
-        long long left = ms - ((long long)(t1.tv_sec - t0.tv_sec) * 1000 +
-                               (t1.tv_nsec - t0.tv_nsec) / 1000000);
-        if (left <= 0)
-            return;
-        kl_in_t r = ui->wait(ui, &ev, (int)left);
-        if (r == KL_IN_TIMEOUT || r == KL_IN_WAKE)
-            return;
-        if (r == KL_IN_TICK)
-            statusbar_update(ui);
-    }
-}
-
-static void busy(wifiscreen_t *w, kl_ui_t *ui, const char *text)
-{
-    (void)w;
-    kindle_rect_t s = status_rect(ui);
-    ui_clear(ui, s);
-    kindle_fb_rect_outline(ui->fb, kl_inset(s, 8), 2, KINDLE_GRAY(8));
-    ui_text_in(ui, ui->font_m, s, 20, KL_ALIGN_LEFT, text, KINDLE_BLACK);
-    if (!ui->render_only)
-        kindle_fb_refresh(ui->fb, s, KINDLE_REFRESH_DU);
-}
-
-static kl_action_t act(kl_act_type_t t)
-{
-    kl_action_t a;
-    a.type = t;
-    a.path[0] = '\0';
-    return a;
-}
-
 static void connect_saved(wifiscreen_t *w, kl_ui_t *ui, int i)
 {
     char msg[160];
     snprintf(msg, sizeof msg, "Connecting to %s\xe2\x80\xa6", w->saved[i].ssid);
-    busy(w, ui, msg);
+    set_busy(ui, status_rect(ui), msg);
     if (wifi_select(w->saved[i].id) < 0) {
         ui_message(ui, "WiFi", "wpa_supplicant refused to select this network.", 6000);
         return;
     }
-    pause_ms(ui, 4000);
+    set_pause(ui, 4000);
 }
 
-void wifiscreen_secured_help(kl_ui_t *ui, const kl_wpa_scan_t *sc)
+static const char *psk_validate(const char *text, void *ctx)
 {
-    char msg[700];
-    snprintf(msg, sizeof msg,
-             "\"%s\" is protected (%s). There is no on-screen keyboard yet.\n"
-             "Put a file kindling/wifi.txt on the Kindle storage with:\n"
-             "    ssid=%s\n"
-             "    psk=your password\n"
-             "then tap Import. The file is deleted after import.",
-             sc->ssid_text, sc->security, sc->ssid_text);
-    ui_message(ui, "Add network", msg, 60000);
+    (void)ctx;
+    return kl_psk_problem(text);
+}
+
+static int connected_to(const kl_wpa_scan_t *sc)
+{
+    kl_wpa_status_t st;
+    return wifi_get_status(&st) == 0 && !strcmp(st.state, "COMPLETED") &&
+           strlen(st.ssid) == sc->ssid_len && !memcmp(st.ssid, sc->ssid, sc->ssid_len);
+}
+
+#define FAIL_TITLE "Couldn't connect \xe2\x80\x94 check the password"
+
+static void fail_msg(const char *ssid, char *buf, size_t n)
+{
+    snprintf(buf, n, "\"%s\" did not accept the password, or is out of range. Nothing was saved.",
+             ssid);
+}
+
+void wifiscreen_connect_failed_draw(kl_ui_t *ui, const char *ssid)
+{
+    char msg[200];
+    fail_msg(ssid, msg, sizeof msg);
+    ui_dialog_draw(ui, FAIL_TITLE, msg, "Cancel", "Retype");
+}
+
+/* Password entry for an unsaved WPA network; see the top of the file. */
+static void connect_psk(kl_ui_t *ui, const kl_wpa_scan_t *sc)
+{
+    char title[140], pw[80] = "", msg[200];
+    snprintf(title, sizeof title, "Password for %s", sc->ssid_text);
+    for (;;) {
+        if (!ui_text_entry(ui, title, pw, psk_validate, NULL, pw, sizeof pw))
+            break;
+        set_busy(ui, status_rect(ui), "Connecting\xe2\x80\xa6");
+        fprintf(stderr, "kindling-launcher: settings: network: wifi add %s\n", sc->ssid_text);
+        int id = wifi_add_psk(sc->ssid, sc->ssid_len, pw);
+        if (id < 0) {
+            ui_message(ui, "WiFi", "wpa_supplicant refused the network. Nothing was saved.", 8000);
+            break;
+        }
+        int ok = 0;
+        for (int t = 0; t < KL_WIFI_CONNECT_MS && !ok; t += 1000) {
+            set_pause(ui, 1000);
+            ok = connected_to(sc);
+        }
+        if (ok && wifi_commit() == 0) {
+            fprintf(stderr, "kindling-launcher: settings: network: wifi saved %s\n", sc->ssid_text);
+            break;
+        }
+        wifi_abandon(id);
+        fprintf(stderr, "kindling-launcher: settings: network: wifi failed %s\n", sc->ssid_text);
+        fail_msg(sc->ssid_text, msg, sizeof msg);
+        if (ui_confirm(ui, FAIL_TITLE, msg, "Cancel", "Retype") != 1)
+            break;
+    }
+    memset(pw, 0, sizeof pw);
+}
+
+/* The connected network: Forget / Close. */
+static void connected_menu(wifiscreen_t *w, kl_ui_t *ui, const kl_wpa_saved_t *s)
+{
+    char m[160];
+    snprintf(m, sizeof m, "IP %s", w->st.ip[0] ? w->st.ip : "(none yet)");
+    static const char *const labels[] = {"Forget", "Close"};
+    if (ui_choose(ui, s->ssid, m, labels, 2) != 0)
+        return;
+    if (wifi_forget(s->id) < 0)
+        ui_message(ui, "WiFi", "Could not remove the network.", 6000);
+    else
+        fprintf(stderr, "kindling-launcher: settings: network: wifi forget %s\n", s->ssid);
 }
 
 kl_action_t wifiscreen_handle(wifiscreen_t *w, kl_ui_t *ui, const kindle_event_t *ev)
@@ -280,12 +319,15 @@ kl_action_t wifiscreen_handle(wifiscreen_t *w, kl_ui_t *ui, const kindle_event_t
     int n = build_items(w, items);
 
     if (ev->type == KINDLE_EVENT_SWIPE) {
-        int d = (ev->swipe.dir == KINDLE_SWIPE_LEFT || ev->swipe.dir == KINDLE_SWIPE_UP) ? 1 : -1;
+        /* left/right like every list (kl_swipe_dir); up = next, down = previous */
+        int d = kl_swipe_dir(ev);
+        if (!d)
+            d = ev->swipe.dir == KINDLE_SWIPE_UP ? 1 : -1;
         int np = kl_page_clamp(w->page + d, n, rows);
         if (np == w->page)
-            return act(KL_ACT_NONE);
+            return set_act(KL_ACT_NONE);
         w->page = np;
-        return act(KL_ACT_REDRAW);
+        return set_act(KL_ACT_REDRAW);
     }
     int x, y;
     if (ev->type == KINDLE_EVENT_TAP) {
@@ -295,46 +337,46 @@ kl_action_t wifiscreen_handle(wifiscreen_t *w, kl_ui_t *ui, const kindle_event_t
         x = ev->long_press.x;
         y = ev->long_press.y;
     } else {
-        return act(KL_ACT_NONE);
+        return set_act(KL_ACT_NONE);
     }
     int lp = ev->type == KINDLE_EVENT_LONG_PRESS;
 
     if (!lp && kindle_rect_contains(kl_back_button(header_rect(ui)), x, y)) {
-        ui_flash(ui, kl_back_button(header_rect(ui)));
-        return act(KL_ACT_BACK);
+        ui_press(ui, kl_back_button(header_rect(ui)));
+        return set_act(KL_ACT_BACK);
     }
     for (int b = 0; b < 3 && !lp; b++) {
         kindle_rect_t br = kl_hsplit(buttons_rect(ui), 3, 12, b);
         if (!kindle_rect_contains(br, x, y))
             continue;
-        ui_flash(ui, br);
+        ui_press(ui, br);
         if (b == 0) {
-            busy(w, ui, "Scanning\xe2\x80\xa6");
+            set_busy(ui, status_rect(ui), "Scanning\xe2\x80\xa6");
             if (wifi_scan_trigger() == 0)
-                pause_ms(ui, 4000);
+                set_pause(ui, 4000);
         } else if (b == 1) {
             char msg[600];
             int r = wifi_import(msg, sizeof msg);
             ui_message(ui, r > 0 ? "WiFi import" : r == 0 ? "Nothing to import" : "Import failed", msg,
                        r < 0 ? 30000 : 15000);
             if (r > 0)
-                pause_ms(ui, 2000);
+                set_pause(ui, 2000);
         }
         wifiscreen_refresh(w);
-        return act(KL_ACT_REDRAW);
+        return set_act(KL_ACT_REDRAW);
     }
     kl_pager_hit_t ph = kl_pager_hit(kl_list_pager(&l), x, y);
     if (ph != KL_PAGER_NONE && !lp) {
         int np = kl_page_clamp(w->page + (ph == KL_PAGER_NEXT ? 1 : -1), n, rows);
         if (np == w->page)
-            return act(KL_ACT_NONE);
+            return set_act(KL_ACT_NONE);
         w->page = np;
-        return act(KL_ACT_REDRAW);
+        return set_act(KL_ACT_REDRAW);
     }
     int row = kl_list_row_hit(&l, x, y);
     int k = row >= 0 ? w->page * rows + row : -1;
     if (k < 0 || k >= n)
-        return act(KL_ACT_NONE);
+        return set_act(KL_ACT_NONE);
     const item_t *it = &items[k];
     if (it->kind == IT_SAVED) {
         const kl_wpa_saved_t *s = &w->saved[it->idx];
@@ -345,14 +387,12 @@ kl_action_t wifiscreen_handle(wifiscreen_t *w, kl_ui_t *ui, const kindle_event_t
             if (ui_confirm(ui, "Forget network", q, "Cancel", "Forget") == 1 && wifi_forget(s->id) < 0)
                 ui_message(ui, "WiFi", "Could not remove the network.", 6000);
         } else if (s->current && !strcmp(w->st.state, "COMPLETED")) {
-            char m[200];
-            snprintf(m, sizeof m, "Connected to %s.\nIP address: %s", s->ssid, w->st.ip[0] ? w->st.ip : "(none yet)");
-            ui_message(ui, "WiFi", m, 8000);
+            connected_menu(w, ui, s);
         } else {
             connect_saved(w, ui, it->idx);
         }
         wifiscreen_refresh(w);
-        return act(KL_ACT_REDRAW);
+        return set_act(KL_ACT_REDRAW);
     }
     if (it->kind == IT_SCAN && !lp) {
         const kl_wpa_scan_t *sc = &w->scan[it->idx];
@@ -365,17 +405,22 @@ kl_action_t wifiscreen_handle(wifiscreen_t *w, kl_ui_t *ui, const kindle_event_t
             snprintf(q, sizeof q, "Connect to the open network \"%s\"? Traffic is not encrypted.",
                      sc->ssid_text);
             if (ui_confirm(ui, "Open network", q, "Cancel", "Connect") == 1) {
-                busy(w, ui, "Connecting\xe2\x80\xa6");
+                set_busy(ui, status_rect(ui), "Connecting\xe2\x80\xa6");
                 if (wifi_connect_open(sc->ssid, sc->ssid_len) < 0)
                     ui_message(ui, "WiFi", "Could not add the network.", 6000);
                 else
-                    pause_ms(ui, 4000);
+                    set_pause(ui, 4000);
             }
+        } else if (psk_ok(sc)) {
+            connect_psk(ui, sc);
         } else {
-            wifiscreen_secured_help(ui, sc);
+            char m[200];
+            snprintf(m, sizeof m, "\"%s\" uses %s. Only open and WPA/WPA2 password networks can be "
+                                  "joined.", sc->ssid_text, sc->security);
+            ui_message(ui, "WiFi", m, 15000);
         }
         wifiscreen_refresh(w);
-        return act(KL_ACT_REDRAW);
+        return set_act(KL_ACT_REDRAW);
     }
-    return act(KL_ACT_NONE);
+    return set_act(KL_ACT_NONE);
 }

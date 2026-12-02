@@ -383,13 +383,71 @@ static int conf_key_valid(const char *k)
     return 1;
 }
 
-static int conf_value_valid(const char *v)
+/* One UTF-8 code point at p (NUL-terminated): its length, or 0 if invalid
+ * (overlong, surrogate, > U+10FFFF, truncated). *cp gets the code point. */
+static size_t utf8_one(const unsigned char *p, unsigned *cp)
 {
-    for (const char *p = v; *p; p++)
-        if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
-              (*p >= '0' && *p <= '9') || *p == '_' || *p == '.' || *p == '-' || *p == '/'))
+    unsigned c = p[0];
+    size_t n;
+    unsigned min;
+    if (c < 0x80) {
+        *cp = c;
+        return 1;
+    } else if ((c & 0xe0) == 0xc0) {
+        n = 2, min = 0x80, c &= 0x1f;
+    } else if ((c & 0xf0) == 0xe0) {
+        n = 3, min = 0x800, c &= 0x0f;
+    } else if ((c & 0xf8) == 0xf0) {
+        n = 4, min = 0x10000, c &= 0x07;
+    } else {
+        return 0;
+    }
+    for (size_t i = 1; i < n; i++) {
+        if ((p[i] & 0xc0) != 0x80)
             return 0;
-    return 1;
+        c = (c << 6) | (p[i] & 0x3f);
+    }
+    if (c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff))
+        return 0;
+    *cp = c;
+    return n;
+}
+
+int kl_conf_value_ok(const char *v, kl_val_kind_t kind)
+{
+    if (!v)
+        return 0;
+    size_t len = strlen(v);
+    switch (kind) {
+    case KL_VAL_WORD:
+        for (const char *p = v; *p; p++)
+            if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+                  (*p >= '0' && *p <= '9') || *p == '_' || *p == '.' || *p == '-' || *p == '/'))
+                return 0;
+        return 1;
+    case KL_VAL_TZ:
+        if (len > 63)
+            return 0;
+        for (const char *p = v; *p; p++)
+            if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+                  (*p >= '0' && *p <= '9') || strchr(",.:+<>/-", *p)))
+                return 0;
+        return 1;
+    case KL_VAL_TEXT: {
+        if (len > 127)
+            return 0;
+        const unsigned char *p = (const unsigned char *)v;
+        while (*p) {
+            unsigned cp;
+            size_t n = utf8_one(p, &cp);
+            if (!n || cp < 0x20 || (cp >= 0x7f && cp <= 0x9f))
+                return 0;
+            p += n;
+        }
+        return 1;
+    }
+    }
+    return 0;
 }
 
 /* If line (length len) assigns key (optionally prefixed by "export "),
@@ -410,6 +468,40 @@ static const char *conf_match(const char *line, size_t len, const char *key)
     return NULL;
 }
 
+/* Decode a shell single-quote concatenation ('a'\''b' -> a'b; unquoted
+ * characters and \x are taken as-is) into out (truncated to n-1). -1 if a
+ * quote is not closed (the caller then copies the value literally). */
+static int conf_unquote(const char *v, size_t vl, char *out, size_t n)
+{
+    size_t o = 0, i = 0;
+#define PUT(c)                    \
+    do {                          \
+        if (o + 1 < n)            \
+            out[o++] = (c);       \
+    } while (0)
+    while (i < vl) {
+        if (v[i] == '\'') {
+            size_t j = i + 1;
+            while (j < vl && v[j] != '\'')
+                j++;
+            if (j >= vl)
+                return -1;
+            for (size_t k = i + 1; k < j; k++)
+                PUT(v[k]);
+            i = j + 1;
+        } else if (v[i] == '\\' && i + 1 < vl) {
+            PUT(v[i + 1]);
+            i += 2;
+        } else {
+            PUT(v[i]);
+            i++;
+        }
+    }
+#undef PUT
+    out[o] = '\0';
+    return 0;
+}
+
 int kl_conf_get(const char *text, const char *key, char *out, size_t n)
 {
     if (!text || !conf_key_valid(key) || !out || !n)
@@ -423,7 +515,9 @@ int kl_conf_get(const char *text, const char *key, char *out, size_t n)
             size_t vl = len - (size_t)(v - p);
             while (vl && (v[vl - 1] == '\r' || v[vl - 1] == ' ' || v[vl - 1] == '\t'))
                 vl--;
-            if (vl >= 2 && (v[0] == '"' || v[0] == '\'') && v[vl - 1] == v[0]) {
+            if (vl >= 1 && v[0] == '\'' && conf_unquote(v, vl, out, n) == 0)
+                return 0;
+            if (vl >= 2 && v[0] == '"' && v[vl - 1] == '"') {
                 v++;
                 vl -= 2;
             }
@@ -440,9 +534,40 @@ int kl_conf_get(const char *text, const char *key, char *out, size_t n)
     return -1;
 }
 
-int kl_conf_set(const char *text, const char *key, const char *value, char *out, size_t n)
+/* KEY=value (WORD) or KEY='v' with ' -> '\'' (TZ/TEXT), plus '\n'. */
+static int conf_emit_assign(const char *key, const char *value, kl_val_kind_t kind, char *out,
+                            size_t n, size_t *o)
 {
-    if (!conf_key_valid(key) || !value || !conf_value_valid(value) || !out || !n)
+#define EMIT(s, l)                        \
+    do {                                  \
+        if (*o + (l) >= n)                \
+            return -1;                    \
+        memcpy(out + *o, (s), (l));       \
+        *o += (l);                        \
+    } while (0)
+    EMIT(key, strlen(key));
+    EMIT("=", 1);
+    if (kind == KL_VAL_WORD) {
+        EMIT(value, strlen(value));
+    } else {
+        EMIT("'", 1);
+        for (const char *p = value; *p; p++) {
+            if (*p == '\'')
+                EMIT("'\\''", 4);
+            else
+                EMIT(p, 1);
+        }
+        EMIT("'", 1);
+    }
+    EMIT("\n", 1);
+#undef EMIT
+    return 0;
+}
+
+int kl_conf_set_kind(const char *text, const char *key, const char *value, kl_val_kind_t kind,
+                     char *out, size_t n)
+{
+    if (!conf_key_valid(key) || !value || !kl_conf_value_ok(value, kind) || !out || !n)
         return -1;
     if (!text)
         text = "";
@@ -461,10 +586,8 @@ int kl_conf_set(const char *text, const char *key, const char *value, char *out,
         size_t len = eol ? (size_t)(eol - p) : strlen(p);
         if (conf_match(p, len, key)) {
             if (!done) {
-                EMIT(key, strlen(key));
-                EMIT("=", 1);
-                EMIT(value, strlen(value));
-                EMIT("\n", 1);
+                if (conf_emit_assign(key, value, kind, out, n, &o) < 0)
+                    return -1;
                 done = 1;
             }
         } else {
@@ -475,15 +598,125 @@ int kl_conf_set(const char *text, const char *key, const char *value, char *out,
             break;
         p = eol + 1;
     }
-    if (!done) {
-        EMIT(key, strlen(key));
-        EMIT("=", 1);
-        EMIT(value, strlen(value));
-        EMIT("\n", 1);
-    }
 #undef EMIT
+    if (!done && conf_emit_assign(key, value, kind, out, n, &o) < 0)
+        return -1;
     out[o] = '\0';
     return 0;
+}
+
+int kl_conf_set(const char *text, const char *key, const char *value, char *out, size_t n)
+{
+    return kl_conf_set_kind(text, key, value, KL_VAL_WORD, out, n);
+}
+
+#define CONF_FILE_MAX (256 * 1024)
+
+/* Whole file into a malloc'd NUL-terminated buffer; missing file = "" when
+ * missing_ok. NULL (errno) on error. */
+static char *conf_slurp(const char *path, int missing_ok, size_t *len)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT && missing_ok) {
+            *len = 0;
+            return calloc(1, 1);
+        }
+        return NULL;
+    }
+    struct stat st;
+    if (fstat(fd, &st) < 0 || st.st_size > CONF_FILE_MAX) {
+        int e = st.st_size > CONF_FILE_MAX ? EFBIG : errno;
+        close(fd);
+        errno = e;
+        return NULL;
+    }
+    size_t cap = (size_t)st.st_size + 1, got = 0;
+    char *buf = malloc(cap);
+    if (!buf) {
+        close(fd);
+        errno = ENOMEM;
+        return NULL;
+    }
+    for (;;) {
+        if (got + 1 >= cap) {
+            if (cap > CONF_FILE_MAX) {
+                free(buf);
+                close(fd);
+                errno = EFBIG;
+                return NULL;
+            }
+            char *nb = realloc(buf, cap * 2);
+            if (!nb) {
+                free(buf);
+                close(fd);
+                errno = ENOMEM;
+                return NULL;
+            }
+            buf = nb;
+            cap *= 2;
+        }
+        ssize_t r = read(fd, buf + got, cap - 1 - got);
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            int e = errno;
+            free(buf);
+            close(fd);
+            errno = e;
+            return NULL;
+        }
+        if (r == 0)
+            break;
+        got += (size_t)r;
+    }
+    close(fd);
+    buf[got] = '\0';
+    *len = got;
+    return buf;
+}
+
+int kl_conf_file_get(const char *path, const char *key, char *out, size_t n)
+{
+    size_t len;
+    char *text = conf_slurp(path, 0, &len);
+    if (!text)
+        return -1;
+    int rc = kl_conf_get(text, key, out, n);
+    free(text);
+    return rc;
+}
+
+int kl_conf_file_set(const char *path, const char *key, const char *value, kl_val_kind_t kind)
+{
+    if (!conf_key_valid(key) || !value || !kl_conf_value_ok(value, kind)) {
+        errno = EINVAL;
+        return -1;
+    }
+    size_t len;
+    char *text = conf_slurp(path, 1, &len);
+    if (!text)
+        return -1;
+    /* worst case: a new line with every byte of value quoted */
+    size_t n = len + strlen(key) + 4 * strlen(value) + 8;
+    char *out = malloc(n);
+    if (!out) {
+        free(text);
+        errno = ENOMEM;
+        return -1;
+    }
+    int rc = kl_conf_set_kind(text, key, value, kind, out, n);
+    free(text);
+    if (rc < 0) {
+        free(out);
+        errno = EINVAL;
+        return -1;
+    }
+    rc = kl_write_file_atomic(path, out, strlen(out));
+    int e = errno;
+    free(out);
+    errno = e;
+    return rc;
 }
 
 long kl_sleep_next(long s)

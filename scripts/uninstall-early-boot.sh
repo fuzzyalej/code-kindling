@@ -39,7 +39,7 @@ done
 FACTS="$(remote_capture "$(early_facts_script)" "stock=1
 ota=0
 root=ro
-installed=0123456789abcdef0123456789abcdef")" || die "cannot reach $(target) (USBNetwork up? see docs/BUILD.md)"
+installed=0123456789abcdef0123456789abcdef")" || die "cannot reach $(target) (USBNetwork up? see docs/INSTALL.md)"
 [ "$(fact stock)" = 1 ] ||
     die "$(target) is not running stock (no /etc/upstart/system_setup.conf). From Code Kindling use: chroot /proc/1/root sh -c 'mntroot rw; rm -f /etc/upstart/$JOB_NAME.conf; mntroot ro'"
 [ "$(fact ota)" = 0 ] || die "an OTA update is running on the device; try again later"

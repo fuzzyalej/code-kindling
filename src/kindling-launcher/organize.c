@@ -258,8 +258,7 @@ static void draw_shelves(organize_t *o, kl_ui_t *ui)
 
     kindle_rect_t hr = header_rect(ui), ns = newshelf_rect(ui);
     ui_header(ui, (kindle_rect_t){hr.x, hr.y, ns.x - hr.x, hr.h}, "Shelves", NULL);
-    kindle_fb_hline(ui->fb, hr.x, hr.y + hr.h - 2, hr.w, KINDLE_BLACK);
-    kindle_fb_hline(ui->fb, hr.x, hr.y + hr.h - 1, hr.w, KINDLE_BLACK);
+    ui_header_rule(ui, hr);
     ui_button(ui, ns, "+ New shelf", 0);
     ui_button(ui, rescan_rect(ui), "Rescan", 0);
 
@@ -277,15 +276,16 @@ static void draw_shelves(organize_t *o, kl_ui_t *ui)
         kindle_rect_t nr = {r.x, r.y, r.w - mw, r.h};
         ui_text_in(ui, ui->font_m, nr, KL_MARGIN, KL_ALIGN_LEFT,
                    item < o->shelves.n ? o->shelves.name[item] : "Unshelved", KINDLE_BLACK);
-        kindle_fb_hline(ui->fb, r.x + KL_MARGIN, r.y + r.h - 1, r.w - 2 * KL_MARGIN, KINDLE_GRAY(11));
+        ui_row_rule(ui, r);
     }
     ui_pager(ui, kl_list_pager(&l), o->page, kl_page_count(n, rows));
 }
 
 static void draw_check(kl_ui_t *ui, kindle_rect_t box, int on)
 {
-    kindle_fb_rect(ui->fb, box, on ? KINDLE_BLACK : KINDLE_WHITE);
-    kindle_fb_rect_outline(ui->fb, box, 2, KINDLE_BLACK);
+    /* black and white only: a tap pushes it with DU */
+    kindle_fb_rect(ui->fb, box, KINDLE_WHITE);
+    kindle_fb_key(ui->fb, box, on ? KINDLE_BLACK : KINDLE_WHITE);
     if (on)
         ui_text_in(ui, ui->font_l, box, 0, KL_ALIGN_CENTER, "\xe2\x9c\x93", KINDLE_WHITE); /* ✓ */
 }
@@ -339,7 +339,7 @@ static void draw_book_row(organize_t *o, kl_ui_t *ui, kindle_rect_t r, int row)
         ui_text_in(ui, ui->font_m, (kindle_rect_t){tx, r.y, tw, r.h}, 0, KL_ALIGN_LEFT, stem,
                    KINDLE_BLACK);
     }
-    kindle_fb_hline(ui->fb, r.x + KL_MARGIN, r.y + r.h - 1, r.w - 2 * KL_MARGIN, KINDLE_GRAY(11));
+    ui_row_rule(ui, r);
 }
 
 /* Back, the shelf name, and "N books" ("N selected" in Select mode). */
@@ -364,13 +364,13 @@ static void draw_shelf(organize_t *o, kl_ui_t *ui)
 
     draw_shelf_header(o, ui);
 
-    kindle_rect_t bar = bar_rect(ui);
-    ui_clear(ui, bar);
+    /* the actions as keys on a tray (Select mode's Cancel mid-gray) */
+    ui_tray(ui, bar_rect(ui));
     const char *labels[4];
     int nb = bar_labels(o, labels);
     for (int i = 0; i < nb; i++)
-        ui_button(ui, bar_button(ui, nb, i), labels[i], 0);
-    kindle_fb_hline(ui->fb, bar.x, bar.y + bar.h - 1, bar.w, KINDLE_GRAY(10));
+        ui_button_on(ui, bar_button(ui, nb, i), labels[i],
+                     o->selecting && i == nb - 1 ? KL_BTN_SECONDARY : KL_BTN_PLAIN, KINDLE_UI_TRAY);
 
     if (n == 0)
         ui_text_in(ui, ui->font_m, kl_list_row(&l, 0), KL_MARGIN, KL_ALIGN_CENTER,
@@ -875,11 +875,11 @@ static kl_action_t handle_shelves(organize_t *o, kl_ui_t *ui, int x, int y)
     int rows = kl_list_rows(&l), n = o->shelves.n + 1;
     kindle_rect_t hr = header_rect(ui);
     if (hit_column(newshelf_rect(ui), hr, x, y)) {
-        ui_flash(ui, newshelf_rect(ui));
+        ui_press(ui, newshelf_rect(ui));
         return new_shelf(ui);
     }
     if (hit_column(rescan_rect(ui), hr, x, y)) {
-        ui_flash(ui, rescan_rect(ui));
+        ui_press(ui, rescan_rect(ui));
         fprintf(stderr, "kindling-launcher: organize: rescan\n");
         return act(KL_ACT_RESCAN);
     }
@@ -906,7 +906,7 @@ static kl_action_t handle_shelf(organize_t *o, kl_ui_t *ui, int x, int y)
     kindle_rect_t hr = header_rect(ui);
     kindle_rect_t back = kl_back_button(hr);
     if (hit_column(back, hr, x, y)) {
-        ui_flash(ui, back);
+        ui_press(ui, back);
         o->view = ORG_SHELVES;
         o->shelf[0] = '\0';
         o->page = 0;
@@ -920,7 +920,7 @@ static kl_action_t handle_shelf(organize_t *o, kl_ui_t *ui, int x, int y)
         kindle_rect_t b = bar_button(ui, nb, i);
         if (!hit_column(b, bar_rect(ui), x, y))
             continue;
-        ui_flash(ui, b);
+        ui_press(ui, b);
         if (o->selecting) {
             if (i == 0) { /* all on page */
                 for (int k = 0; k < rows && o->page * rows + k < n; k++) {

@@ -13,7 +13,7 @@ boot gets through its steps.
   advance at 20 px is exactly 12 px), license in `LICENSE.DejaVu`.
 * libkindle-eink keeps an identical copy, `kindle-cellfont.h`, for the
   graffiti sleep screen: after `make font` here, run `make -C
-  ../libkindle-eink cellfont` (`make test` fails while they differ).
+  ../libkindle-eink cellfont` (`make test-eink` fails while they differ).
 * Why a bitmap and not the TTF at run time: pure black/white pixels, so a DU
   refresh (1-bit) shows exactly what GC16 shows; no FreeType, no font file
   and no libfreetype in the image needed for the splash; identical pixels
@@ -54,6 +54,9 @@ kindling-splash -o splash.png      the initial state into a file (kindling-early
 kindling-splash -t                 the current state as text
 ```
 
+`-w` (draw and `--step`) waits for the panel update to finish before
+exiting; `-F FB.pgm` uses a PGM file as the framebuffer (host tests).
+
 * **Early/stock phase** (emergency.sh, stock busybox, our image not even
   mounted): `splash_step ID RESULT` only appends `ID=RESULT` to the exported
   `KINDLING_SPLASH_STEPS`. Stage 1 runs in the chroot, which cannot see the
@@ -92,13 +95,13 @@ launcher's first frame: one GC16 of the home screen, drawn in memory over
 the splash (status bar, content and nav bar tile the whole screen), with no
 blank screen in between.
 
-## Not verified on the device yet
+## Verified on the device (2026-11-30)
 
-* That the stock `eips -f -g` leaves exactly our PNG's pixels in the
-  framebuffer (the in-place path). If not, stage 1 logs `full redraw
-  (GC16)` after an early boot: one extra flash, the picture is still right.
-* How the DU updates look on the panel (they should be indistinguishable
-  from the GC16 picture: the splash has no gray pixels).
+* The stock `eips -f -g` leaves exactly our PNG's pixels in the
+  framebuffer: after an early boot stage 1 logs `splash already up, 5 step
+  row(s) updated (DU)`, with no second flash. If that ever changes, stage 1
+  logs `full redraw (GC16)` instead: one extra flash, the picture is still
+  right.
 
 ## Tests
 

@@ -135,14 +135,15 @@ gesture() {
 }
 pos_file() { ls "$1"/kindling/reader/*.pos 2>/dev/null | head -n 1; }
 pages_file() { ls "$1"/kindling/reader/*.pages 2>/dev/null | head -n 1; }
-# The reader's page-count helper (its only child), "" if none.
-helper_pid() { ps -o pid= --ppid "$RPID" 2>/dev/null | tr -d ' ' | head -n 1; }
+# The reader's page-count helper (the sleep-cover helper may run once the
+# page counter is done), "" if none.
+helper_pid() { ps -o pid=,args= --ppid "$RPID" 2>/dev/null | awk '/ --paginate /{ print $1; exit }'; }
 no_zombie() { ! ps -o stat= --ppid "$RPID" 2>/dev/null | grep -q Z; }
 gone() { ! kill -0 "$1" 2>/dev/null; }
 # CPU ticks (utime + stime) of the reader so far.
 cpu_ticks() { awk '{ print $14 + $15 }' "/proc/$RPID/stat"; }
 # Wait for a helper and put its pid in HP.
-catch_helper() { wait_for "$TMO" sh -c "ps -o pid= --ppid $RPID | grep -q ." && HP=$(helper_pid) && test -n "$HP"; }
+catch_helper() { wait_for "$TMO" sh -c "ps -o args= --ppid $RPID | grep -q -e ' --paginate '" && HP=$(helper_pid) && test -n "$HP"; }
 
 echo "test_loop"
 S=$T/s1
@@ -401,7 +402,9 @@ check "helper: pages: total N within 30 s" wait_for 30 seen '^pages: total '
 total=$(grep '^pages: total ' "$LOG" | head -n 1 | cut -d' ' -f3)
 check "helper: N > 100 ($total)" test "${total:-0}" -gt 100
 check "helper: <key>.pages written" test -n "$(pages_file "$S")"
-check "helper: reaped (no zombie, no child)" wait_for 3 sh -c "test -z \"\$(ps -o pid= --ppid $RPID)\""
+# (the sleep-cover helper may start once the page counter is done)
+check "helper: reaped (no zombie, no page counter)" \
+	wait_for 3 sh -c "! ps -o stat=,args= --ppid $RPID | grep -q -e '^Z' -e ' --paginate '"
 gesture tap 379 512
 check "helper: menu shows page 1 of $total" \
 	wait_log "^position: Chapter 1 · 0% · page 1 of $total\$"
@@ -515,6 +518,56 @@ check "failed restyle with the helper running -> exit 2" exits_with 2
 check "failed restyle with the helper running -> helper gone" gone "$HP"
 XENV=
 
+# 19: the sleep screen chosen in Settings (settings.conf, shared with the
+# launcher): Blank is all white; with an owner name, a band at the bottom.
+# reader-mock writes the framebuffer after drawing it to
+# $KINDLING_READER_SLEEP_DUMP (mock builds only).
+sleep_dump_ok() { # sleep_dump_ok <pgm> <band 0|1>
+	python3 -I - "$1" "$2" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+head = b"P5\n758 1024\n255\n"
+assert data.startswith(head), "bad header"
+px = data[len(head):]
+W, H, BAND = 758, 1024, 72
+assert len(px) == W * H, "size"
+top = px[: W * (H - BAND)]
+assert all(b == 0xFF for b in top), "above the band: not all white"
+bottom = px[W * (H - BAND):]
+if sys.argv[2] == "1":
+    assert all(b == 0 for b in bottom[: 2 * W]), "no black rule"
+    assert sum(1 for b in bottom if b < 0x80) > 100, "no band text"
+else:
+    assert all(b == 0xFF for b in bottom), "band without an owner"
+PY
+}
+for band in 0 1; do
+	S2=$T/sleep$band
+	mkdir -p "$S2/kindling"
+	printf 'KINDLING_SLEEP_SCREEN=blank\n' > "$S2/kindling/settings.conf"
+	[ $band = 1 ] && printf "KINDLING_OWNER_NAME='O'\\\\''Brien'\n" >> "$S2/kindling/settings.conf"
+	rm -f "$T/sleep.pgm"
+	XENV="KINDLING_READER_SLEEP_DUMP=$T/sleep.pgm"
+	start "$S2" "$FIX/small.epub"
+	XENV=
+	if [ $band = 0 ]; then
+		check "the sleep-cover helper starts after the page counter" \
+			wait_for "$TMO" sh -c "sed -n '/^pages: total /,\$p' '$LOG' | grep -q '^sleep-cover: started\$'"
+		check "the sleep-cover helper finishes" wait_log '^sleep-cover: done$'
+		check "sleep cover saved for the opened book" \
+			sh -c "ls '$S2/kindling/covers/'*-sleep.pgm >/dev/null 2>&1"
+	fi
+	mark
+	printf 'suspend\n' > "$T/events"
+	wait_log '^powerd: suspend$'
+	check "suspend, sleep screen blank (owner $band): logged" wait_log '^sleep: blank'
+	check "suspend, sleep screen blank (owner $band): framebuffer" wait_for "$TMO" test -s "$T/sleep.pgm"
+	check "blank sleep screen is white, band only with an owner ($band)" sleep_dump_ok "$T/sleep.pgm" $band
+	printf 'wake\n' > "$T/events"
+	wait_log '^powerd: wake$'
+	kill -TERM "$RPID"
+	exits_with 0
+done
 if [ $fail -ne 0 ]; then
 	for f in "$T"/log.*; do echo "--- $f"; cat "$f"; done
 	echo "test_loop: FAILED"; exit 1

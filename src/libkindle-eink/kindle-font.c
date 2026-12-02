@@ -16,6 +16,7 @@
 #include "kindle-internal.h"
 
 #define CACHE_SIZE 256
+#define DERIVED_MAX 4
 
 typedef struct {
     int loaded;
@@ -34,6 +35,9 @@ struct kindle_font {
     const char *ellipsis;
     glyph_t cache[CACHE_SIZE];
     glyph_t scratch;
+    char *path;                          /* for kindle__font_sized */
+    int size_px;
+    kindle_font_t *derived[DERIVED_MAX]; /* owned, freed with this font */
 };
 
 /* ---- UTF-8 ---- */
@@ -116,7 +120,26 @@ kindle_font_t *kindle_font_load(const char *path, int size_px)
         f->descent = 0;
     f->has_kerning = FT_HAS_KERNING(f->face) ? 1 : 0;
     f->ellipsis = FT_Get_Char_Index(f->face, 0x2026) ? "\xe2\x80\xa6" : "...";
+    f->size_px = size_px;
+    f->path = strdup(path); /* NULL only disables kindle__font_sized */
     return f;
+}
+
+kindle_font_t *kindle__font_sized(kindle_font_t *f, int size_px)
+{
+    if (!f || size_px <= 0 || size_px == f->size_px || !f->path)
+        return f;
+    int i;
+    for (i = 0; i < DERIVED_MAX && f->derived[i]; i++)
+        if (f->derived[i]->size_px == size_px)
+            return f->derived[i];
+    if (i == DERIVED_MAX)
+        return f;
+    kindle_font_t *d = kindle_font_load(f->path, size_px);
+    if (!d)
+        return f;
+    f->derived[i] = d;
+    return d;
 }
 
 void kindle_font_free(kindle_font_t *f)
@@ -126,6 +149,9 @@ void kindle_font_free(kindle_font_t *f)
     for (int i = 0; i < CACHE_SIZE; i++)
         free(f->cache[i].bmp);
     free(f->scratch.bmp);
+    for (int i = 0; i < DERIVED_MAX; i++)
+        kindle_font_free(f->derived[i]);
+    free(f->path);
     FT_Done_Face(f->face);
     FT_Done_FreeType(f->lib);
     free(f);
@@ -179,6 +205,14 @@ static const glyph_t *get_glyph(kindle_font_t *f, uint32_t cp)
     }
     render_into(f, cp, &f->scratch);
     return &f->scratch;
+}
+
+int kindle__font_cap_px(kindle_font_t *f)
+{
+    if (!f)
+        return 0;
+    const glyph_t *g = get_glyph(f, 'H');
+    return g->bmp && g->top > 0 ? g->top : f->ascent * 7 / 10;
 }
 
 /* ---- layout + drawing ---- */

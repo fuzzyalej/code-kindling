@@ -32,9 +32,9 @@ CPPFLAGS += -D_FILE_OFFSET_BITS=64 -I$(SRC) -I../../src/libkindle-eink/include -
 SANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
 
 # Pure modules under test (more are added by later tasks).
-MODS     := style.c store.c policy.c events.c coverfmt.c
+MODS     := style.c store.c policy.c events.c coverfmt.c light.c
 MOD_SRCS := $(addprefix $(SRC)/,$(MODS)) $(LAUNCHER)/util.c
-HDRS     := $(wildcard $(SRC)/*.h) ../test-harness.h
+HDRS     := $(wildcard $(SRC)/*.h) $(wildcard $(LAUNCHER)/sleep*.h) ../test-harness.h
 
 MUPDF_CFLAGS ?=
 MUPDF_LIBS   ?=
@@ -58,7 +58,8 @@ VIEW_SRCS := $(SRC)/view.c $(SRC)/fonts.c $(UI_SRCS) $(DOC_SRCS) $(EINK_SRCS)
 # test_reader: the pure modules + menu/toc drawing (fb + font only)
 READER_SRCS := $(MOD_SRCS) $(UI_SRCS) $(addprefix $(LIBSRC)/,kindle-fb.c kindle-epdc.c kindle-font.c)
 READER_LIBS := $(if $(strip $(MUPDF_LIBS)),$(MUPDF_LIBS),$(FREETYPE_LIBS))
-MOCK_SRCS := $(SRC)/main.c $(VIEW_SRCS)
+# the reader's sleep screen is the launcher's (sleepscreen.c over sleepprefs.c)
+MOCK_SRCS := $(SRC)/main.c $(VIEW_SRCS) $(LAUNCHER)/sleepprefs.c $(LAUNCHER)/sleepscreen.c
 EINK_CPPFLAGS := -I$(LIBSRC) $(FREETYPE_CFLAGS) $(MUPDF_CFLAGS)
 FIXTURES := $(abspath $(BUILD)/fixtures)
 FONTS    := $(abspath $(BUILD)/fonts)

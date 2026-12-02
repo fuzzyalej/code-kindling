@@ -24,6 +24,7 @@
 
 #define TILES (KL_GRID_COLS * KL_GRID_ROWS)
 #define TAB_PAD 20 /* label padding on each side of a tab */
+#define TAB_INSET (KL_MARGIN - 3) /* tabs row inset; a pill is 3 px inside its tab */
 
 static const char ARROW_L[] = "\xe2\x97\x82"; /* ◂ */
 static const char ARROW_R[] = "\xe2\x96\xb8"; /* ▸ */
@@ -111,6 +112,14 @@ static const char *tab_label(const home_t *h, int i)
     return i == 0 ? "All" : h->tabs[i - 1];
 }
 
+/* The tabs inside the tab row: inset so the first pill lines up with the
+ * search box below (tabs_hit gives the insets to the end tabs). */
+static kindle_rect_t tabs_row(kindle_rect_t row)
+{
+    kindle_rect_t r = {row.x + TAB_INSET, row.y, row.w - 2 * TAB_INSET, row.h};
+    return r;
+}
+
 static int tabgeom(const home_t *h, kl_ui_t *ui, kindle_rect_t row, tabgeom_t *g)
 {
     g->n = h->ntabs + 1;
@@ -164,15 +173,12 @@ static kindle_rect_t arrow_rect(kindle_rect_t row, int right)
     return r;
 }
 
-static void draw_tab(kl_ui_t *ui, kindle_font_t *f, kindle_rect_t r, const char *label, int on,
-                     int sep)
+/* The selected tab is a black pill (the keyboard's pressed look), the others
+ * plain labels. */
+static void draw_tab(kl_ui_t *ui, kindle_font_t *f, kindle_rect_t r, const char *label, int on)
 {
-    if (on)
-        kindle_fb_rect(ui->fb, kl_inset(r, 6), KINDLE_BLACK);
-    ui_text_in(ui, f, r, TAB_PAD - 6, KL_ALIGN_CENTER, label,
-               on ? KINDLE_WHITE : KINDLE_BLACK);
-    if (sep)
-        kindle_fb_vline(ui->fb, r.x, r.y + 10, r.h - 20, KINDLE_GRAY(8));
+    kindle_rect_t p = {r.x + 3, r.y, r.w - 6, r.h};
+    ui_pill(ui, f, p, label, on, KINDLE_WHITE);
 }
 
 static void draw_tabs(home_t *h, kl_ui_t *ui, kindle_rect_t row)
@@ -189,19 +195,20 @@ static void draw_tabs(home_t *h, kl_ui_t *ui, kindle_rect_t row)
     h->tab_page = page_clamp(h->tab_page, g.pages);
     int p = h->tab_page, e = page_end(&g, p);
     for (int i = g.starts[p]; i < e; i++)
-        draw_tab(ui, ui->font_m, tab_rect(&g, row, p, i), tab_label(h, i), i == h->tab,
-                 i > g.starts[p] || p > 0);
+        draw_tab(ui, ui->font_m, tab_rect(&g, row, p, i), tab_label(h, i), i == h->tab);
     if (p > 0)
-        draw_tab(ui, ui->font_l, arrow_rect(row, 0), ARROW_L, 0, 0);
+        draw_tab(ui, ui->font_l, arrow_rect(row, 0), ARROW_L, 0);
     if (e < g.n)
-        draw_tab(ui, ui->font_l, arrow_rect(row, 1), ARROW_R, 0, 1);
+        draw_tab(ui, ui->font_l, arrow_rect(row, 1), ARROW_R, 0);
     tabgeom_free(&g);
-    kindle_fb_hline(ui->fb, row.x, row.y + row.h - 1, row.w, KINDLE_GRAY(10));
 }
 
 /* Tab under (x,y): 0..ntabs, -2 = left arrow, -3 = right arrow, -1 = none. */
 static int tabs_hit(home_t *h, kl_ui_t *ui, kindle_rect_t row, int x, int y)
 {
+    /* the TAB_INSET margins at the screen's edges count as the end tabs */
+    if (y >= row.y && y < row.y + row.h && x >= row.x - TAB_INSET && x < row.x + row.w + TAB_INSET)
+        x = x < row.x ? row.x : x >= row.x + row.w ? row.x + row.w - 1 : x;
     if (!kindle_rect_contains(row, x, y))
         return -1;
     tabgeom_t g;
@@ -234,7 +241,7 @@ void home_draw_search_field(kl_ui_t *ui, kindle_rect_t s, const char *text, int 
 {
     kindle_rect_t b = search_box(s);
     kindle_fb_rect(ui->fb, s, KINDLE_WHITE);
-    kindle_fb_rect_outline(ui->fb, b, 2, KINDLE_BLACK);
+    kindle_fb_round_rect_outline(ui->fb, b, KINDLE_UI_RADIUS, KINDLE_UI_LINE, KINDLE_BLACK);
     kindle_rect_t t = b;
     if (clear) {
         kindle_rect_t c = kl_search_clear(s);
@@ -294,7 +301,7 @@ void home_draw(home_t *h, kl_ui_t *ui)
     h->page = kl_page_clamp(h->page, h->view.n, TILES);
     int pages = kl_page_count(h->view.n, TILES);
 
-    draw_tabs(h, ui, l.tabs);
+    draw_tabs(h, ui, tabs_row(l.tabs));
     home_draw_search_field(ui, l.search, h->query, h->query[0] != '\0');
 
     if (h->books.n == 0) {
@@ -381,7 +388,7 @@ home_action_t home_handle_event(home_t *h, kl_ui_t *ui, const kindle_event_t *ev
         return act(HOME_ACTION_NONE);
     int x = ev->tap.x, y = ev->tap.y;
 
-    int t = tabs_hit(h, ui, l.tabs, x, y);
+    int t = tabs_hit(h, ui, tabs_row(l.tabs), x, y);
     if (t == -2 || t == -3)
         return act(HOME_ACTION_REFRESH); /* tab page changed */
     if (t >= 0) {

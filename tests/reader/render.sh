@@ -37,9 +37,13 @@ else
 	done
 fi
 mkdir -p "$T/storage"
+# frontlight at 40 % (the reader copies it into its private state dir and
+# never writes this file or the real /tmp/kindling-frontlight)
+echo 40 > "$T/frontlight"
 
 run() {
 	env KINDLING_STORAGE="$T/storage" KINDLING_READER_FONTS="$FONTS" \
+		KINDLING_FRONTLIGHT="$T/frontlight" KINDLING_STATUS="$T/no-status" \
 		KINDLING_FONT="${KINDLING_FONT:-$DEJAVU}" "$@"
 }
 
@@ -48,6 +52,8 @@ for b in small.epub long.epub comic.cbz brokenpage.cbz; do
 done
 # fixed-layout menu over page 1 (Library, Contents, "Page 1 of 3")
 run "$BIN" --render "$OUT" "$T/fixtures/doc.pdf" first,menu,next,last
+# fixed-layout menu after a tap on the light + (own run: over page 1)
+run "$BIN" --render "$OUT" "$T/fixtures/doc.pdf" menu-light
 # a book without an outline: the menu has no Contents
 run "$BIN" --render "$OUT" "$T/fixtures/notoc.epub" menu
 # Gutenberg-style chapters (blank first pages): the walk must skip them.
@@ -61,13 +67,17 @@ missing=0
 for s in small-01-first small-02-next small-03-last doc-01-first comic-01-first \
 	brokenpage-02-next pagebreak-01-first small-04-menu small-05-menu-larger \
 	small-06-menu-inter small-07-contents long-07-contents long-08-contents-p2 small-09-sleep \
-	doc-02-menu notoc-01-menu; do
+	small-10-menu-light doc-02-menu doc-01-menu-light notoc-01-menu; do
 	if [ ! -s "$OUT/$s.pgm" ]; then
 		echo "render.sh: missing $s.pgm" >&2
 		missing=1
 	fi
 done
 [ "$missing" = 0 ]
+grep -qx 40 "$T/frontlight" || {
+	echo "render.sh: --render wrote the frontlight control file" >&2
+	exit 1
+}
 
 # The sleep screen is the launcher's (same function, same fonts): when the
 # launcher's render output exists, the two PGMs must be byte-identical.

@@ -31,7 +31,7 @@ static const char *const art_lines[] = {
     "  [*] launcher ............................. _",
     "",
     "  greetz -> NiLuJe (bridge, mkk, usbnet, mrpi, fbink)",
-    "            the KOReader crew . the mobileread folks",
+    "            the mobileread folks . the e-ink tinkerers",
     "            buildroot . mupdf . everyone who ever",
     "            jailbroke a kindle just to see if they could",
     "",

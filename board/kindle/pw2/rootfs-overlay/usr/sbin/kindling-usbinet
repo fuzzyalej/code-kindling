@@ -1,0 +1,39 @@
+#!/bin/sh
+# kindling-usbinet apply — Internet over USB (Settings > Network).
+#
+# The computer at the other end of the cable (192.168.15.201, see
+# /etc/sv/usbnet/run) can share its connection; on Linux:
+#   sudo sysctl -w net.ipv4.ip_forward=1
+#   sudo iptables -t nat -A POSTROUTING -s 192.168.15.0/24 -j MASQUERADE
+#
+# KINDLING_USB_INET=1 in settings.conf (read with kindling-setting), usb0 has
+# its address and wlan0 has none ("WiFi wins"):
+#   default route via 192.168.15.201 on usb0 (unless route -n has it), and
+#   ${KINDLING_RESOLV:-/etc/resolv.conf} = our three lines (the host as the
+#   name server, 1.1.1.1 as a fallback), marked "# kindling-usbinet".
+# Otherwise: that default route is removed (errors ignored) and the resolver
+# file only if it is ours (udhcpc's for WiFi is kept).
+#
+# Idempotent. Run by the launcher on a toggle, by the usbnet service every
+# 30 s and by /etc/wpa_supplicant/action.sh on WiFi CONNECTED/DISCONNECTED.
+HOST=192.168.15.201
+IFACE=usb0
+MARK='# kindling-usbinet'
+RESOLV=${KINDLING_RESOLV:-/etc/resolv.conf}
+
+[ "${1-}" = apply ] || { echo "usage: kindling-usbinet apply" >&2; exit 2; }
+
+has_addr() { ifconfig "$1" 2>/dev/null | grep -q 'inet addr:'; }
+
+on=$(/usr/sbin/kindling-setting KINDLING_USB_INET 0)
+if [ "$on" = 1 ] && [ -d /sys/class/net/$IFACE ] && has_addr $IFACE && ! has_addr wlan0; then
+	route -n 2>/dev/null | grep -q "^0\.0\.0\.0  *$HOST .* $IFACE\$" ||
+		route add default gw $HOST dev $IFACE
+	want=$(printf '%s\nnameserver %s\nnameserver 1.1.1.1' "$MARK" "$HOST")
+	# write through (a symlink to /tmp on the device), only when it differs
+	[ "$(cat "$RESOLV" 2>/dev/null)" = "$want" ] || printf '%s\n' "$want" > "$RESOLV"
+else
+	route del default gw $HOST dev $IFACE 2>/dev/null
+	[ "$(head -n 1 "$RESOLV" 2>/dev/null)" = "$MARK" ] && rm -f "$RESOLV"
+fi
+exit 0

@@ -14,7 +14,8 @@ make -C src/libkindle-eink install DESTDIR=$TARGET PREFIX=/usr
 ```
 
 Link consumers with `libkindle-eink.a $(FREETYPE_LIBS)` (`make print-libs`).
-Only glibc 2.17-era APIs are used (device userspace: glibc 2.20).
+Only old glibc APIs are used (the image has glibc 2.38, but the kernel is
+3.0.35: nothing that needs a newer syscall; see docs/TOOLCHAIN.md).
 
 ## Tests
 
@@ -57,6 +58,19 @@ for (;;) {
 }
 ```
 
+## Controls' look
+
+The keyboard's visual language for app UIs (the launcher and the reader use
+it), in `kindle-eink.h`: `KINDLE_UI_RADIUS` (7), `KINDLE_UI_LINE` (1),
+`KINDLE_UI_TRAY` (`0xDD`), `KINDLE_UI_EDGE` (hairline, `0x99`),
+`KINDLE_UI_SECONDARY` (`0xBB`) and `KINDLE_UI_RULE` (list separators,
+`0xCC`); `kindle_fb_key(fb, r, fill)` draws a key (rounded fill + 1 px black
+outline, corners untouched), `kindle_fb_invert_round(fb, r, radius)` inverts
+a rounded rect (touch feedback; twice restores it) and
+`kindle_fb_fade(fb, r, hi_black, lo_white)` maps r's grays linearly into
+`hi_black..lo_white` (a modal scrim). Gray needs GL16/GC16: DU is black and
+white only. (`kindle-kbd.c` keeps its own copies of the same values.)
+
 ## Keyboard
 
 `kindle-kbd.c` draws a QWERTY (ASCII) on-screen keyboard over the bottom 3/8
@@ -93,18 +107,51 @@ labels are drawn upper-case while it is on). Text is append-only; backspace
 removes the last code point; a key that would push the text past `max` bytes
 is ignored (`KINDLE_KBD_NONE`). `kindle_kbd_press` changes state only.
 
+Labels: the caller's font picks the typeface only; the keyboard draws its
+labels in sizes derived from the key height (81 px on the PW2), loaded once
+from the same font file and owned by the caller's font object (internal
+`kindle__font_sized`, freed with `kindle_font_free`; the caller's font keeps
+its size): letters and symbols at 52% of the key height in px per em (42 px;
+DejaVu Sans: cap height ~31 px, ~38% of the key, `w`/`m` keep a margin to the
+key sides), the shift/backspace icons at 52%, the words (`?123`/`ABC`,
+`space`, done) at 36%. Every label is centred on the band from its cap height
+down to half the font's descender, so descender letters (`p`, `y`, `q`, `j`)
+do not look low and all keys share one baseline per row.
+
 Refresh rules (`kindle_kbd_tap`): the key is drawn inverted and refreshed
 alone with DU, the state changes, then the key is redrawn normally and
 refreshed alone: DU for the white keys (letters, symbols, space), GL16 for the
 gray backspace and done keys. DU is 1-bit: it would turn their gray fill black
 or white, while the white keys are black and white only (black outline and
-label; the label's antialiasing snaps to 1 bit until the next GL16, as
-before). The tray in a key's rounded corners is redrawn with the same gray, so
-those pixels do not change and the partial update leaves them alone. If the labels changed (shift or layer toggled, result
-`KINDLE_KBD_LAYOUT`; or shift consumed by a letter, result still
-`KINDLE_KBD_TEXT`) the whole keyboard area is instead redrawn with one
-partial GL16. A press that changes the text always returns `KINDLE_KBD_TEXT`. Never GC16 or a full refresh; the caller
-refreshes its own text field.
+label; the label's antialiasing snaps to 1 bit until the next full redraw).
+The tray in a key's rounded corners is redrawn with the same gray, so those
+pixels do not change and the partial update leaves them alone.
+
+If the labels change (shift or `?123`/`ABC`, result `KINDLE_KBD_LAYOUT`; or a
+letter typed while shift is on, result still `KINDLE_KBD_TEXT`) there is no
+DU invert: the keyboard area is redrawn and refreshed with **one GC16
+(UPDATE_MODE_FULL) of the keyboard area only**, a short flash of the bottom
+3/8 while the rest of the screen stays still. Why GC16 here (the one
+exception to "no GC16 for interaction"):
+
+* The old sequence was a DU of the key, then a GL16 of the whole area over
+  pixels the DU was still driving; the EPDC ran them one after the other, so
+  the panel showed two stages, and GL16 (non-flashing, tuned for small
+  gray-to-gray changes) over ~40 large glyphs changing at once left ghosts of
+  the old labels and settled unevenly across the keys.
+* GC16 drives every pixel of the region through black/white to its target,
+  so all keys change in the same single pass and no trace of the old labels
+  (or of earlier presses' DU-snapped antialiasing) remains. FULL rather than
+  PARTIAL so the gray tray and special keys are refreshed too and the whole
+  area flashes uniformly instead of only the changed glyph pixels.
+* It costs about the same time as the GL16 it replaces (~490 ms vs ~485 ms
+  measured for page turns, docs/DEVICE-FACTS.md) and layer/shift changes are
+  rare compared with character presses, which stay DU of the key (fast, no
+  flash). REAGL is full-screen only on the PW2 (would refresh the text field
+  too); GC16_FAST/AUTO are partial and would ghost like GL16.
+
+A press that changes the text always returns `KINDLE_KBD_TEXT`. Never a
+full-screen refresh; the caller refreshes its own text field.
 
 ## Sleep screen
 
@@ -143,9 +190,20 @@ kindle_sleep_draw(fb, kindle_sleep_next(NULL)); /* then a GC16 refresh */
   to the rootfs mount point). A missing or unreadable file continues from
   the index this process showed last, so the rotation still advances in a
   running launcher when the storage is read-only.
+* **Other styles** (Settings > Display > Sleep screen; composed by
+  `kl_sleep_draw` in `src/kindling-launcher/sleepscreen.c`):
+  `kindle_sleep_draw_pgm(fb, path)` draws a full-screen P5 PGM of exactly
+  the panel size 1:1 (the reader's saved `<key>-sleep.pgm` book cover); any
+  other size, a bad header or short data returns -1 and draws nothing.
+  `kindle_sleep_owner_band(fb, font, text)` paints a white
+  `KINDLE_SLEEP_BAND_H` (72) px band at the bottom with a 2 px black rule
+  and the text centred (clipped to w - 32 px). On the graffiti it covers
+  the bottom rows (wake hint and footer). The band needs a FreeType font:
+  `tests/test-sleep` links `kindle-font.c`.
 * **Tests.** `tests/test-sleep.c`: every screen fits the panel with a 12 px
   white margin, is pure black/white, roughly centred and distinct; the
-  rotation persists, wraps, survives garbage and an unwritable path.
+  rotation persists, wraps, survives garbage and an unwritable path; a
+  PGM is drawn 1:1 or not at all; the band's rule, white and text.
   `make -C tests sleep-art-check` (part of `make test`) fails when
   `kindle-cellfont.h` differs from the splash's font or, with figlet
   installed, `kindle-sleep-art.h` is stale. `SLEEP_PREVIEW_DIR=dir

@@ -2,7 +2,6 @@
 /test_wpa
 /san/
 /out/
-/test_koreader
 /test_reader_launch
 /test_wifi
 /test_fsops
@@ -11,3 +10,9 @@
 /test_bootgood
 /test_covercache
 /test_covers
+/test_setconf
+/test_textwrap
+/test_network
+/test_sysupd
+/test_clock
+/test_sleepprefs

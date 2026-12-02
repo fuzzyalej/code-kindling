@@ -82,8 +82,7 @@ void kl_name_trim(char *s);
  * (also for bytes < 0x20) / "A name can't end with a dot." / "That name is too long." (> 200 bytes) */
 const char *kl_name_problem(const char *name);
 /* kl_name_problem, then for shelves (folders in documents/): "A shelf name can't start
- * with a dot." (hidden, never listed) / "A shelf name can't end with .sdr." (looks like
- * a KOReader sidecar: skipped by the library, and a book of that stem would claim it). */
+ * with a dot." (hidden, never listed). */
 const char *kl_shelf_name_problem(const char *name);
 /* kl_name_problem, then for a book's new stem: "A book name can't start with a dot."
  * (a hidden file: the library would no longer list the book). */
@@ -97,26 +96,18 @@ int kl_dir_has_ci(const char *dir, const char *name, const char *except);
  * the last '.'; names without one (or with only a leading '.') get it at the end. Folders
  * are never suffixed by these operations (shelf create/rename refuse a clash). 0 / -1. */
 int kl_unique_name(const char *dir, const char *name, char *out, size_t n);
-int kl_sdr_path(const char *book, char *out, size_t n);   /* "<dir>/<stem>.sdr" */
 /* Every book operation: book is a regular file (lstat) with a book extension inside root, not
  * protected (and <root>/kindling must exist or clearly not exist: any other stat failure
  * refuses with EPERM); the destination is a confined directory on the same filesystem (st_dev), else -1
  * with errno EINVAL / EPERM / EXDEV. kindling/ is recognised by name and by identity (dev+ino
  * of every folder up to the root: FAT matches "Kindling" too). out (may be NULL) gets the
- * book's new path.
- * KOReader sidecar <stem>.sdr: it follows the book (to the new stem; a move picks a suffix
- * free for both the book and its .sdr) only if it is a real folder holding only non-book
- * files, no other book in the folder has the same stem (Dune.epub + Dune.pdf share
- * Dune.sdr), and it holds no metadata.<x>.lua(.old) of another extension (KOReader opens
- * formats the launcher doesn't list: html, rtf, md, ...). Otherwise, or if its target is taken, it stays in place (logged). */
+ * book's new path. Only the book file moves; nothing next to it follows. */
 int kl_book_move(const char *root, const char *book, const char *dest_dir, char *out, size_t n);
 /* stem is trimmed, the extension kept; a case-only change is allowed. EEXIST if another entry
  * is named <stem><ext> (any case), EINVAL if kl_book_stem_problem refuses the stem or
  * kl_name_problem the name. */
 int kl_book_rename(const char *root, const char *book, const char *stem, char *out, size_t n);
-/* Unlinks the book, then its sidecar: an own one is deleted (never following symlinks); a
- * shared one loses only the book's metadata.<ext>.lua (+ .old); any other (holding folders or
- * books, or not a folder) is kept and logged. */
+/* Unlinks the book (only the book file). */
 int kl_book_delete(const char *root, const char *book);
 /* Shelves = folders directly in <root>/documents (created by kl_shelf_create if missing).
  * Names are trimmed and checked with kl_shelf_name_problem (EINVAL). */
@@ -124,8 +115,8 @@ int kl_shelf_create(const char *root, const char *name);              /* EEXIST,
 int kl_shelf_rename(const char *root, const char *old, const char *name); /* case-only change allowed */
 typedef struct { int moved, failed, kept_files, removed; } kl_shelf_del_t;
 /* Move every book below the shelf (any depth, symlinks not followed, no other
- * filesystem; not inside hidden or *.sdr folders) with its .sdr into documents/
- * (suffixed like a move, free for the book and its .sdr), then rmdir the emptied folders bottom-up. Non-book files are
+ * filesystem; not inside hidden folders) into documents/ (suffixed like a move),
+ * then rmdir the emptied folders bottom-up. Non-book files are
  * never deleted: kept_files counts what is left (symlinks included) and removed = 1
  * only if the shelf folder itself went. 0, or -1 if the shelf is invalid. */
 int kl_shelf_delete(const char *root, const char *name, kl_shelf_del_t *res);

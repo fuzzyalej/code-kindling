@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "kindle-eink.h"
+#include "kindle-internal.h"
 
 #define PAD_X 8
 #define PAD_Y 12
@@ -29,6 +30,13 @@
 #define TRAY_EDGE  KINDLE_GRAY(9)    /* hairline above the tray */
 #define SPECIAL    KINDLE_GRAY(11)   /* 0xBB: shift, backspace, layer, done */
 #define SHIFT_ON   KINDLE_GRAY(4)    /* shift key while shift is on */
+
+/* Label sizes in percent of the key height (px per em): letters and symbols
+ * (cap height ~ 38% of the key), the shift/backspace icons, and the word
+ * labels (?123, ABC, space, done). */
+#define SIZE_CHAR  52
+#define SIZE_ICON  52
+#define SIZE_WORD  36
 
 #define LAB_SHIFT "\xe2\x87\xa7"     /* U+21E7 */
 #define LAB_BKSP  "\xe2\x8c\xab"     /* U+232B */
@@ -233,11 +241,20 @@ void kindle_kbd_draw_key(kindle_fb_t *fb, const kindle_kbd_t *k, int key, int in
     kindle_fb_rect(fb, kk->r, TRAY);
     kindle_fb_round_rect(fb, kk->r, RADIUS, bg);
     kindle_fb_round_rect_outline(fb, kk->r, RADIUS, LINE, KINDLE_BLACK);
-    kindle_text_metrics_t m = kindle_font_measure(k->font, kk->label);
+    int pct = kk->kind == KINDLE_KEY_CHAR ? SIZE_CHAR
+            : kk->kind == KINDLE_KEY_SHIFT || kk->kind == KINDLE_KEY_BACKSPACE ? SIZE_ICON
+            : SIZE_WORD;
+    kindle_font_t *font = kindle__font_sized(k->font, kk->r.h * pct / 100);
+    kindle_text_metrics_t m = kindle_font_measure(font, kk->label);
     int maxw = kk->r.w - 8;
     int tw = m.width_px < maxw ? m.width_px : maxw;
-    kindle_fb_text_clip(fb, kk->r.x + (kk->r.w - tw) / 2, kk->r.y + (kk->r.h - m.height_px) / 2,
-                        kk->label, k->font, fg, maxw);
+    /* Centre the band from the cap height down to half the descender: the
+     * cap height alone makes p/y/q/j look low, ascent + descent puts every
+     * label high. One rule for all keys, so a row shares one baseline. */
+    int band_up = kindle__font_cap_px(font), band_down = m.descent / 2;
+    int baseline = kk->r.y + (kk->r.h - band_up - band_down) / 2 + band_up;
+    kindle_fb_text_clip(fb, kk->r.x + (kk->r.w - tw) / 2, baseline - m.ascent,
+                        kk->label, font, fg, maxw);
 }
 
 void kindle_kbd_draw(kindle_fb_t *fb, const kindle_kbd_t *k)
@@ -254,16 +271,30 @@ kindle_kbd_result_t kindle_kbd_tap(kindle_kbd_t *k, kindle_fb_t *fb, int x, int 
     if (key < 0)
         return KINDLE_KBD_NONE;
     kindle_rect_t r = k->keys[key].r;
+    kindle_key_kind_t kind = k->keys[key].kind;
     int special = is_special(&k->keys[key]);
-
     int shift_before = k->shift;
-    kindle_kbd_draw_key(fb, k, key, 1);
-    kindle_fb_refresh(fb, r, KINDLE_REFRESH_DU);
+
+    /* Shift and ?123/ABC (and a letter while shift is on) relabel the
+     * keyboard: the new labels are the feedback, so no DU invert of the key
+     * first (a DU then a refresh of the whole area over the same pixels
+     * looked like a two-stage stutter). */
+    int relabels = kind == KINDLE_KEY_SHIFT || kind == KINDLE_KEY_LAYER ||
+                   (k->shift && kind == KINDLE_KEY_CHAR);
+    if (!relabels) {
+        kindle_kbd_draw_key(fb, k, key, 1);
+        kindle_fb_refresh(fb, r, KINDLE_REFRESH_DU);
+    }
     kindle_kbd_result_t res = kindle_kbd_press(k, key);
     /* labels changed: layer/shift toggled, or shift consumed by a letter */
     if (res == KINDLE_KBD_LAYOUT || k->shift != shift_before) {
+        /* one flashing GC16 (FULL) of the keyboard area only: every pixel
+         * is driven through black/white to its new level, so the old labels,
+         * the DU-snapped edges of earlier presses and the pressed key all
+         * clear in a single, uniform update. A non-flashing GL16 over ~40
+         * changed glyphs left ghosts and settled unevenly. */
         kindle_kbd_draw(fb, k);
-        kindle_fb_refresh(fb, k->area, KINDLE_REFRESH_GL16);
+        kindle_fb_refresh(fb, k->area, KINDLE_REFRESH_GC16);
     } else {
         /* white keys are black/white only (DU); a gray special key needs GL16 */
         kindle_kbd_draw_key(fb, k, key, 0);

@@ -95,8 +95,7 @@ static void draw_row(home_t *h, kl_ui_t *ui, kindle_rect_t row, const kl_book_t 
         kindle_rect_t n = {x, row.y, w, row.h};
         ui_text_in(ui, ui->font_m, n, 0, KL_ALIGN_LEFT, name, KINDLE_BLACK);
     }
-    kindle_fb_hline(ui->fb, row.x + KL_MARGIN, row.y + row.h - 1, row.w - 2 * KL_MARGIN,
-                    KINDLE_GRAY(12));
+    ui_row_rule(ui, row);
 }
 
 /* Strip + pager for strip page *page (clamped). No refresh. */

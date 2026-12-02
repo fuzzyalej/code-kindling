@@ -18,3 +18,7 @@ CONFIG_DEPMOD=y
 CONFIG_STAT=y
 CONFIG_FEATURE_STAT_FORMAT=y
 CONFIG_FEATURE_STAT_FILESYSTEM=y
+# Network time (Settings > Device; /usr/sbin/kindling-ntp-sync) and the 30 s
+# cut-off around it
+CONFIG_NTPD=y
+CONFIG_TIMEOUT=y

@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -59,10 +60,14 @@ int rd_link_hit(const rd_links_t *l, int x, int y, int slop)
     return best;
 }
 
-void rd_refresh_init(rd_refresh_t *r)
+void rd_refresh_init(rd_refresh_t *r, int full_every)
 {
     r->since_full = 0;
     r->full_every = RD_FULL_EVERY_DEFAULT;
+    if (full_every == 0)
+        r->full_every = INT_MAX; /* never: since_full never gets there */
+    else if (full_every >= 1 && full_every <= RD_FULL_EVERY_MAX)
+        r->full_every = full_every;
     r->turn_mode = RD_TURN_MODE_DEFAULT;
     const char *e = getenv("KINDLING_READER_FULL_EVERY");
     if (e && *e) {

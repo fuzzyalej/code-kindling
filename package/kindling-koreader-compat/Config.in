@@ -1,9 +1,0 @@
-config BR2_PACKAGE_KINDLING_KOREADER_COMPAT
-	bool "kindling-koreader-compat"
-	help
-	  Stand-ins for Amazon tools the bundled KOReader runs on a
-	  Kindle: /usr/bin/lipc-wait-event, which blocks quietly so
-	  KOReader's input loop does not spin on a dead pipe.
-	  Remove together with KOReader.
-
-	  src/kindling-koreader-compat

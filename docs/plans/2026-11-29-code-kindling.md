@@ -1,5 +1,7 @@
 # Code Kindling Implementation Plan
 
+> **2026-12-02:** KOReader was removed from Code Kindling; formats only it opened are in [the backlog](../BACKLOG.md). Kept as history.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a custom Buildroot-based Linux distribution ("Code Kindling") for a jailbroken Kindle PW2 that replaces the Amazon stack with a minimal, ad-free, custom e-reader OS — dual-booting safely alongside the stock OS.

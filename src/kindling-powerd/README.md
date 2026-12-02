@@ -54,8 +54,8 @@ If the control file doesn't exist at startup, the daemon adopts the current hard
 The daemon tries these hardware paths in order (each under `$KINDLING_SYSROOT`):
 
 1. `/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-bl.0/backlight/max77696-bl/{brightness,max_brightness}`
-2. `/sys/class/backlight/max77696-bl/{brightness,max_brightness}`. This is the alias KOReader uses on the PW2.
-3. `/sys/devices/virtual/misc/frontlight`. If it is a directory, the daemon writes `<dir>/brightness`; otherwise it writes the node itself. It writes the **percentage** unscaled. This format is **unverified**.
+2. `/sys/class/backlight/max77696-bl/{brightness,max_brightness}` (the class alias of the same device).
+3. `/sys/devices/virtual/misc/frontlight`. If it is a directory, the daemon writes `<dir>/brightness`; otherwise it writes the node itself. It writes the **percentage** unscaled. On the PW2 this node is a misc character device (10:162), not a sysfs value (docs/DEVICE-FACTS.md); paths 1 and 2 exist there, so this fallback is never reached.
 
 ### Events FIFO: `$KINDLING_EVENTS` (default `/run/kindling-events`)
 
@@ -124,7 +124,7 @@ The launcher just runs `touch` on it (or calls `utimensat`). The contents are ig
   A failed write (for example `EBUSY` when a wakeup event aborts the suspend) is logged, and the daemon runs the same resume path. It does not retry.
 - **Signals.** `SIGTERM`/`SIGINT` restore the remembered frontlight level and exit 0. `SIGPIPE` is ignored. Transient errors never make the daemon exit. The main loop does not allocate memory.
 - **Clock.** Idle timing uses `CLOCK_MONOTONIC`, which does not advance during suspend.
-- **Battery fallback.** If the max77696 `capacity` file is unreadable, the daemon falls back to `/sys/devices/system/wario_battery/wario_battery0/battery_capacity`, the Lab126 driver that KOReader reads on the PW2.
+- **Battery fallback.** If the max77696 `capacity` file is unreadable, the daemon falls back to `/sys/devices/system/wario_battery/wario_battery0/battery_capacity`, the Lab126 driver on the PW2.
 
 ## What is known about suspend on PW2 / 3.0.35-lab126
 
@@ -132,20 +132,20 @@ The launcher just runs `touch` on it (or calls `utimensat`). The contents are ig
 
 The research below was done 2026-11-29, before that.
 
-**Confirmed from the KOReader source** (`frontend/device/kindle/device.lua`, `powerd.lua`):
+**Confirmed from the device code of an open-source Kindle e-reader app** (2026-11-29):
 
-- KOReader never writes `/sys/power/state` itself. It leaves suspend to Amazon's `powerd`:
+- That app never writes `/sys/power/state` itself. It leaves suspend to Amazon's `powerd`:
   - To trigger a suspend it simulates the power button (`lipc-set-prop com.lab126.powerd powerButton 1`, or `powerd_test -p`).
   - It listens for lipc events: `goingToScreenSaver`, `outOfScreenSaver`, `readyToSuspend`, `wakeupFromSuspend`, `charging`, `notCharging`.
   - It sets timed wakeups with `rtcWakeup <s>`, which powerd only accepts in the `readyToSuspend` state.
-- PW2 paths in KOReader:
+- PW2 paths it uses:
   - frontlight: `/sys/class/backlight/max77696-bl/brightness`
   - battery status: `/sys/class/power_supply/max77696-battery/status`
   - capacity: `/sys/devices/system/wario_battery/wario_battery0/battery_capacity`
   - charging: `/sys/devices/system/wario_charger/wario_charger0/charging`
   - cover hall sensor: `/sys/devices/system/wario_hall/wario_hall0/hall_enable`
-- KOReader's brightness scale is 0..24, set through the lipc `flIntensity` property. It writes raw sysfs only to turn the light off, and it marks the PW2 `canTurnFrontlightOff = no`. The raw `max_brightness` is not documented.
-- KOReader auto-detects input devices. The PW2 touch screen is usually `/dev/input/event1`. The power button reaches KOReader only through powerd events, so KOReader's code doesn't show which input device carries it.
+- Its brightness scale is 0..24, set through the lipc `flIntensity` property. It writes raw sysfs only to turn the light off, and it marks the PW2 `canTurnFrontlightOff = no`. The raw `max_brightness` is not documented.
+- It auto-detects input devices. The PW2 touch screen is usually `/dev/input/event1`. The power button reaches the app only through powerd events, so its code doesn't show which input device carries it.
 
 **Community reports** (MobileRead; anecdotal):
 
@@ -162,9 +162,9 @@ The research below was done 2026-11-29, before that.
 
 ## Needs on-device verification
 
-1. Check that `cat /sys/power/state` lists `mem`, and that `echo mem > /sys/power/state` actually suspends **with Amazon powerd stopped**. Also check that the power button wakes the device, and whether USB plug-in does too. If `mem` is unreliable, try `KINDLING_SUSPEND_STATE=standby`.
-2. Find the power-key input device: check `/proc/bus/input/devices` for something like `max77696-onkey` or gpio-keys. Confirm it reports `KEY_POWER` (116) with values 1/0, and see whether a press is delivered after resume. The 2 s debounce assumes it is; if only the release arrives, the key is not armed, so it is ignored either way.
-3. Read `max_brightness` of `max77696-bl`, and check whether brightness 0 really turns the light off, given KOReader's `canTurnFrontlightOff = no`. Find out what `/sys/devices/virtual/misc/frontlight` actually contains, since the fallback writes a percentage there.
+1. Done (2026-11-29): `/sys/power/state` lists `standby mem`, and `echo mem` suspends and resumes. Still open: whether USB plug-in wakes the device.
+2. Done: the power key is `max77696-onkey` (`/dev/input/event0`, `KEY_POWER`); presses and releases are both delivered (see "Power key" above).
+3. Partly done: `max_brightness` of `max77696-bl` is 4095, and `/sys/devices/virtual/misc/frontlight` is a misc character device. Still open: whether brightness 0 really turns the light off, given that app's `canTurnFrontlightOff = no`.
 4. Confirm that `max77696-charger/online` exists, and how it relates to `max77696-uic`.
 5. Check that the EPDC (`mxc_epdc_fb`) survives suspend/resume without Amazon powerd, and that a full refresh on `wake` is enough.
 6. Check the wake sources: which RTC (`rtc0` or `rtc1`) can wake the device, and whether `/sys/class/rtc/rtcN/wakealarm` works. This matters for a future periodic battery check or a deep-sleep timer.

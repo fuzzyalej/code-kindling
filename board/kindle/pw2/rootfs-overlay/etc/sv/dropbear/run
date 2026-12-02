@@ -13,7 +13,17 @@
 # /etc/dropbear -> /var/run/dropbear lives on tmpfs, so host keys are kept on
 # the user partition (/mnt/storage/kindling/dropbear) and copied in at start;
 # otherwise every boot / rootfs reflash would change the host key.
+#
+# SSH off in Settings (KINDLING_SSH=0 in settings.conf, read with
+# kindling-setting): stay down, also after a reboot. `sv down .` tells runsv
+# not to restart us; `sv status` then reports down, which the launcher shows.
 exec 2>&1
+
+if [ "$(/usr/sbin/kindling-setting KINDLING_SSH 1)" = 0 ]; then
+	echo "dropbear: SSH is off in Settings (KINDLING_SSH=0): staying down"
+	sv down .
+	exec sleep 600
+fi
 
 KEYDIR=/etc/dropbear
 PERSIST=/mnt/storage/kindling/dropbear

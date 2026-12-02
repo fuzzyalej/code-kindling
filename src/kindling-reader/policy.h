@@ -24,8 +24,11 @@ typedef enum { RD_SHOW_TURN, RD_SHOW_CHAPTER_START, RD_SHOW_JUMP, RD_SHOW_REDRAW
 typedef struct { int since_full, full_every; kindle_refresh_mode_t turn_mode; } rd_refresh_t;
 #define RD_FULL_EVERY_DEFAULT 6
 #define RD_TURN_MODE_DEFAULT KINDLE_REFRESH_GL16 /* GL16: chosen on the device, docs/DEVICE-FACTS.md reader spike */
-/* Defaults, then $KINDLING_READER_FULL_EVERY (1..100), $KINDLING_READER_TURN_MODE (gl16|reagl). */
-void rd_refresh_init(rd_refresh_t *r);
+/* full_every: the setting (rd_settings_t.full_every: -1 default
+ * RD_FULL_EVERY_DEFAULT, 0 never (stored as INT_MAX), 1..100; else the
+ * default), then $KINDLING_READER_FULL_EVERY (1..100) overrides it;
+ * $KINDLING_READER_TURN_MODE (gl16|reagl). */
+void rd_refresh_init(rd_refresh_t *r, int full_every);
 kindle_refresh_mode_t rd_refresh_pick(rd_refresh_t *r, rd_show_t why, int reflowable);
 
 /* Position in the book, [0,1]: 0 on the first page, 1 on the last (the

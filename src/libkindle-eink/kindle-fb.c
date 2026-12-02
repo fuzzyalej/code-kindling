@@ -318,6 +318,36 @@ void kindle_fb_round_rect_outline(kindle_fb_t *fb, kindle_rect_t r, int rad, int
     }
 }
 
+void kindle_fb_key(kindle_fb_t *fb, kindle_rect_t r, uint8_t fill)
+{
+    kindle_fb_round_rect(fb, r, KINDLE_UI_RADIUS, fill);
+    kindle_fb_round_rect_outline(fb, r, KINDLE_UI_RADIUS, KINDLE_UI_LINE, KINDLE_BLACK);
+}
+
+void kindle_fb_invert_round(kindle_fb_t *fb, kindle_rect_t r, int rad)
+{
+    if (!fb || r.w <= 0 || r.h <= 0)
+        return;
+    rad = clamp_radius(r, rad);
+    for (int row = 0; row < r.h; row++) {
+        int in = round_inset(row, r.h, rad), y = r.y + row;
+        for (int x = r.x + in; x < r.x + r.w - in; x++)
+            kindle_fb_pixel(fb, x, y, (uint8_t)(255 - kindle_fb_get_pixel(fb, x, y)));
+    }
+}
+
+void kindle_fb_fade(kindle_fb_t *fb, kindle_rect_t r, uint8_t hi_black, uint8_t lo_white)
+{
+    if (!fb || !kindle__clip(&r, kindle__fb_rect(fb)))
+        return;
+    int span = (int)lo_white - (int)hi_black;
+    for (int y = r.y; y < r.y + r.h; y++)
+        for (int x = r.x; x < r.x + r.w; x++) {
+            int g = kindle_fb_get_pixel(fb, x, y);
+            kindle_fb_pixel(fb, x, y, (uint8_t)(hi_black + (g * span + 127) / 255));
+        }
+}
+
 void kindle_fb_blit(kindle_fb_t *fb, kindle_rect_t r, const uint8_t *data)
 {
     if (!fb || !data)

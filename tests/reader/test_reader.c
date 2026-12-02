@@ -9,12 +9,14 @@
 #include "coverfmt.h"
 #include "events.h"
 #include "kindle-eink.h"
+#include "light.h"
 #include "menu.h"
 #include "policy.h"
 #include "store.h"
 #include "style.h"
 #include "test-harness.h"
 #include "toc.h"
+#include "util.h"
 
 static void test_size_ladder(void)
 {
@@ -244,11 +246,12 @@ static void test_settings_defaults(void)
 {
     mk_tmp();
     setenv("KINDLING_STORAGE", tmpl_dir, 1);
-    rd_settings_t s = {99, RD_FACE_INTER};
+    rd_settings_t s = {99, RD_FACE_INTER, 7};
     rd_settings_load(&s);
     CHECK(s.size_idx == RD_SIZE_DEFAULT && s.face == RD_FACE_LITERATA);
+    CHECK_EQ_INT(s.full_every, -1);
     CHECK_EQ_INT(rd_state_mkdir(), 0);
-    rd_settings_t w = {4, RD_FACE_INTER};
+    rd_settings_t w = {4, RD_FACE_INTER, -1};
     CHECK_EQ_INT(rd_settings_save(&w), 0);
     memset(&s, 0, sizeof s);
     rd_settings_load(&s);
@@ -282,6 +285,67 @@ static void test_settings_garbage_defaults(void)
     write_settings("\xff\xfe\x00\x01 junk\x80\n=\n==", 15);
     rd_settings_load(&s);
     CHECK(s.size_idx == RD_SIZE_DEFAULT && s.face == RD_FACE_LITERATA);
+    unsetenv("KINDLING_STORAGE");
+    rm_tmp();
+}
+
+static void read_settings(char *buf, size_t n)
+{
+    char path[600];
+    snprintf(path, sizeof path, "%s/kindling/reader/settings.conf", tmpl_dir);
+    if (kl_read_file(path, buf, n) < 0)
+        buf[0] = '\0';
+}
+
+/* Review focus 1: the reader's file has two writers (the reader on a size /
+ * face change, the launcher's Settings > Reading). Neither drops the
+ * other's keys. */
+static void test_settings_keep_full_every(void)
+{
+    mk_tmp();
+    setenv("KINDLING_STORAGE", tmpl_dir, 1);
+    rd_state_mkdir();
+    char buf[256];
+    write_settings("SIZE=3\nFACE=inter\nFULL_EVERY=0\n", 31);
+    rd_settings_t s;
+    rd_settings_load(&s);
+    CHECK(s.size_idx == 3 && s.face == RD_FACE_INTER && s.full_every == 0);
+    s.size_idx = 4;
+    CHECK_EQ_INT(rd_settings_save(&s), 0);
+    read_settings(buf, sizeof buf);
+    CHECK(strcmp(buf, "SIZE=4\nFACE=inter\nFULL_EVERY=0\n") == 0);
+    write_settings("SIZE=3\nFACE=inter\n", 18);
+    rd_settings_load(&s);
+    CHECK_EQ_INT(s.full_every, -1);
+    write_settings("SIZE=3\nFACE=inter\nFULL_EVERY=abc\n", 33);
+    rd_settings_load(&s);
+    CHECK_EQ_INT(s.full_every, -1);
+    write_settings("SIZE=3\nFACE=inter\nFULL_EVERY=500\n", 33);
+    rd_settings_load(&s);
+    CHECK_EQ_INT(s.full_every, -1);
+    write_settings("SIZE=3\nFACE=inter\nFULL_EVERY=20\n", 32);
+    rd_settings_load(&s);
+    CHECK_EQ_INT(s.full_every, 20);
+    s.full_every = -1;
+    CHECK_EQ_INT(rd_settings_save(&s), 0);
+    read_settings(buf, sizeof buf);
+    CHECK(strcmp(buf, "SIZE=3\nFACE=inter\n") == 0);
+    unsetenv("KINDLING_STORAGE");
+    rm_tmp();
+}
+
+static void test_launcher_write_keeps_size_face(void)
+{
+    mk_tmp();
+    setenv("KINDLING_STORAGE", tmpl_dir, 1);
+    rd_state_mkdir();
+    char path[600];
+    snprintf(path, sizeof path, "%s/kindling/reader/settings.conf", tmpl_dir);
+    rd_settings_t s = {4, RD_FACE_INTER, -1};
+    CHECK_EQ_INT(rd_settings_save(&s), 0);
+    CHECK_EQ_INT(kl_conf_file_set(path, "FULL_EVERY", "10", KL_VAL_WORD), 0);
+    rd_settings_load(&s);
+    CHECK(s.size_idx == 4 && s.face == RD_FACE_INTER && s.full_every == 10);
     unsetenv("KINDLING_STORAGE");
     rm_tmp();
 }
@@ -499,7 +563,7 @@ static void test_refresh_every_6(void)
 {
     rd_refresh_t r;
     clear_refresh_env();
-    rd_refresh_init(&r);
+    rd_refresh_init(&r, -1);
     for (int i = 1; i <= 12; i++)
         CHECK_EQ_INT(rd_refresh_pick(&r, RD_SHOW_TURN, 1),
                      i % 6 == 0 ? KINDLE_REFRESH_GC16 : RD_TURN_MODE_DEFAULT);
@@ -509,7 +573,7 @@ static void test_refresh_resets(void)
 {
     rd_refresh_t r;
     clear_refresh_env();
-    rd_refresh_init(&r);
+    rd_refresh_init(&r, -1);
     for (int i = 0; i < 3; i++)
         rd_refresh_pick(&r, RD_SHOW_TURN, 1);
     CHECK_EQ_INT(rd_refresh_pick(&r, RD_SHOW_CHAPTER_START, 1), KINDLE_REFRESH_GC16);
@@ -530,21 +594,46 @@ static void test_refresh_env(void)
     rd_refresh_t r;
     clear_refresh_env();
     setenv("KINDLING_READER_FULL_EVERY", "2", 1);
-    rd_refresh_init(&r);
+    rd_refresh_init(&r, -1);
     CHECK_EQ_INT(rd_refresh_pick(&r, RD_SHOW_TURN, 1), RD_TURN_MODE_DEFAULT);
     CHECK_EQ_INT(rd_refresh_pick(&r, RD_SHOW_TURN, 1), KINDLE_REFRESH_GC16);
     clear_refresh_env();
     setenv("KINDLING_READER_TURN_MODE", "reagl", 1);
-    rd_refresh_init(&r);
+    rd_refresh_init(&r, -1);
     CHECK_EQ_INT(r.turn_mode, KINDLE_REFRESH_REAGL);
     setenv("KINDLING_READER_TURN_MODE", "bogus", 1);
     setenv("KINDLING_READER_FULL_EVERY", "0", 1);
-    rd_refresh_init(&r);
+    rd_refresh_init(&r, -1);
     CHECK_EQ_INT(r.turn_mode, RD_TURN_MODE_DEFAULT);
     CHECK_EQ_INT(r.full_every, RD_FULL_EVERY_DEFAULT);
     setenv("KINDLING_READER_FULL_EVERY", "101", 1);
-    rd_refresh_init(&r);
+    rd_refresh_init(&r, -1);
     CHECK_EQ_INT(r.full_every, RD_FULL_EVERY_DEFAULT);
+    clear_refresh_env();
+}
+
+static void test_refresh_full_every(void)
+{
+    rd_refresh_t r;
+    clear_refresh_env();
+    rd_refresh_init(&r, 10);
+    CHECK_EQ_INT(r.full_every, 10);
+    rd_refresh_init(&r, -1);
+    CHECK_EQ_INT(r.full_every, 6);
+    rd_refresh_init(&r, 0); /* never */
+    int full = 0;
+    for (int i = 0; i < 500; i++)
+        full += rd_refresh_pick(&r, RD_SHOW_TURN, 1) == KINDLE_REFRESH_GC16;
+    CHECK_EQ_INT(full, 0);
+    rd_refresh_init(&r, 1);
+    CHECK_EQ_INT(rd_refresh_pick(&r, RD_SHOW_TURN, 1), KINDLE_REFRESH_GC16);
+    rd_refresh_init(&r, 101); /* out of range: default */
+    CHECK_EQ_INT(r.full_every, 6);
+    setenv("KINDLING_READER_FULL_EVERY", "3", 1);
+    rd_refresh_init(&r, 10);
+    CHECK_EQ_INT(r.full_every, 3);
+    rd_refresh_init(&r, 0);
+    CHECK_EQ_INT(r.full_every, 3);
     clear_refresh_env();
 }
 
@@ -648,9 +737,13 @@ static void test_menu_layout_reflowable(void)
     CHECK_EQ_INT(m.library.h, 72);
     CHECK_EQ_INT(m.smaller.y, 824);
     CHECK_EQ_INT(m.inter.x + m.inter.w, 702);
+    CHECK_EQ_INT(m.sheet.y, MH - 296);
+    CHECK_EQ_INT(m.light.y, MH - 280);
+    CHECK_EQ_INT(m.light_plus.x + m.light_plus.w, 702);
     CHECK_EQ_INT(m.text_controls, 1);
     CHECK_EQ_INT(m.has_contents, 1);
-    kindle_rect_t c[] = {m.library, m.contents, m.smaller, m.larger, m.literata, m.inter};
+    kindle_rect_t c[] = {m.library,     m.contents,    m.smaller,    m.larger,  m.literata,
+                         m.inter,       m.light_label, m.light_minus, m.light_bar, m.light_plus};
     int n = (int)(sizeof c / sizeof c[0]);
     for (int i = 0; i < n; i++) {
         CHECK(c[i].h >= 60);
@@ -674,6 +767,143 @@ static void test_menu_hit(void)
     CHECK_EQ_INT(rd_menu_hit(&m, 620, 856), RD_MENU_INTER);
     CHECK_EQ_INT(rd_menu_hit(&m, 379, 950), RD_MENU_STAY);
     CHECK_EQ_INT(rd_menu_hit(&m, 379, 500), RD_MENU_CLOSE);
+    /* light row: y 744..807; label, −, bar, + */
+    CHECK_EQ_INT(rd_menu_hit(&m, 100, 776), RD_MENU_STAY);
+    CHECK_EQ_INT(rd_menu_hit(&m, 258, 776), RD_MENU_LIGHT_MINUS);
+    CHECK_EQ_INT(rd_menu_hit(&m, 460, 776), RD_MENU_LIGHT_BAR);
+    CHECK_EQ_INT(rd_menu_hit(&m, 666, 776), RD_MENU_LIGHT_PLUS);
+    CHECK_EQ_INT(rd_menu_hit(&m, 302, 776), RD_MENU_STAY); /* between − and the bar */
+    CHECK_EQ_INT(rd_menu_hit(&m, 460, 740), RD_MENU_STAY); /* above the row */
+}
+
+static void test_menu_light_level(void)
+{
+    rd_menu_layout_t m;
+    rd_menu_layout(MW, MH, 1, 1, &m);
+    /* − / + step by 10, clamp, snap an off-step level first */
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_MINUS, 0, 40), 30);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_PLUS, 0, 40), 50);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_MINUS, 0, 0), 0);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_PLUS, 0, 100), 100);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_PLUS, 0, 37), 50);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_PLUS, 0, -1), 10); /* unknown = 0 */
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_MINUS, 0, 140), 90);
+    /* bar: segment i -> (i+1)*10; the level's own segment -> i*10 */
+    kindle_rect_t s0 = rd_menu_light_segment(&m, 0), s4 = rd_menu_light_segment(&m, 4),
+                  s9 = rd_menu_light_segment(&m, 9);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s4.x + s4.w / 2, 0), 50);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s4.x + s4.w / 2, 50), 40);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s0.x, 30), 10);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s0.x, 10), 0);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s4.x + s4.w + 1, 0), 50); /* gap */
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s9.x + s9.w - 1, 0), 100);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, m.light_bar.x + m.light_bar.w - 1, 0),
+                 100);
+    CHECK_EQ_INT(s9.x + s9.w, m.light_bar.x + m.light_bar.w);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_SMALLER, 300, 40), -1);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_STAY, 300, 40), -1);
+    /* every bar x maps through the hit test to a level */
+    for (int x = m.light_bar.x; x < m.light_bar.x + m.light_bar.w; x++) {
+        int lv = rd_menu_light_level(&m, rd_menu_hit(&m, x, m.light.y + 32), x, 0);
+        CHECK(lv >= 10 && lv <= 100 && lv % 10 == 0);
+    }
+}
+
+static void test_menu_light_draw(void)
+{
+    rd_menu_layout_t m;
+    rd_menu_layout(MW, MH, 1, 1, &m);
+    kindle_fb_t *fb = kindle_fb_open_mem(MW, MH, 0, NULL);
+    CHECK(fb != NULL);
+    if (!fb)
+        return;
+    kindle_fb_clear(fb, KINDLE_GRAY(8));
+    rd_menu_draw(fb, NULL, &m, "T", "P", 2, RD_FACE_LITERATA, 40);
+    kindle_rect_t s3 = rd_menu_light_segment(&m, 3), s4 = rd_menu_light_segment(&m, 4);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s3.x + s3.w / 2, s3.y + s3.h / 2), KINDLE_BLACK);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x + s4.w / 2, s4.y + s4.h / 2), KINDLE_WHITE);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x, s4.y + s4.h / 2), KINDLE_BLACK); /* outline */
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 379, 500), KINDLE_GRAY(8));         /* page kept */
+    /* the row alone: nothing outside m.light changes */
+    kindle_fb_clear(fb, KINDLE_GRAY(8));
+    rd_menu_draw_light(fb, NULL, &m, 100);
+    int outside = 0, inside_black = 0;
+    for (int y = 0; y < MH; y++)
+        for (int x = 0; x < MW; x++) {
+            uint8_t p = kindle_fb_get_pixel(fb, x, y);
+            if (!kindle_rect_contains(m.light, x, y))
+                outside += p != KINDLE_GRAY(8);
+            else
+                inside_black += p == KINDLE_BLACK;
+        }
+    CHECK_EQ_INT(outside, 0);
+    CHECK(inside_black > 0);
+    kindle_rect_t s9 = rd_menu_light_segment(&m, 9);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s9.x + s9.w / 2, s9.y + s9.h / 2), KINDLE_BLACK);
+    kindle_fb_close(fb);
+}
+
+static void write_str(const char *path, const char *s)
+{
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs(s, f);
+        fclose(f);
+    }
+}
+
+static void test_light_get_set(void)
+{
+    mk_tmp();
+    char st[300], fl[300], bl[300], path[400], buf[32];
+    snprintf(st, sizeof st, "%s/status", tmpl_dir);
+    snprintf(fl, sizeof fl, "%s/frontlight", tmpl_dir);
+    snprintf(bl, sizeof bl, "%s/sys/class/backlight/max77696-bl", tmpl_dir);
+    setenv("KINDLING_STATUS", st, 1);
+    setenv("KINDLING_FRONTLIGHT", fl, 1);
+    setenv("KINDLING_SYSROOT", tmpl_dir, 1);
+    CHECK_EQ_INT(rd_light_get(), -1); /* nothing there */
+    /* sysfs: 2048 of 4095 -> 50 % */
+    snprintf(path, sizeof path, "mkdir -p '%s'", bl);
+    CHECK(system(path) == 0);
+    snprintf(path, sizeof path, "%s/brightness", bl);
+    write_str(path, "2048\n");
+    snprintf(path, sizeof path, "%s/max_brightness", bl);
+    write_str(path, "4095\n");
+    CHECK_EQ_INT(rd_light_get(), 50);
+    /* the control file wins over sysfs, clamped */
+    write_str(fl, "130\n");
+    CHECK_EQ_INT(rd_light_get(), 100);
+    /* powerd's status wins over both */
+    write_str(st, "battery=80\ncharging=0\ncharger_online=0\nfrontlight=30\nstate=awake\n");
+    CHECK_EQ_INT(rd_light_get(), 30);
+    write_str(st, "battery=80\nfrontlight=-1\n"); /* unknown there: next source */
+    CHECK_EQ_INT(rd_light_get(), 100);
+    /* set: "N\n", clamped, atomically (no .tmp left) */
+    CHECK_EQ_INT(rd_light_set(70), 0);
+    FILE *f = fopen(fl, "r");
+    CHECK(f != NULL);
+    if (f) {
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        buf[n] = 0;
+        fclose(f);
+        CHECK(strcmp(buf, "70\n") == 0);
+    }
+    CHECK_EQ_INT(rd_light_set(-5), 0);
+    CHECK_EQ_INT(rd_light_get(), 0);
+    CHECK_EQ_INT(rd_light_set(250), 0);
+    CHECK_EQ_INT(rd_light_get(), 100);
+    snprintf(path, sizeof path, "%s.tmp", fl);
+    CHECK(access(path, F_OK) != 0);
+    /* unwritable location -> -1 */
+    snprintf(path, sizeof path, "%s/missing-dir/frontlight", tmpl_dir);
+    setenv("KINDLING_FRONTLIGHT", path, 1);
+    CHECK_EQ_INT(rd_light_set(50), -1);
+    unsetenv("KINDLING_STATUS");
+    unsetenv("KINDLING_FRONTLIGHT");
+    unsetenv("KINDLING_SYSROOT");
+    rm_tmp();
 }
 
 static void test_menu_layout_fixed(void)
@@ -684,7 +914,13 @@ static void test_menu_layout_fixed(void)
     CHECK_EQ_INT(m.smaller.w, 0);
     CHECK_EQ_INT(m.inter.w, 0);
     CHECK(m.position.h >= 60);
-    CHECK_EQ_INT(rd_menu_hit(&m, 130, 856), RD_MENU_CLOSE);
+    CHECK_EQ_INT(m.sheet.y, MH - 176);
+    CHECK_EQ_INT(m.light.y, MH - 160);
+    CHECK(m.light.y + m.light.h < m.position.y);
+    CHECK_EQ_INT(rd_menu_hit(&m, 130, 800), RD_MENU_CLOSE);
+    CHECK_EQ_INT(rd_menu_hit(&m, 258, 896), RD_MENU_LIGHT_MINUS);
+    CHECK_EQ_INT(rd_menu_hit(&m, 666, 896), RD_MENU_LIGHT_PLUS);
+    CHECK_EQ_INT(rd_menu_hit(&m, 460, 896), RD_MENU_LIGHT_BAR);
     CHECK_EQ_INT(rd_menu_hit(&m, 379, 980), RD_MENU_STAY);
     CHECK_EQ_INT(rd_menu_hit(&m, 650, 36), RD_MENU_CONTENTS);
 }
@@ -926,6 +1162,8 @@ int main(void)
     RUN(test_chfrac);
     RUN(test_settings_defaults);
     RUN(test_settings_garbage_defaults);
+    RUN(test_settings_keep_full_every);
+    RUN(test_launcher_write_keeps_size_face);
     RUN(test_pages_put_find);
     RUN(test_pages_other_layout_ignored);
     RUN(test_pages_save_load);
@@ -936,12 +1174,16 @@ int main(void)
     RUN(test_refresh_every_6);
     RUN(test_refresh_resets);
     RUN(test_refresh_env);
+    RUN(test_refresh_full_every);
     RUN(test_progress);
     RUN(test_progress_labels);
     RUN(test_mark_len);
     RUN(test_link_hit);
     RUN(test_menu_layout_reflowable);
     RUN(test_menu_hit);
+    RUN(test_menu_light_level);
+    RUN(test_menu_light_draw);
+    RUN(test_light_get_set);
     RUN(test_menu_layout_fixed);
     RUN(test_menu_layout_no_contents);
     RUN(test_toc_paging);

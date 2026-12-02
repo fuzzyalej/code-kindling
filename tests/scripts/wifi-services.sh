@@ -4,7 +4,8 @@
 # Host tests for the WiFi runit services in the rootfs overlay:
 #   /etc/sv/udhcpc/run              DHCP only while wpa_state=COMPLETED
 #   /etc/sv/wpa_actions/run         wpa_cli -a wrapper
-#   /etc/wpa_supplicant/action.sh   CONNECTED/DISCONNECTED -> sv restart udhcpc
+#   /etc/wpa_supplicant/action.sh   CONNECTED/DISCONNECTED -> sv restart udhcpc,
+#                                   kindling-usbinet apply
 #   /etc/sv/wpa_supplicant/run      config on storage (rootfs fallback)
 #   /etc/runit/1 (WiFi block)       persistent config: create / migrate once
 # Absolute paths in the scripts are rewritten into a sandbox; wpa_cli, sv,
@@ -38,6 +39,7 @@ stub sv ''
 stub udhcpc ''
 stub sleep ''
 stub hostname 'echo kindling'
+stub kindling-usbinet ''
 printf '#!/bin/sh\necho "default.script $* interface=$interface" >> "%s"\n' "$LOG" > "$SB/share/udhcpc/default.script"
 chmod +x "$SB/share/udhcpc/default.script"
 
@@ -45,6 +47,7 @@ chmod +x "$SB/share/udhcpc/default.script"
 prep() {
     sed -e "s#/sys/class/net#$SB/sys/class/net#g" \
         -e "s#/usr/share/udhcpc/default.script#$SB/share/udhcpc/default.script#g" \
+        -e "s#/usr/sbin/kindling-usbinet#$SB/bin/kindling-usbinet#g" \
         "$OVL/$1" > "$SB/script"
 }
 run() { : > "$LOG"; PATH="$SB/bin:$PATH" $TEST_SH "$SB/script" "$@" > "$SB/out" 2>&1; }
@@ -81,9 +84,11 @@ prep etc/wpa_supplicant/action.sh
 for e in CONNECTED DISCONNECTED; do
     run wlan0 $e
     called "$e: restarts udhcpc" '^sv restart /etc/sv/udhcpc$'
+    called "$e: re-applies Internet over USB" '^kindling-usbinet apply$'
 done
 run wlan0 WPS-SUCCESS
 not_called "other events: nothing" '^sv'
+not_called "other events: no kindling-usbinet" '^kindling-usbinet'
 
 echo "wpa_actions/run"
 prep etc/sv/wpa_actions/run

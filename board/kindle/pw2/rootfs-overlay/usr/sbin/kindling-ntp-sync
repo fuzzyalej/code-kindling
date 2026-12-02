@@ -1,0 +1,23 @@
+#!/bin/sh
+# kindling-ntp-sync — set the clock from the network, once.
+#
+# One `ntpd -q` (BusyBox) against pool.ntp.org, cut off after 30 s. On
+# success the RTC is written (kept in UTC: runit stage 1 reads it back with
+# `hwclock -s -u` when a boot finds the clock unset) and the time of the sync
+# goes into ${KINDLING_STORAGE:-/mnt/storage}/kindling/ntp-synced (epoch; the
+# launcher shows "Last synced ..." from it). Exit 0 = synced, 1 = not.
+# Used by /etc/sv/ntp/run (hourly) and Settings > Device > Sync now.
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+STORAGE=${KINDLING_STORAGE:-/mnt/storage}
+
+if ! timeout 30 ntpd -n -q -p pool.ntp.org; then
+	echo "kindling-ntp-sync: no answer from pool.ntp.org"
+	exit 1
+fi
+hwclock -w -u || echo "kindling-ntp-sync: could not write the RTC"
+if [ -d "$STORAGE/kindling" ]; then
+	date +%s > "$STORAGE/kindling/ntp-synced.tmp" &&
+		mv -f "$STORAGE/kindling/ntp-synced.tmp" "$STORAGE/kindling/ntp-synced"
+fi
+echo "kindling-ntp-sync: clock set: $(date)"
+exit 0

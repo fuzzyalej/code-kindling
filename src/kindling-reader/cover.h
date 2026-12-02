@@ -41,4 +41,16 @@
 
 int rd_cover_run(const char *book, const char *outdir);
 
+/* Sleep cover helper: `kindling-reader --sleep-cover BOOK OUTDIR`, started by
+ * the reader itself (view.c) for the open book when OUTDIR/<key>-sleep.pgm
+ * is missing. Same nice 19, quiet MuPDF and memory cap as --cover; writes
+ * OUTDIR/<key>-sleep.pgm (atomic), the cover (EPUB cover image, else the
+ * first page with ink) fitted to RD_SLEEP_COVER_W x _H (aspect kept,
+ * centred, white letterbox), read by the sleep screen
+ * (src/kindling-launcher/sleepscreen.c). No cover: no file, RD_COVER_OK.
+ * RD_COVER_FAIL (arguments, OUTDIR, write) / RD_COVER_OPEN as above. */
+#define RD_SLEEP_COVER_W 758
+#define RD_SLEEP_COVER_H 1024
+int rd_sleep_cover_run(const char *book, const char *outdir);
+
 #endif

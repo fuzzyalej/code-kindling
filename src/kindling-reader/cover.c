@@ -53,8 +53,10 @@ static char *entry_text(rd_doc_t *d, const char *book, const char *entry)
     return (char *)data;
 }
 
-/* EPUB: title/author from the OPF; the cover image fitted into px (1), or 0. */
-static int epub_cover(rd_doc_t *d, const char *book, kl_meta_t *m, uint8_t *px)
+/* EPUB: title/author from the OPF (m may be NULL); the cover image decoded
+ * to at most rw x rh and fitted into px (tw x th) (1), or 0. */
+static int epub_cover(rd_doc_t *d, const char *book, kl_meta_t *m, uint8_t *px, int rw, int rh,
+                      int tw, int th)
 {
     char opf_path[512], href[512], entry[512];
     char *container = entry_text(d, book, "META-INF/container.xml");
@@ -67,7 +69,7 @@ static int epub_cover(rd_doc_t *d, const char *book, kl_meta_t *m, uint8_t *px)
     char *opf = entry_text(d, book, opf_path);
     if (!opf)
         return 0;
-    if (rd_opf_meta(opf, m->title, sizeof m->title, m->author, sizeof m->author) != 0)
+    if (m && rd_opf_meta(opf, m->title, sizeof m->title, m->author, sizeof m->author) != 0)
         m->title[0] = m->author[0] = 0;
     int have = rd_opf_cover_href(opf, href, sizeof href) == 0 &&
                rd_zip_join(opf_path, href, entry, sizeof entry) == 0;
@@ -80,22 +82,22 @@ static int epub_cover(rd_doc_t *d, const char *book, kl_meta_t *m, uint8_t *px)
         return 0;
     uint8_t *gray;
     int w, h;
-    int rc = rd_doc_image_gray(d, img, len, RD_COVER_RENDER_W, RD_COVER_RENDER_H, &gray, &w, &h);
+    int rc = rd_doc_image_gray(d, img, len, rw, rh, &gray, &w, &h);
     free(img);
     if (rc != 0)
         return 0;
-    rd_gray_fit(gray, w, h, px, KL_COVER_W, KL_COVER_H);
+    rd_gray_fit(gray, w, h, px, tw, th);
     free(gray);
     return 1;
 }
 
-/* The first page with ink, fitted into px (1), or 0. */
-static int page_cover(rd_doc_t *d, uint8_t *px)
+/* The first page with ink, laid out and rendered at rw x rh, fitted into px
+ * (tw x th) (1), or 0. */
+static int page_cover(rd_doc_t *d, uint8_t *px, int rw, int rh, int tw, int th)
 {
-    if (rd_doc_layout(d, RD_COVER_RENDER_W, RD_COVER_RENDER_H, rd_size_px[0],
-                      RD_FACE_LITERATA) != 0)
+    if (rd_doc_layout(d, rw, rh, rd_size_px[0], RD_FACE_LITERATA) != 0)
         return 0;
-    size_t n = (size_t)RD_COVER_RENDER_W * RD_COVER_RENDER_H;
+    size_t n = (size_t)rw * rh;
     uint8_t *page = malloc(n);
     if (!page)
         return 0;
@@ -104,7 +106,7 @@ static int page_cover(rd_doc_t *d, uint8_t *px)
     if (!rd_doc_valid(d, loc) && rd_doc_next(d, loc, &loc) != 0)
         goto out;
     for (int tries = 0; tries <= RD_COVER_SKIP_BLANK; tries++) {
-        if (rd_doc_render(d, loc, page, RD_COVER_RENDER_W, RD_COVER_RENDER_H) == 0 &&
+        if (rd_doc_render(d, loc, page, rw, rh) == 0 &&
             !rd_gray_blank(page, n)) {
             found = 1;
             break;
@@ -113,13 +115,15 @@ static int page_cover(rd_doc_t *d, uint8_t *px)
             break;
     }
     if (found)
-        rd_gray_fit(page, RD_COVER_RENDER_W, RD_COVER_RENDER_H, px, KL_COVER_W, KL_COVER_H);
+        rd_gray_fit(page, rw, rh, px, tw, th);
 out:
     free(page);
     return found;
 }
 
-int rd_cover_run(const char *book, const char *outdir)
+/* Both helpers: arguments, nice 19, MuPDF quiet + capped, OUTDIR writable.
+ * 0 or RD_COVER_FAIL. */
+static int helper_setup(const char *book, const char *outdir)
 {
     struct stat st;
     if (!book || !*book || !outdir || !*outdir) {
@@ -135,6 +139,14 @@ int rd_cover_run(const char *book, const char *outdir)
         cover_log(outdir, "not a writable directory");
         return RD_COVER_FAIL;
     }
+    return 0;
+}
+
+int rd_cover_run(const char *book, const char *outdir)
+{
+    int rc = helper_setup(book, outdir);
+    if (rc != 0)
+        return rc;
     rd_key_t key;
     if (rd_book_key(book, &key) != 0) {
         cover_log(book, "cannot read");
@@ -152,13 +164,14 @@ int rd_cover_run(const char *book, const char *outdir)
     uint8_t px[KL_COVER_W * KL_COVER_H];
     int epub = kl_format_of(book) == KL_FMT_EPUB;
     if (epub)
-        m.cover = epub_cover(d, book, &m, px);
+        m.cover = epub_cover(d, book, &m, px, RD_COVER_RENDER_W, RD_COVER_RENDER_H, KL_COVER_W,
+                             KL_COVER_H);
     if (!m.title[0])
         rd_doc_meta(d, "info:Title", m.title, sizeof m.title);
     if (!m.author[0])
         rd_doc_meta(d, "info:Author", m.author, sizeof m.author);
     if (!m.cover)
-        m.cover = page_cover(d, px);
+        m.cover = page_cover(d, px, RD_COVER_RENDER_W, RD_COVER_RENDER_H, KL_COVER_W, KL_COVER_H);
     rd_doc_close(d);
     if (!m.cover && rd_doc_mem_hit())
         cover_log(book, "memory limit reached, no cover");
@@ -188,4 +201,44 @@ int rd_cover_run(const char *book, const char *outdir)
         return RD_COVER_FAIL;
     }
     return RD_COVER_OK;
+}
+
+int rd_sleep_cover_run(const char *book, const char *outdir)
+{
+    int rc = helper_setup(book, outdir);
+    if (rc != 0)
+        return rc;
+    rd_key_t key;
+    if (rd_book_key(book, &key) != 0) {
+        cover_log(book, "cannot read");
+        return RD_COVER_OPEN;
+    }
+    char pgm[PATH_MAX];
+    if (kl_snprintf(pgm, sizeof pgm, "%s/%s-sleep.pgm", outdir, key.hex) != 0) {
+        cover_log(outdir, "path too long");
+        return RD_COVER_FAIL;
+    }
+    char err[256];
+    rd_doc_t *d = rd_doc_open(book, err, sizeof err);
+    if (!d) {
+        cover_log(book, err);
+        return RD_COVER_OPEN;
+    }
+    const int w = RD_SLEEP_COVER_W, h = RD_SLEEP_COVER_H;
+    uint8_t *px = malloc((size_t)w * h);
+    int have = 0;
+    if (px && kl_format_of(book) == KL_FMT_EPUB)
+        have = epub_cover(d, book, NULL, px, w, h, w, h);
+    if (px && !have)
+        have = page_cover(d, px, w, h, w, h);
+    rd_doc_close(d);
+    rc = RD_COVER_OK;
+    if (!have) {
+        cover_log(book, rd_doc_mem_hit() ? "memory limit reached, no sleep cover" : "no sleep cover");
+    } else if (rd_pgm_save(pgm, px, w, h) != 0) {
+        cover_log(pgm, "cannot write");
+        rc = RD_COVER_FAIL;
+    }
+    free(px);
+    return rc;
 }

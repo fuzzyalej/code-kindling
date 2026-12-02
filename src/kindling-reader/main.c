@@ -1,7 +1,7 @@
 /* kindling-reader — e-book reader on MuPDF.
  *
  *   kindling-reader BOOK
- *                      read BOOK: the launcher runs it like KOReader (the
+ *                      read BOOK: the launcher runs it in the foreground (the
  *                      reader shares the touchscreen, never grabs it) and
  *                      shows an error dialog when it exits non-zero.
  *   kindling-reader --version
@@ -16,18 +16,29 @@
  *                      be made) then OUTDIR/<key>.meta. Exit RD_COVER_OK (0),
  *                      RD_COVER_FAIL (1: bad arguments, OUTDIR not
  *                      writable), RD_COVER_OPEN (2: book unreadable).
+ *   kindling-reader --sleep-cover BOOK OUTDIR
+ *                      the reader's own sleep-cover helper (cover.h), started
+ *                      once per opened book after the page counter, when
+ *                      OUTDIR/<key>-sleep.pgm (OUTDIR = <storage>/kindling/
+ *                      covers) is missing: nice 19, the cover memory cap;
+ *                      writes the cover fitted to 758x1024 for the sleep
+ *                      screen. Exit codes as --cover.
  *   kindling-reader --render DIR BOOK [SHOTS]
  *                      host: render screens of BOOK into a 758x1024 memory
  *                      framebuffer and write DIR/<stem>-NN-<name>.pgm, NN
  *                      counting the shots taken. SHOTS: comma-separated names
  *                      from first, next, last, menu, menu-larger, menu-inter,
- *                      contents, contents-p2, sleep (in that order of use);
+ *                      contents, contents-p2, sleep, menu-light (in that
+ *                      order of use; menu-light taps the light +);
  *                      default all of them for reflowable books,
  *                      first,next,last for fixed layout. The menu shots are
  *                      taken over the opening page. State (settings, .pos,
  *                      .pages) lives in a private temp KINDLING_STORAGE
  *                      (seeded with the real settings), removed afterwards:
- *                      the real settings.conf is never written.
+ *                      the real settings.conf is never written. Likewise the
+ *                      frontlight: KINDLING_FRONTLIGHT points at a file in
+ *                      that dir (seeded with the current level) and
+ *                      KINDLING_STATUS at a missing one.
  *
  * Reading: one poll() loop over the touchscreen, kindling-powerd's events
  * FIFO ($KINDLING_EVENTS) and a signal self-pipe. Every gesture touches
@@ -72,7 +83,10 @@
 #include "events.h"
 #include "fonts.h"
 #include "kindle-eink.h"
+#include "light.h"
 #include "paginate.h"
+#include "sleepscreen.h"
+#include "store.h"
 #include "util.h"
 #include "view.h"
 
@@ -91,15 +105,53 @@ static void usage(void)
 {
     fprintf(stderr, "usage: kindling-reader BOOK | --render DIR BOOK [SHOTS] | --version\n"
                     "       kindling-reader --paginate SIZE FACE BOOK\n"
-                    "       kindling-reader --cover BOOK OUTDIR\n");
+                    "       kindling-reader --cover BOOK OUTDIR\n"
+                    "       kindling-reader --sleep-cover BOOK OUTDIR\n");
 }
 
-/* The sleep screen (the launcher's: the next graffiti slogan of the shared
- * rotation) with a GC16 flash. Never waits for the update: powerd doesn't
- * wait for us either. */
+#ifdef KINDLE_FB_MOCK
+/* Host loop test hook: the sleep screen as a PGM at $KINDLING_READER_SLEEP_DUMP
+ * (temp file + rename, so a reader of it never sees half a file). */
+static void sleep_dump(kindle_fb_t *fb)
+{
+    const char *path = getenv("KINDLING_READER_SLEEP_DUMP");
+    char tmp[PATH_MAX];
+    if (!path || !*path || kl_snprintf(tmp, sizeof tmp, "%s.tmp", path) != 0)
+        return;
+    FILE *f = fopen(tmp, "wb");
+    if (!f)
+        return;
+    int w = kindle_fb_width(fb), h = kindle_fb_height(fb);
+    fprintf(f, "P5\n%d %d\n255\n", w, h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            fputc(kindle_fb_get_pixel(fb, x, y), f);
+    if (fclose(f) == 0)
+        rename(tmp, path);
+}
+#endif
+
+/* The sleep screen chosen in Settings > Display, shared with the launcher
+ * (sleepscreen.c: graffiti, the open book's saved full-screen cover, or
+ * blank; + the owner band in the small UI font), with a GC16 flash. Only
+ * reads files: nothing is rendered at suspend time. Never waits for the
+ * update: powerd doesn't wait for us either. */
 static void show_sleep(rd_view_t *v)
 {
-    kindle_sleep_draw(v->fb, kindle_sleep_next(NULL));
+    static rd_ui_fonts_t own; /* only if the view has none (loaded once) */
+    kindle_font_t *band = v->fonts.ui_small;
+    if (!band) {
+        if (!own.ui_small)
+            rd_ui_fonts_load(&own);
+        band = own.ui_small;
+    }
+    char dir[PATH_MAX];
+    if (rd_kindling_dir(dir, sizeof dir) != 0)
+        dir[0] = '\0';
+    kl_sleep_draw(v->fb, band, dir[0] ? dir : NULL, v->have_key ? v->key.hex : NULL);
+#ifdef KINDLE_FB_MOCK
+    sleep_dump(v->fb);
+#endif
     kindle_fb_refresh_ex(v->fb, kindle_fb_bounds(v->fb), KINDLE_REFRESH_GC16, 1);
     rd_log("refresh: GC16 full=1");
 }
@@ -420,7 +472,7 @@ static int read_loop(rd_app_t *a)
             timeout = 0;
         else if (lp >= 0)
             timeout = lp;
-        else if (v->helper > 0)
+        else if (v->helper > 0 || v->sleep_helper > 0)
             timeout = 1000; /* the page-count helper: reaped at the loop top */
 
         struct pollfd p[3];
@@ -572,11 +624,11 @@ static void file_stem(const char *path, char *buf, size_t n)
 }
 
 static const char *const SHOTS_REFLOW =
-    "first,next,last,menu,menu-larger,menu-inter,contents,contents-p2,sleep";
+    "first,next,last,menu,menu-larger,menu-inter,contents,contents-p2,sleep,menu-light";
 static const char *const SHOTS_FIXED = "first,next,last";
 static const char *const SHOT_NAMES[] = {"first",      "next",       "last",     "menu",
                                          "menu-larger", "menu-inter", "contents", "contents-p2",
-                                         "sleep"};
+                                         "sleep",       "menu-light"};
 
 static int shot_known(const char *s)
 {
@@ -647,19 +699,29 @@ static void remove_state(const char *tmp)
 }
 
 /* Point KINDLING_STORAGE at a fresh temp dir holding a copy of the current
- * settings (real ones never rewritten). 0 / -1; tmp receives the dir. */
+ * settings (real ones never rewritten), and the frontlight control file at
+ * <tmp>/kindling/reader/frontlight seeded with the current level (the real
+ * one is never written; KINDLING_STATUS at a missing file). 0 / -1; tmp
+ * receives the dir. */
 static int private_state(char *tmp, size_t n)
 {
     rd_settings_t real;
     rd_settings_load(&real);
+    int light = rd_light_get();
+    char fl[PATH_MAX], st[PATH_MAX], lv[16];
     const char *t = getenv("TMPDIR");
     if (kl_snprintf(tmp, n, "%s/rd-render-state.XXXXXX", t && *t ? t : "/tmp") != 0 ||
         !mkdtemp(tmp)) {
         fprintf(stderr, "kindling-reader: cannot create a temp state dir\n");
         return -1;
     }
+    snprintf(lv, sizeof lv, "%d\n", light);
     if (setenv("KINDLING_STORAGE", tmp, 1) != 0 || rd_state_mkdir() != 0 ||
-        rd_settings_save(&real) != 0) {
+        rd_settings_save(&real) != 0 ||
+        kl_snprintf(fl, sizeof fl, "%s/kindling/reader/frontlight", tmp) != 0 ||
+        kl_snprintf(st, sizeof st, "%s/kindling/reader/no-status", tmp) != 0 ||
+        setenv("KINDLING_FRONTLIGHT", fl, 1) != 0 || setenv("KINDLING_STATUS", st, 1) != 0 ||
+        (light >= 0 && kl_write_file_atomic(fl, lv, strlen(lv)) != 0)) {
         fprintf(stderr, "kindling-reader: cannot set up the temp state dir\n");
         remove_state(tmp);
         return -1;
@@ -734,6 +796,9 @@ static int render_book_in(const char *dir, const char *book, const char *shots)
             int larger = strcmp(s, "menu-larger") == 0;
             if (v->menu.text_controls)
                 tap_rect(v, larger ? v->menu.larger : v->menu.inter);
+        } else if (strcmp(s, "menu-light") == 0) {
+            ensure_menu(v, start);
+            tap_rect(v, v->menu.light_plus);
         } else if (strcmp(s, "contents") == 0) {
             ensure_toc(v, start);
         } else if (strcmp(s, "contents-p2") == 0) {
@@ -776,6 +841,8 @@ int main(int argc, char **argv)
     }
     if (argc == 4 && strcmp(argv[1], "--cover") == 0)
         return rd_cover_run(argv[2], argv[3]);
+    if (argc == 4 && strcmp(argv[1], "--sleep-cover") == 0)
+        return rd_sleep_cover_run(argv[2], argv[3]);
     if ((argc == 4 || argc == 5) && strcmp(argv[1], "--render") == 0)
         return render_book(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     if (argc == 2 && strncmp(argv[1], "--", 2) != 0)

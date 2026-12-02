@@ -31,6 +31,14 @@
 # DHCP is a separate service (/etc/sv/udhcpc).
 exec 2>&1
 
+# Airplane mode (KINDLING_AIRPLANE=1 in settings.conf, read with
+# kindling-setting; /usr/sbin/kindling-airplane): stay down, also at boot.
+if [ "$(/usr/sbin/kindling-setting KINDLING_AIRPLANE 0)" = 1 ]; then
+	echo "wpa_supplicant: airplane mode is on: staying down"
+	sv down .
+	exec sleep 600
+fi
+
 IFACE=wlan0
 TEMPLATE=/etc/wpa_supplicant/wpa_supplicant.conf
 STORAGE=/mnt/storage

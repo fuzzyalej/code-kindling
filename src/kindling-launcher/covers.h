@@ -42,7 +42,9 @@ typedef struct {
     kl_booklist_t *list;                  /* borrowed, set by covers_attach */
     char **queue; int nq, capq;           /* book paths, [0] = next */
     pid_t pid; char cur[PATH_MAX]; char cur_key[17]; long long started_ms;
-    int paused, titles_changed;
+    int paused;
+    int titles_changed;                   /* a re-sort is pending: a title or a read
+                                           * time (kl_book_t.read_at) changed */
     int hold_sort;                        /* 1: covers_tick never re-sorts the list (a dialog
                                            * waits on it, or an Organize shelf view is shown);
                                            * the re-sort stays pending, not busy */
@@ -52,15 +54,22 @@ typedef struct {
     int pruned;                           /* prune done since the last attach */
     int *byname; int nbyname;             /* list indices sorted by path */
     pid_t reap;                           /* killed helper not reaped yet, 0 = none */
+    char opened[PATH_MAX], opened_key[17]; /* covers_opened, "" = none */
 } kl_covers_t;
 
 void covers_init(kl_covers_t *c, const char *storage_root, const char *helper, int spawn);
 void covers_free(kl_covers_t *c);                    /* cancel helper, save index if dirty */
 /* Apply the index to every book (key, title, author, cover state; a match needs
- * the same relative path, size and mtime), re-sort the list, rebuild the queue:
+ * the same relative path, size and mtime; the covers_opened key for its book if
+ * the index has none), fill every read_at (kl_library_recency), re-sort the
+ * list, rebuild the queue:
  * books without a key, and reader_handles() books without a result. With no
  * cache (dir == "") every book is KL_COVER_NONE and nothing is queued. */
 void covers_attach(kl_covers_t *c, kl_booklist_t *list);
+/* Remember the key of the book being opened (the launcher computes it for
+ * last-book): the next covers_attach gives it to that book, so a book read
+ * before it was ever keyed still finds its .pos and sorts first at once. */
+void covers_opened(kl_covers_t *c, const char *path, const char key[17]);
 void covers_prefer(kl_covers_t *c, const char *path);  /* move to the queue front */
 int covers_busy(const kl_covers_t *c);                 /* queue, helper or re-sort pending (not held), not paused */
 int covers_tick(kl_covers_t *c, long long now_ms);     /* KL_COVERS_* bits */

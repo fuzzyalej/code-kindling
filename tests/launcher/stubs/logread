@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stub logread for host tests (Settings > System > Logs > System log). Logs
+# "logread|<args joined by |>" to $KL_STUB_LOG and prints two syslog lines.
+if [ -n "${KL_STUB_LOG:-}" ]; then
+	( IFS='|'; printf 'logread|%s\n' "$*" ) >> "$KL_STUB_LOG"
+fi
+echo "Dec  1 12:00:00 kindle syslog.info syslogd started: BusyBox v1.36.1"
+echo "Dec  1 12:00:01 kindle kern.info kernel: stub logread line"
+exit 0

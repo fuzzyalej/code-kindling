@@ -2,6 +2,9 @@
 # USB networking (CDC ethernet gadget) so the Kindle is reachable over the
 # cable: device 192.168.15.244/24.  On the host:
 #   ip addr add 192.168.15.201/24 dev usb0 && ssh root@192.168.15.244
+# Internet over USB (Settings > Network): /usr/sbin/kindling-usbinet apply on
+# every 30 s pass keeps the default route / DNS over usb0 in step with the
+# setting and with WiFi (WiFi wins).
 exec 2>&1
 
 IFACE=usb0
@@ -45,6 +48,7 @@ echo "usbnet: $IFACE up at $ADDR"
 while [ -d /sys/class/net/$IFACE ]; do
 	ifconfig $IFACE | grep -q "inet addr:$ADDR " ||
 		ifconfig $IFACE $ADDR netmask $MASK up
+	/usr/sbin/kindling-usbinet apply
 	sleep 30
 done
 echo "usbnet: $IFACE disappeared"

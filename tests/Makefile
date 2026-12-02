@@ -54,10 +54,11 @@ $(BUILD)/test-kbd: test-kbd.c $(KBD_SRC) $(FONT_SRC) $(FB_SRC) $(HDRS)
 	$(CC) $(CPPFLAGS) $(FREETYPE_CFLAGS) -DTEST_FONT='"$(TEST_FONT)"' $(CFLAGS) $(WARN) $(EXTRA) -o $@ \
 	    test-kbd.c $(KBD_SRC) $(FONT_SRC) $(FB_SRC) $(FREETYPE_LIBS)
 
-# The sleep screen needs no FreeType (built-in cell font).
-$(BUILD)/test-sleep: test-sleep.c $(SLEEP_SRC) $(FB_SRC) $(HDRS)
+# The graffiti needs no FreeType (built-in cell font); the owner band does.
+$(BUILD)/test-sleep: test-sleep.c $(SLEEP_SRC) $(FONT_SRC) $(FB_SRC) $(HDRS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(EXTRA) -o $@ test-sleep.c $(SLEEP_SRC) $(FB_SRC)
+	$(CC) $(CPPFLAGS) $(FREETYPE_CFLAGS) -DTEST_FONT='"$(TEST_FONT)"' $(CFLAGS) $(WARN) $(EXTRA) -o $@ \
+	    test-sleep.c $(SLEEP_SRC) $(FONT_SRC) $(FB_SRC) $(FREETYPE_LIBS)
 
 test: $(BINS) sleep-art-check
 	@set -e; for t in $(BINS); do $(RUNENV) ./$$t; done; echo "ALL TESTS PASSED ($(BUILD))"

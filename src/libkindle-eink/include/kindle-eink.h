@@ -11,7 +11,7 @@
  *    only inverts for the legacy "eink_fb" driver, cf. koreader-base
  *    ffi/framebuffer_linux.lua). If the driver reports
  *    GRAYSCALE_8BIT_INVERTED (hardware "night mode", e.g. left behind by a
- *    crashed KOReader) or is the legacy eink_fb, the library inverts on
+ *    crashed program) or is the legacy eink_fb, the library inverts on
  *    write/read so callers always use the logical convention.
  *    The panel shows 16 levels; KINDLE_GRAY(n) maps n=0..15 to 0x00..0xFF.
  *  - All drawing is clipped to the screen. Off-screen coordinates,
@@ -66,7 +66,7 @@ typedef enum {
     KINDLE_REFRESH_A2,       /* fastest 1-bit, partial, ghosts          */
     KINDLE_REFRESH_GL16,     /* 16-level without flash, partial         */
     KINDLE_REFRESH_AUTO,     /* driver picks (DU or GC16), partial      */
-    KINDLE_REFRESH_GC16_FAST,/* KOReader's "ui" mode on Kindle, partial */
+    KINDLE_REFRESH_GC16_FAST,/* fast 16-level ("ui" mode), partial      */
     KINDLE_REFRESH_REAGL,    /* PW2 REAGL (flash-less GL16), FULL       */
     KINDLE_REFRESH_REAGLD,   /* REAGL dithered, FULL                    */
     KINDLE_REFRESH_MODE_COUNT
@@ -142,6 +142,26 @@ void kindle_fb_rect_outline(kindle_fb_t *fb, kindle_rect_t r, int thickness, uin
 void kindle_fb_round_rect(kindle_fb_t *fb, kindle_rect_t r, int radius, uint8_t gray);
 void kindle_fb_round_rect_outline(kindle_fb_t *fb, kindle_rect_t r, int radius, int thickness,
                                   uint8_t gray);
+/* ---- the controls' look (the on-screen keyboard's visual language) ----
+ * Apps draw their controls with these so every screen matches the keyboard:
+ * light-gray trays, white keys with a 1 px black outline and 7 px rounded
+ * corners, mid-gray secondary controls, black + white label when pressed or
+ * selected. Gray fills need a GL16/GC16 refresh: DU is black and white only. */
+#define KINDLE_UI_RADIUS 7
+#define KINDLE_UI_LINE 1
+#define KINDLE_UI_TRAY KINDLE_GRAY(13)      /* 0xDD: tray behind keys */
+#define KINDLE_UI_EDGE KINDLE_GRAY(9)       /* hairline on a tray's edge, header rules */
+#define KINDLE_UI_SECONDARY KINDLE_GRAY(11) /* 0xBB: secondary control fill */
+#define KINDLE_UI_RULE KINDLE_GRAY(12)      /* separator between list rows */
+/* A key-shaped control: r filled with `fill` inside KINDLE_UI_RADIUS rounded
+ * corners, a KINDLE_UI_LINE black outline. The corners keep what is under. */
+void kindle_fb_key(kindle_fb_t *fb, kindle_rect_t r, uint8_t fill);
+/* Invert the pixels inside r's rounded rect of radius rad (touch feedback;
+ * applying it twice restores r). */
+void kindle_fb_invert_round(kindle_fb_t *fb, kindle_rect_t r, int radius);
+/* Fade r towards gray for a modal scrim: white -> lo_white, black ->
+ * hi_black, linear between (lo_white > hi_black). */
+void kindle_fb_fade(kindle_fb_t *fb, kindle_rect_t r, uint8_t hi_black, uint8_t lo_white);
 void kindle_fb_hline(kindle_fb_t *fb, int x, int y, int w, uint8_t gray);
 void kindle_fb_vline(kindle_fb_t *fb, int x, int y, int h, uint8_t gray);
 /* Copy r.w*r.h bytes of logical gray (row stride r.w) to r, clipped. */
@@ -389,10 +409,12 @@ void kindle_kbd_draw(kindle_fb_t *fb, const kindle_kbd_t *k);
 void kindle_kbd_draw_key(kindle_fb_t *fb, const kindle_kbd_t *k, int key, int inverted);
 /* Tap at (x,y): invert the key + DU refresh of the key only, press, redraw
  * the key normally (DU of the key; GL16 of the key for the gray backspace
- * and done keys, which DU would turn black or white); when the labels changed (KINDLE_KBD_LAYOUT,
- * or shift consumed by a letter, which still returns KINDLE_KBD_TEXT) it
- * instead redraws the keyboard area with one partial GL16. Never a GC16 or full refresh. A tap
- * that hits no key does nothing (KINDLE_KBD_NONE). */
+ * and done keys, which DU would turn black or white); when the labels change (shift or
+ * layer key, KINDLE_KBD_LAYOUT; or a letter while shift is on, which still
+ * returns KINDLE_KBD_TEXT) there is no invert: the keyboard area is redrawn
+ * and refreshed with one GC16 (flashing, of the area only). Labels are drawn
+ * in sizes derived from the key height (font's typeface). Never a
+ * full-screen refresh. A tap that hits no key does nothing (KINDLE_KBD_NONE). */
 kindle_kbd_result_t kindle_kbd_tap(kindle_kbd_t *k, kindle_fb_t *fb, int x, int y);
 
 /* ---- Sleep screen (kindle-sleep.c) ------------------------------------------
@@ -425,6 +447,17 @@ int kindle_sleep_next(const char *state_path);
 /* Draw the sleep screen of slogan `slogan` (taken modulo the count) into
  * fb, centred. No refresh: the caller refreshes the whole screen (GC16). */
 void kindle_sleep_draw(kindle_fb_t *fb, int slogan);
+
+/* Sleep screen extras (settings: book cover, blank, owner band). */
+#define KINDLE_SLEEP_BAND_H 72
+/* Draw a full-screen 8-bit binary PGM (P5, maxval 255) of exactly the fb's
+ * width x height 1:1. 0, or -1 (NULL/missing file, bad header, wrong size,
+ * short data: nothing is drawn). No refresh. */
+int kindle_sleep_draw_pgm(kindle_fb_t *fb, const char *path);
+/* The owner band: a white KINDLE_SLEEP_BAND_H px band at the bottom with a
+ * 2 px black rule on top and `text` centred in `font` (clipped to w - 32,
+ * ellipsis). No-op if font or text is NULL or text is empty. No refresh. */
+void kindle_sleep_owner_band(kindle_fb_t *fb, kindle_font_t *font, const char *text);
 
 #ifdef __cplusplus
 }

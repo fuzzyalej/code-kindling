@@ -214,6 +214,38 @@ static void test_round_rect(void)
     kindle_fb_close(fb);
 }
 
+static void test_ui_helpers(void)
+{
+    kindle_fb_t *fb = kindle_fb_open();
+    kindle_rect_t r = {100, 100, 40, 30};
+    /* key: rounded fill, 1 px black outline, the corners keep the tray */
+    kindle_fb_clear(fb, KINDLE_UI_TRAY);
+    kindle_fb_key(fb, r, KINDLE_WHITE);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 100, 100), KINDLE_UI_TRAY);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 120, 100), KINDLE_BLACK);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 120, 101), KINDLE_WHITE);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 139, 115), KINDLE_BLACK);
+    /* rounded invert: inside flipped, corners kept, twice = identity */
+    kindle_fb_invert_round(fb, r, KINDLE_UI_RADIUS);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 100, 100), KINDLE_UI_TRAY);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 120, 101), KINDLE_BLACK);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 120, 100), KINDLE_WHITE);
+    kindle_fb_invert_round(fb, r, KINDLE_UI_RADIUS);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 120, 101), KINDLE_WHITE);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 120, 100), KINDLE_BLACK);
+    kindle_fb_invert_round(fb, (kindle_rect_t){-5, -5, 10, 10}, 3); /* clipped, no crash */
+    /* fade: white -> lo, black -> hi, linear between */
+    kindle_fb_clear(fb, KINDLE_WHITE);
+    kindle_fb_pixel(fb, 1, 0, KINDLE_BLACK);
+    kindle_fb_pixel(fb, 2, 0, 0x80);
+    kindle_fb_fade(fb, (kindle_rect_t){0, 0, 3, 1}, 0x44, 0xCC);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 0, 0), 0xCC);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 1, 0), 0x44);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 2, 0), 0x88);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 3, 0), KINDLE_WHITE);
+    kindle_fb_close(fb);
+}
+
 static void test_blit(void)
 {
     kindle_fb_t *fb = kindle_fb_open();
@@ -386,7 +418,7 @@ static void test_refresh_records_mode(void)
     CHECK(rec->marker != m1); /* markers advance */
     CHECK_EQ_INT(rec->count, 8);
 
-    /* DU follows KOReader: force monochrome */
+    /* DU follows koreader-base: force monochrome */
     kindle_fb_refresh(fb, (kindle_rect_t){0, 0, 100, 100}, KINDLE_REFRESH_DU);
     CHECK(rec->flags & EPDC_FLAG_FORCE_MONOCHROME);
     kindle_fb_refresh(fb, (kindle_rect_t){0, 0, 100, 100}, KINDLE_REFRESH_GL16);
@@ -493,6 +525,7 @@ int main(void)
     RUN(test_clear_fills_everything);
     RUN(test_lines_and_outline);
     RUN(test_round_rect);
+    RUN(test_ui_helpers);
     RUN(test_blit);
     RUN(test_stride_and_canaries);
     RUN(test_rect_helpers);

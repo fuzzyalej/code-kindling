@@ -1,5 +1,7 @@
 # kindling-reader Implementation Plan
 
+> **2026-12-02:** KOReader was removed from Code Kindling; formats only it opened are in [the backlog](../BACKLOG.md). Kept as history.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Ship `kindling-reader`, a small C reader on MuPDF that opens EPUB/PDF/CBZ/FB2/XPS from the launcher in place of KOReader: justified Literata, instant page turns, a one-tap menu, and a saved position for every book.

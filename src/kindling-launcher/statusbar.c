@@ -4,10 +4,12 @@
  * Battery comes from powerd's status file ($KINDLING_STATUS) when it is
  * fresh (written within the last 10 minutes); otherwise from sysfs
  * (max77696-battery/capacity + status). WiFi: wlan0 operstate "up" plus the
- * signal level from /proc/net/wireless.
+ * signal level from /proc/net/wireless; with Airplane mode on (KINDLING_AIRPLANE
+ * in settings.conf) an airplane instead of the bars.
  */
 #define _GNU_SOURCE
 #include "paths.h"
+#include "setconf.h"
 #include "ui.h"
 #include "util.h"
 
@@ -24,6 +26,7 @@ void statusbar_collect(kl_statusbar_info_t *info)
     info->battery = -1;
     info->charging = 0;
     info->wifi = -1;
+    info->airplane = kl_setting_bool("KINDLING_AIRPLANE", 0);
 
     kl_status_t st;
     if (kl_read_file(kl_env("KINDLING_STATUS", "/tmp/kindling-status"), buf, sizeof buf) > 0 &&
@@ -136,7 +139,14 @@ void statusbar_draw_info(kl_ui_t *ui, const kl_statusbar_info_t *info)
     right -= 18;
 
     /* wifi */
-    if (info->wifi >= 0) {
+    if (info->airplane) {
+        static const char plane[] = "\xe2\x9c\x88"; /* U+2708 */
+        int aw = ui_text_width(ui->font_s, plane);
+        right -= aw;
+        kindle_rect_t ar = {right, r.y, aw, r.h - 2};
+        ui_text_in(ui, ui->font_s, ar, 0, KL_ALIGN_LEFT, plane, KINDLE_BLACK);
+        right -= 12;
+    } else if (info->wifi >= 0) {
         right -= 26;
         draw_wifi(ui, right, r.y + (r.h - 2 - 18) / 2, info->wifi);
         right -= 12;
@@ -144,8 +154,7 @@ void statusbar_draw_info(kl_ui_t *ui, const kl_statusbar_info_t *info)
 
     kindle_rect_t tr = {r.x, r.y, right - r.x, r.h - 2};
     ui_text_in(ui, ui->font_s, tr, KL_MARGIN, KL_ALIGN_LEFT, "Code Kindling", KINDLE_BLACK);
-    kindle_fb_hline(ui->fb, r.x, r.y + r.h - 2, r.w, KINDLE_BLACK);
-    kindle_fb_hline(ui->fb, r.x, r.y + r.h - 1, r.w, KINDLE_BLACK);
+    ui_header_rule(ui, r);
 }
 
 void statusbar_draw(kl_ui_t *ui)

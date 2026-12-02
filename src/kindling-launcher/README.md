@@ -4,7 +4,8 @@
 Paperwhite 2 (758x1024, 8bpp e-ink, touch). It draws a status bar,
 a library (home) screen, Organize (shelves and books) and the settings
 screens straight to the framebuffer with libkindle-eink. Tapping a book runs
-kindling-reader (EPUB, PDF, CBZ, FB2, XPS) or KOReader (the rest).
+kindling-reader (EPUB, PDF, CBZ, FB2, XPS); books in other formats stay listed
+but can't be opened yet (`docs/BACKLOG.md`).
 
 It runs as the runit service `/etc/sv/kindling-launcher`. Logs go to stdout.
 
@@ -32,16 +33,22 @@ Tests live in `tests/launcher/`:
 
 | test | covers |
 |---|---|
-| `test_launcher` | string/size/uptime formatting, pagination, formats, powerd status parsing, `/proc/net/wireless`, settings.conf, library scan (depth, skips, symlinks, non-UTF-8, long names, limit), layout and hit testing |
-| `test_koreader` | launch with a fake KOReader: argv/cwd/env, missing install, exec failure (127), signal, the exit-85 restart loop, crash.log trimming (before every start and after exit), removal of OTA leftovers |
+| `test_launcher` | string/size/uptime formatting, pagination, formats, powerd status parsing, `/proc/net/wireless`, settings.conf, library scan (depth, skips, symlinks, non-UTF-8, long names, limit), book order (read first by recency, then newest; `.pos` read times; a folder named after the book is not a read), layout and hit testing |
 | `test_reader_launch` | the routing table (`reader_handles`), launch with a fake kindling-reader: argv, exit codes 2/3, signal (139), exec failure (127), missing/non-executable binary, error texts |
 | `test_wpa` | SHA-1, HMAC-SHA1, PBKDF2 (RFC 6070, IEEE 802.11i), SSID/PSK escaping, network blocks, conf de-duplication, wifi.txt parser, wpa_cli output parsers, cross-check against the host's `wpa_passphrase` |
 | `test_wifi` | `kl_run()` (no shell, output capture, timeout, exec failure); wpa_cli command sequences and the full wifi.txt import, using the stubs in `stubs/` |
 | `test_fsops` | path confinement (`..`, symlink escapes, protected `kindling/`), listing, New Folder naming, recursive delete |
 | `test_system` | frontlight sources and priority, settings.conf + powerd restart, `sv` status/up/down, system info, boot flag, frontlight hit testing |
 | `test_covercache` | the `kindling/covers/index` text format (parse, bad lines, wrong header, atomic save, find/put/rename/remove), PGM parsing and area-average gray scaling |
-| `test_covers` | the cover scheduler with a fake helper: queue and preference, index matching by path+size+mtime, one helper at a time, 60 s timeout, helper exit 1/127 not stored, crash/timeout/exit 2 stored as `n`, pause/resume, prune rules (skipped on a truncated scan, an empty list or an unreadable `documents/`), `covers_forget` and shared keys, `hold_sort` |
-| `test_loop.sh` | the real event loop. The whole launcher is linked against a mock-fb libkindle-eink and fed `struct input_event` through a FIFO. It checks the activity file, tap → kindling-reader (EPUB) / KOReader (MOBI) launch, the reader's "Cannot open book" dialog, Home search, background covers, suspend/wake lines and rescans, Organize (the shelves list, Move to… Unshelved, deleting one of two identical books keeps the shared cover, deleting a shelf keeps its non-book files, kindling/ never mentioned), and SIGTERM |
+| `test_covers` | the cover scheduler with a fake helper: queue and preference, index matching by path+size+mtime, one helper at a time, 60 s timeout, helper exit 1/127 not stored, crash/timeout/exit 2 stored as `n`, pause/resume, prune rules (skipped on a truncated scan, an empty list or an unreadable `documents/`), `covers_forget` and shared keys, `hold_sort`, the read-recency order (`.pos`, `covers_opened`) |
+| `test_setconf` | settings.conf value kinds (quoting, validation), the file helpers, the `kl_setting_*` wrappers |
+| `test_network` | the Network group's pure logic (`netcfg.c`) |
+| `test_clock` | the time zone table, the current zone from settings.conf, the "Last synced" label, the battery page's sysfs probe |
+| `test_sleepprefs` | sleep screen style, owner line, cover choice, `last-book`, the Reading defaults file |
+| `test_sysupd` | background jobs (`kl_job_*`), update checks and staging, the scripts list, log tails |
+| `test_textwrap` | text sanitizing and wrapping |
+| `test_bootgood` | the boot-loop counter rules (see "Boot good") |
+| `test_loop.sh` | the real event loop. The whole launcher is linked against a mock-fb libkindle-eink and fed `struct input_event` through a FIFO. It checks the activity file, tap → kindling-reader (EPUB) launch, a MOBI tap → "MOBI books can't be opened yet" with nothing run, the reader's "Cannot open book" dialog, Home search, background covers, suspend/wake lines and rescans, Organize (the shelves list, Move to… Unshelved, deleting one of two identical books keeps the shared cover, deleting a shelf keeps its non-book files, kindling/ never mentioned), and SIGTERM |
 
 `render.sh` builds fixture storage, a fake sysfs and stub tools, then runs
 `kindling-launcher --render-screens DIR` to dump every screen and dialog as
@@ -84,18 +91,54 @@ Home (library) uses its own content layout (`kl_home_layout` in `layout.h`):
 
 - Every touch target is at least 60 px tall.
 - Screen and page changes use a full GC16 refresh.
-- Touch feedback (inverting the touched row or button) uses DU.
+- Touch feedback (inverting the touched row or button, rounded) uses DU.
+
+**Look.** Every screen uses the on-screen keyboard's visual language, from
+shared helpers in `ui.c` (`ui_button_on`, `ui_tray`, `ui_pill`,
+`ui_row_rule`, `ui_header_rule`, `ui_nav`) over libkindle-eink's
+`kindle_fb_key` and `KINDLE_UI_*` constants:
+
+- Buttons are keys: 7 px rounded corners, a 1 px black outline, drawn
+  `KL_BTN_H` (52 px) tall centred in their (taller) touch rect, centred
+  `font_m` label. White = plain; black with a white label = primary (the
+  confirming button of a dialog) or selected; mid-gray (`0xBB`) = secondary
+  (Back, Cancel, Select mode's Cancel).
+- Action bars are light-gray trays (`0xDD`, a hairline on top) with white
+  keys: the nav bar (the active screen a black key), Organize's shelf bar,
+  WiFi's Scan / Import / Refresh, Settings' Reboot / Boot to stock.
+- Home's shelf tabs: the selected one a black pill, the others plain labels.
+- Headers and the status bar end in a 1 px gray rule; list rows are white
+  with light hairlines (`0xCC`), values in gray, chevrons right-aligned.
+- Dialogs (`ui_confirm`, `ui_message`, `ui_choose`) are rounded white cards
+  with a 1 px outline over a gray scrim (the screen faded to `0x66..0xBB`);
+  showing one is a full-screen GC16 and the caller redraws everything after.
+- Gray is never pushed with DU, except as the transient press flash (gray
+  inverts to dark, shown black, and the screen is redrawn after): rows and
+  controls with gray (Back, trays, the nav bar) change under GL16/GC16; DU
+  paths (text fields, check boxes, `set_busy`) draw black and white only.
 - The clock updates once a minute with a partial GL16 refresh of the status bar.
 - Swipe left or up for the next page, right or down for the previous page.
   There are also on-screen Prev/Next buttons, so swiping is never required.
 
 **Home** is the cover grid: every readable book under `/mnt/storage` and
-`/mnt/storage/documents`, 3 x 3 tiles per page, in natural order (case
-ignored, digits compared as numbers: "One Piece 2" before "One Piece 10").
+`/mnt/storage/documents`, 3 x 3 tiles per page. **Order** (every tab, search
+results and Organize's book lists):
+
+1. Books you have opened, most recently read first. Opened = kindling-reader
+   kept a position (`kindling/reader/<key>.pos`; its mtime is the read time).
+   Finished books are not told apart (the `.pos` doesn't know the book's
+   length; see `docs/BACKLOG.md`).
+2. Every other book, newest file first (its mtime: when it was copied on).
+
+Ties go by natural order of the shown title (case ignored, digits compared as
+numbers: "One Piece 2" before "One Piece 10"). A closed book is first on Home
+right away: the rescan after it re-reads the read times (a few `stat` calls
+per book; the key computed for `last-book` stands in if the cover scheduler
+hadn't keyed the book yet).
 
 - Formats: epub, pdf, cbz, cbr, djvu, txt, mobi/prc, fb2, azw, azw3, xps/oxps.
-- Scanning goes up to 3 levels deep. Skipped: hidden entries, `*.sdr`, and the
-  top-level `kindling/`, `system/`, `extensions/` and `koreader/` folders.
+- Scanning goes up to 3 levels deep. Skipped: hidden entries and the
+  top-level `kindling/`, `system/` and `extensions/` folders.
   Symlinks are not followed. The scan stops at 5000 books.
 - A tile shows the cover, or a typographic cover (title and author) until a
   real one exists. Tap a tile to read the book.
@@ -105,8 +148,10 @@ ignored, digits compared as numbers: "One Piece 2" before "One Piece 10").
   filtered by title/author/file name. Done shows the filtered grid, ✕ clears.
 - **No Rescan button.** Home rescans by itself: on wake and when a book
   closes. A manual **Rescan** is in Organize.
-- The list is never re-sorted while a dialog is open (a tile would move under
-  your finger); the re-sort waits until it closes.
+- The list is never re-sorted in the background (a new title or read time
+  from the cover scheduler) while a dialog is open or an Organize shelf is
+  shown (a row would move under your finger); the re-sort waits until it
+  closes.
 
 Covers are made in the background, see "Cover cache" below.
 
@@ -134,8 +179,10 @@ there.
 | `KINDLING_EVENTS` | `/run/kindling-events` | powerd events FIFO (created if missing) |
 | `KINDLING_ACTIVITY` | `/run/kindling-activity` | touched on every gesture |
 | `KINDLING_FONT` | `/usr/share/kindling/fonts/DejaVuSans.ttf`, then `/usr/share/fonts/dejavu/DejaVuSans.ttf` | UI font |
-| `KINDLING_KOREADER` | `/opt/koreader` | KOReader install |
+| `KINDLING_MONO_FONT` | `/usr/share/fonts/dejavu/DejaVuSansMono.ttf` | monospace text view (Credits); falls back to the UI font |
 | `KINDLING_READER` | `/usr/bin/kindling-reader` | our reader binary |
+| `KINDLING_READER_FONTS` | `/usr/share/kindling/fonts/reader` | reader fonts, for the Reading group's sample |
+| `KINDLING_SSH_MODEFILE` | `/run/kindling/ssh-mode` | dropbear's login mode, written by its run script |
 | `KINDLING_WPA_CONF` | `<storage>/kindling/wpa_supplicant.conf` (falls back to `/etc/wpa_supplicant/wpa_supplicant.conf`, logged, if `<storage>/kindling` is missing) | the config wpa_supplicant uses (`/etc/sv/wpa_supplicant/run`) |
 | `KINDLING_RELEASE` | `/etc/kindling-release` | version shown in Settings and `--version` (`git:` line), else the compile-time `KINDLING_VERSION` |
 | `KINDLING_WPA_CLI` / `KINDLING_WPA_CTRL` / `KINDLING_WIFI_IFACE` | `wpa_cli` / `/var/run/wpa_supplicant` / `wlan0` | |
@@ -154,8 +201,8 @@ there.
     screen").
   - `wake` drops the touches that woke the device and redraws everything with
     GC16.
-  - While KOReader runs, the FIFO isn't read. Queued lines are discarded once
-    KOReader exits.
+  - While a book is open in the reader, the FIFO isn't read. Queued lines
+    are discarded once the reader exits.
 - **Activity file.** Touched (`utimensat`, created if missing) on every
   gesture.
 - **Frontlight.** Settings writes `0..100` to the control file with an atomic
@@ -163,18 +210,208 @@ there.
   the control file, then `/sys/class/backlight/max77696-bl`.
 - **Sleep timeout.** Stored as `KINDLING_IDLE_TIMEOUT=<s>` in
   `/mnt/storage/kindling/settings.conf`, then `sv restart
-  /etc/sv/kindling-powerd`. See follow-up 1.
+  /etc/sv/kindling-powerd`; its run script reads the value (digits only) at
+  start.
 
 ## Settings
 
+Settings opens on one screen of six groups, each showing a summary of its
+current values, plus **Reboot** and **Boot to stock Kindle** at the bottom
+(plan: `docs/plans/2026-12-01-settings.md`). Tapping Settings in the nav bar always
+returns to this main screen. Each group is one screen (Back header, at most 10
+rows of 80 px, no paging) implemented as a `set_group_t` in its own
+`set_<group>.c` (`setgroup.h`); `settings.c` only draws the main screen and
+dispatches. Log lines: `settings: main`, `settings: group <Name>`, then
+`settings: <group>: <what>` for each action.
+
+Values live in `<storage>/kindling/settings.conf`, written only through
+`kl_setting_set` (`setconf.h`): `KL_VAL_WORD` values unquoted, time zones and
+free text (`KL_VAL_TZ`, `KL_VAL_TEXT`) single-quoted with `'` as `'\''`, so the
+file stays valid shell. Run scripts read it only through
+`/usr/sbin/kindling-setting NAME [DEFAULT]`, which prints a value only if it
+is made of `[A-Za-z0-9_.,:+<>/-]` (else DEFAULT) and never evaluates it.
+
+Long text (logs, script output, credits) is shown by `ui_text_view`
+(`textview.c`): a full-screen paged view with ◀ ▶ and left/right swipes.
+Credits use `ui_text_view_mono`: lines are never reflowed (ASCII art) and are
+drawn in DejaVu Sans Mono at the largest size <= 20 px where the widest line
+fits (keep CREDITS.txt lines <= 60 columns: 20 px, 35 lines per page).
+
+### Network
+
+Every toggle shows the **saved** choice and writes `settings.conf` (`kl_setting_set`)
+**before** applying it; the run scripts read the same keys at every start through
+`/usr/sbin/kindling-setting`, so each choice survives a reboot.
+
+| row | key (default) | action |
+|---|---|---|
+| WiFi | | sub-screen (see WiFi below). Greyed, value "Airplane mode" and inert while Airplane mode is on. |
+| SSH | `KINDLING_SSH` (1) | detail = what dropbear is doing (`key-only, WiFi+USB`, `USB only, password`, `not running`, `still running`). Off (after a confirmation): save, then `sv down /etc/sv/dropbear`; on: save, `sv up`. `etc/sv/dropbear/run`: `0` → `sv down .` + `sleep 600`. |
+| Internet over USB | `KINDLING_USB_INET` (0) | detail = usb0's address · `host answers` / `host silent` (one `$KINDLING_PING -c 1 -W 1 192.168.15.201` when the group opens, only if usb0 has an address), or `cable not connected`. Save, then `$KINDLING_USBINET apply`. |
+| (text) | | the host command, below |
+| Airplane mode | `KINDLING_AIRPLANE` (0) | save, then `$KINDLING_AIRPLANE_CMD on\|off`. The status bar shows ✈ instead of the WiFi bars. |
+
+Summary: `WiFi: <ssid>` / `Airplane mode` / `Not connected` / `Off`, then `· SSH on|off` (the saved choice).
+
+Scripts (rootfs overlay):
+
+- `/usr/sbin/kindling-usbinet apply` (idempotent): with `KINDLING_USB_INET=1`, an address on usb0
+  and **none on wlan0** (WiFi wins): `route add default gw 192.168.15.201 dev usb0` (unless
+  `route -n` has it) and `${KINDLING_RESOLV:-/etc/resolv.conf}` = `# kindling-usbinet`,
+  `nameserver 192.168.15.201`, `nameserver 1.1.1.1`. Otherwise that route is deleted and the
+  resolver file removed only if it is ours. Run by the launcher, by `etc/sv/usbnet/run` every
+  30 s, and by `etc/wpa_supplicant/action.sh` on CONNECTED/DISCONNECTED (the 30 s pass also
+  covers a WiFi lease that arrives after CONNECTED).
+- `/usr/sbin/kindling-airplane on|off`: on = `sv down` udhcpc, wpa_actions, wpa_supplicant,
+  `ifconfig wlan0 down`, `rmmod ath6kl_sdio`; off = `sv up` wpa_supplicant (its run script loads
+  the driver), wpa_actions, udhcpc. `etc/sv/{wpa_supplicant,wpa_actions,udhcpc}/run` stay down
+  (`sv down .` + `sleep 600`) while `KINDLING_AIRPLANE=1`, also at boot.
+
+Host command to share a Linux computer's connection (also shown on the screen); the computer's
+usb0 side must have 192.168.15.201/24 (see `usbnet`):
+
+    sudo sysctl -w net.ipv4.ip_forward=1
+    sudo iptables -t nat -A POSTROUTING -s 192.168.15.0/24 -j MASQUERADE
+
+WiFi password entry: tapping an unsaved WPA/WPA2 network (WPA2/WPA3 transition counts; WEP,
+EAP and SAE-only are refused) opens the keyboard (8–63 characters, or 64 hex digits). The
+PBKDF2 key is sent with `wpa_cli` (`add_network`, `set_network ssid/key_mgmt WPA-PSK/psk`,
+`select_network`), never the passphrase, and `save_config` runs only after `wpa_state=COMPLETED`
+for that SSID within 20 s. Otherwise `remove_network` + `reconfigure` (re-enables the saved
+networks `select_network` disabled), and "Couldn't connect — check the password" offers Retype.
+Tapping the connected network offers Forget / Close; long-press Forget stays.
+
+Log lines: `settings: network: ssh on|off`, `usb internet on|off`, `airplane on|off`,
+`wifi add|saved|failed|forget <ssid>`. Test hooks: `KINDLING_PING`, `KINDLING_USBINET`,
+`KINDLING_AIRPLANE_CMD`, `KINDLING_USB_IFACE` (render uses `lo`).
+
+### Display
+
 | row | action |
 |---|---|
-| WiFi | sub-screen (see WiFi below) |
 | Frontlight | − / + in 10 % steps, or tap a bar segment. Only the row is redrawn (GL16). |
-| Sleep after | cycles 5 min → 10 min → 30 min → Never |
-| SSH | `sv up` / `sv down /etc/sv/dropbear`, after a confirmation before turning it off. This does not persist: dropbear starts again at the next boot. |
-| USB file transfer | Explains why live USB mass storage of p4 is unsafe and offers **Reboot to stock** instead. See below. |
+| Sleep screen | cycles Graffiti → Book cover → Blank, written as `KINDLING_SLEEP_SCREEN=graffiti\|cover\|blank` to `settings.conf` (row redrawn, GL16). Book cover reads " · none saved yet" while the last book has no saved cover. |
+
+Summary: `Light 40% · Graffiti`.
+
+**The sleep screen** (`sleepscreen.c` over the pure `sleepprefs.c`, both also
+compiled into kindling-reader; `ui_draw_sleep` here, `show_sleep` in the
+reader) reads `settings.conf` and `<storage>/kindling/last-book` at suspend
+and draws:
+
+- **Graffiti**: the next slogan of the shared rotation (libkindle-eink).
+- **Book cover**: `<storage>/kindling/covers/<key>-sleep.pgm`, a 758×1024
+  PGM drawn 1:1 (`kindle_sleep_draw_pgm`), of the book open in the reader,
+  else of the last book opened (`last-book`: path and key, written by
+  `open_file` before it starts the reader). kindling-reader saves
+  that file the first time it opens a book (`--sleep-cover` helper, after the
+  page counter); nothing is rendered at suspend time. No such file: graffiti.
+  `covers_forget` and the cache prune delete it with the book's other cache
+  files.
+- **Blank**: white.
+
+Every style ends with the owner band when an owner field is set (see Owner).
+The log says `sleep: <style>` (+ ` + owner`). Render shots: `sleep` (the
+fixture's real settings), `sleep-graffiti`, `sleep-cover`, `sleep-blank`,
+each also `-owner`.
+
+### Reading
+
+Writes the reader's own `<storage>/kindling/reader/settings.conf`, one key at
+a time (`kl_conf_file_set`: the other keys stay; the reader rewrites the file
+with all three values it loaded, so neither writer drops the other's keys).
+`<storage>/kindling/reader` is created if missing.
+
+| row | action |
+|---|---|
+| Text size | − / + over the reader's ladder (`rd_size_px`, 28…52 px), value `Size N` (1…6); `SIZE=<0..5>`. |
+| Typeface | cycles Literata ↔ Inter; `FACE=literata\|inter`. |
+| (sample) | "The quick brown fox…" in `$KINDLING_READER_FONTS/<Face>-Regular.ttf` at the size (loaded on a change, freed on Back); the UI font with "(font missing)" if it can't be loaded. Redrawn with the changed row (GL16). |
+| Full refresh every | cycles 1, 3, 6, 10, 20 pages, Never (`kl_full_every_next`); `FULL_EVERY=<n>`, `0` = never. Unset reads as 6, the reader's default; `KINDLING_READER_FULL_EVERY` still overrides it. |
+
+Summary: `Size 3 · Literata · 6 pp`. The reader reads the file when it opens
+a book, so a change applies to the next book opened.
+
+### Device
+
+| row | value | action |
+|---|---|---|
+| Battery | `82% · Charging` › | battery page (below) |
+| Time zone | city › | picker of ~34 cities (paged, ◀ ▶ and swipes) → `KINDLING_TZ='<POSIX rule>'`, then `setenv TZ` + `tzset` and the status bar |
+| Network time | On / Off | writes `KINDLING_NTP=1/0`, then `sv up/down /etc/sv/ntp` |
+| Sync now | `Last synced 14:02` / `3 Dec` / `Never synced` | `$KINDLING_NTP_SYNC` (`/usr/sbin/kindling-ntp-sync`, 40 s) → "Clock set" or "Couldn't reach the time server (needs WiFi or internet over USB)" |
+| Sleep after | `10 min` | cycles 5 min → 10 min → 30 min → Never |
+
+Summary: battery, clock and zone, `82% · 14:05 CET`.
+
+**Battery page** (Back returns to Device, a tap elsewhere refreshes): Charge,
+Status, Charger (powerd's `charger_online`), Voltage, Current, Temperature,
+Cycles, Health (`charge_full / charge_full_design`, only when 10–120 %), from
+`$KINDLING_SYSROOT/sys/class/power_supply/max77696-battery`; missing fields are
+left out. The PW2's max77696 driver does not use the sysfs ABI units: it
+reports mV, mA and °F (and a junk `charge_full_design`, so no Health row);
+`kl_battery_rows` tells the two apart by magnitude.
+
+**Clock in the image.** Time zones are POSIX TZ rules (no zoneinfo in the
+image); cities that share a zone use equivalent spellings (Paris
+`…M3.5.0/2…`) so each rule maps back to one city. The RTC (`/dev/rtc0`,
+max77696) is kept in UTC. runit stage 1 runs `hwclock -s -u` only when the
+clock is unset (year < 2025); stage 2 reads `KINDLING_TZ` with
+`kindling-setting` (default `UTC0`) and starts `runsvdir` with `TZ`, so every
+service and the launcher (and the reader it starts) get it; the launcher sets
+nothing at startup. The `ntp` service: `KINDLING_NTP=0` → `sv down .`; no
+default route → check again in 60 s; else `kindling-ntp-sync` (`timeout 30
+ntpd -n -q -p pool.ntp.org`, `hwclock -w -u`, epoch into
+`<storage>/kindling/ntp-synced`) hourly, retry in 2 min. Needs BusyBox `NTPD`
+and `TIMEOUT` (`busybox.fragment`). Log lines: `settings: device: time zone`,
+`settings: device: tz <rule>`, `settings: device: network time on|off`,
+`settings: device: sync ok|failed (rc N)`, `settings: device: battery`.
+
+### Owner
+
+| row | action |
+|---|---|
+| Name / Phone / Email | value = the text or `Not set`. An unset field opens the text entry; a set one asks Edit / Remove / Cancel (the entry refuses empty text, so Remove is how a field is cleared: `KEY=''`). The entry accepts printable UTF-8, one line, up to 127 bytes (`kl_conf_value_ok(KL_VAL_TEXT)`, else "Up to 127 characters, one line"). Saved as `KINDLING_OWNER_NAME` / `_PHONE` / `_EMAIL`, single-quoted (`'` as `'\''`); run scripts never read them. |
+| (preview) | "On the sleep screen: If found, please contact: A · B · C" (the set fields), or a hint when none is set. |
+
+Summary: the name, else the phone, else the email, else `Not set`. Every
+sleep screen ends with the owner band when any field is set (72 px white
+band, black rule, the line centred in `font_s`; the reader uses Inter 22 px).
+
+### System
+
+| row | action |
+|---|---|
+| Install update | Value `Put rootfs.ext3 in kindling/update/`, or the file's `<size> · <date>`. Tap: confirm, then `kl_update_stage` (`sysupd.c`) and a reboot. See below. |
+| Run a script | `ui_pick` of `kindling/scripts/*.sh` (regular files, natural order), confirm, run with `sh` as a background job (`kl_job_*`, `exec.h`): own process group, cwd `kindling/scripts/`, 60 s timeout, output kept up to 64 KB. A full-screen "Running…" page; a tap stops it (SIGKILL to the whole group). Then the output in the text view (from the start), subtitle `exit N` / `stopped` / `timed out after 60 s` (+ `· output cut at 64 KB`). |
+| Logs | `ui_pick` of Boot log (`$KINDLING_BOOTLOG`, `/run/kindling/boot.log`), Services log (`$KINDLING_SVLOG`, `/run/kindling/runsvdir.log`), System log (`$KINDLING_LOGREAD`, `logread`, 5 s) and Previous boot (`kindling/last-boot.log`); the newest 256 KB of each (cut at a line start) in the text view, opened on the last page. |
 | System information | version, kernel, hostname, usb0/wlan0 IPv4, free space on storage, uptime, SSH state |
+| Credits | `/usr/share/kindling/CREDITS.txt` (`$KINDLING_CREDITS`; source `board/kindle/pw2/rootfs-overlay/usr/share/kindling/CREDITS.txt`) in the text view: the author and every open-source project in the image with its license. Update it when a package is added. |
+| USB file transfer | Explains why live USB mass storage of p4 is unsafe and offers **Reboot to stock** instead. See below. |
+
+Summary: `Update · Scripts · Logs`, or `Update ready` when `kindling/update/rootfs.ext3` exists.
+
+Log lines: `settings: system: update none|refused: <msg>|staged, rebooting`,
+`settings: system: script <name> started pid <pid>`, `settings: system: script
+<name> exit N|stopped|timeout`, `settings: system: log <Name> (<n> bytes)`,
+`settings: system: credits`.
+
+**Install update.** Copy `rootfs.ext3` (optionally `rootfs.ext3.md5`, the
+`md5sum` output, and `emergency.sh`) into `<storage>/kindling/update/`. The
+launcher refuses a file under 1 MiB or without the ext2/3 magic (`0xEF53` at
+byte 1080), and checks the `.md5` with `$KINDLING_MD5SUM` (`md5sum`, 120 s).
+An `emergency.sh` is syntax-checked with `$KINDLING_SH -n` (`sh`), copied to
+`<storage>/emergency.sh.new`, fsynced, chmod 755 and renamed over
+`<storage>/emergency.sh` (as `scripts/deploy.sh` does). Only then is the image
+renamed to `kindling/rootfs.ext3.new` (same file system) and the `.md5` and
+`update/emergency.sh` deleted; the Kindle reboots and `emergency.sh` applies
+the image with its trial boot and rollback. Any refusal leaves every file
+where it was; the running image is never written.
+
+### Reboot and Boot to stock
+
+| button | action |
+|---|---|
 | Reboot | confirm, then a clean reboot (see below) |
 | Boot to stock Kindle | confirm, remove `kindling/boot.flag`, sync, reboot |
 
@@ -204,79 +441,34 @@ PID 1, so a plain `reboot` only signals upstart.
   of these.
 - If the framebuffer or font is missing, the launcher logs, sleeps 5 s and
   exits, and runit restarts it.
-- SIGTERM (`sv stop`) stops a running kindling-reader or KOReader and the
+- SIGTERM (`sv stop`) stops a running kindling-reader and the
   cover helper before the launcher exits.
 - If the touchscreen goes away, the launcher keeps running and reopens it
   every few seconds.
+
 ## Tapping a book
 
-The format (by extension) decides which program opens the book:
+The format (by extension) decides what happens:
 
-| format | opened by |
+| format | on tap |
 |---|---|
 | EPUB, PDF, CBZ, FB2, XPS (`xps`, `oxps`) | `/usr/bin/kindling-reader BOOK` |
-| CBR, DJVU, MOBI/PRC, AZW, AZW3, TXT | KOReader |
+| CBR, DJVU, MOBI/PRC, AZW, AZW3, TXT | "Not supported yet" dialog: "`<FORMAT>` books can't be opened yet." plus the file name; nothing runs |
+
+The unsupported formats stay in the library (with typographic covers) so the
+books on the device remain visible; native support is in `docs/BACKLOG.md`.
+Tapping one doesn't write `last-book` and doesn't pause the cover helper.
+
+The reader is started like this: "Opening…" notice, the touchscreen is closed,
+the program runs, then the framebuffer is mapped again, the screen is fully
+redrawn and the touchscreen is reopened. There is no restart loop.
 
 If `kindling-reader` is missing or not executable, the launcher logs it and
-uses KOReader instead. Both are started the same way: "Opening…" notice, the
-touchscreen is closed, the program runs, then the framebuffer is mapped again,
-the screen is fully redrawn and the touchscreen is reopened. Only KOReader gets
-the exit-85 restart loop; the reader has no restart code.
-
-If the reader exits non-zero, the "Cannot open book" dialog says
-`kindling-reader could not open: <name>` plus a reason: exit 2 (damaged or
+shows the "Cannot open book" dialog. If the reader exits non-zero, the dialog
+says `kindling-reader could not open: <name>` plus a reason: exit 2 (damaged or
 unsupported file, the reader opens the document before it touches the
 display, so the launcher's "Opening…" screen is still up and gets redrawn),
-exit 3 (display), 127 (can't exec), or a signal (128+n). A dialog
-("KOReader failed to open: …") also appears when KOReader fails. There is no "Open with
-KOReader" entry.
-
-## KOReader
-
-`scripts/fetch-koreader.sh` downloads the latest stable `koreader-kindlepw2-*.zip`
-from GitHub, checks it against the sha256 GitHub publishes, and unpacks it into
-`board/kindle/pw2/koreader/`. That directory is gitignored; post-build copies it
-to `/opt/koreader`. Use the kindlepw2 build because it is soft-float and matches
-the PW2's armel glibc userspace (`luajit` uses `/lib/ld-linux.so.3`).
-
-Tapping a book runs `./luajit reader.lua <file>` in `/opt/koreader` (see
-`koreader.h`). The release's `koreader.sh` is skipped on purpose. Almost
-everything in it is there to pause and restore Amazon's stack, which doesn't
-exist here:
-
-- `stop lab126_gui`
-- `lipc-set-prop` pillow and appmgrd
-- `killall -STOP awesome cvm volumd`
-- iptables rules
-- the passcode file
-- `/var/tmp` self-copies
-
-What we keep from the wrapper: the exit-code-85 restart loop, `crash.log`, and
-its environment variables. We add `KO_HOME=/mnt/storage/kindling/koreader` and
-`KO_DONT_GRAB_INPUT=1` (so powerd still sees touches and the idle timer keeps
-working). The touchscreen is closed while KOReader runs. Afterwards the
-framebuffer is mapped again and the screen is fully redrawn. If KOReader is
-missing, or exits non-zero, an error dialog is shown.
-
-KOReader is a stopgap until our own reader replaces it, so we only keep it
-from wasting resources:
-
-- **crash.log** is cut to its last 500 KB before every start (including
-  exit-85 restarts) and again after KOReader exits.
-- **No input busy loop.** KOReader's Kindle input code reads power events
-  from `lipc-wait-event` through a pipe. Without lipc, the pipe hit EOF and
-  KOReader spun on it, logging "Polling for input events returned an error:
-  32" (172,000 lines per session). `/usr/bin/lipc-wait-event` from
-  `src/kindling-koreader-compat` blocks quietly instead (see its README).
-  KOReader gets no suspend/resume events, which it doesn't need.
-- **No OTA updates.** `post-build.sh` sets `hasOTAUpdates = no` in KOReader's
-  Kindle device class, which removes the "Update" menu entry, the only way
-  into the updater. Before each launch the launcher deletes what older images
-  let the updater leave behind: zsync temp files `/opt/koreader/rcksum-*`
-  (in the rootfs) and everything in `kindling/koreader/ota/`. The updates
-  could never be applied, because only `koreader.sh` installs them.
-
-To leave KOReader, use its menu: **☰ → Exit**.
+exit 3 (display), 127 (can't exec), or a signal (128+n).
 
 ## WiFi
 
@@ -284,15 +476,18 @@ These services make WiFi work:
 
 - `/etc/sv/wpa_supplicant` loads `ath6kl_sdio` if `wlan0` is missing, then
   runs `wpa_supplicant -D nl80211,wext`.
-- `/etc/sv/udhcpc` runs `udhcpc -f -i wlan0`, which keeps retrying until an
-  association comes up and renews the lease itself. The launcher restarts it
+- `/etc/sv/udhcpc` runs `udhcpc -f -i wlan0` only while wpa_supplicant
+  reports `wpa_state=COMPLETED`; otherwise it drops the old address and
+  sleeps. `/etc/sv/wpa_actions` (`wpa_cli -a /etc/wpa_supplicant/action.sh`)
+  restarts it on CONNECTED and DISCONNECTED, and the launcher restarts it
   after switching networks.
 
-**Settings → WiFi** shows the connection state, SSID and IP, the saved networks
-(tap to connect, long-press to forget) and the scan results with signal and
-security. Tap an open network to add and join it. A protected network brings
-up instructions for adding it through `wifi.txt`, because there is no
-on-screen keyboard yet.
+**Settings → Network → WiFi** shows the connection state, SSID and IP, the
+saved networks (tap to connect, long-press to forget) and the scan results
+with signal and security. Tap an open network to add and join it; tap a
+WPA/WPA2 network to type its password on the on-screen keyboard (see
+`### Network` under Settings). `wifi.txt` below still works for adding
+networks from a computer.
 
 ### Adding a WPA network (`wifi.txt`)
 
@@ -313,8 +508,8 @@ ssid=Cafe         # open network: no psk line
 - `psk` must be 8–63 printable ASCII characters, or 64 hex digits for a raw PSK.
 - `password=` works as an alias for `psk=`.
 
-The launcher imports the file at startup and when you tap **Settings → WiFi →
-Import**:
+The launcher imports the file at startup and when you tap **Settings → Network →
+WiFi → Import**:
 
 1. Every existing block with the same SSID is removed.
 2. A new block is appended to `kindling/wpa_supplicant.conf` on the storage.
@@ -381,21 +576,17 @@ ever lists books: never `kindling/`, system folders or non-book files.
   size); failures are summed up in one message.
 - **+ New shelf** and **Rename** use the on-screen keyboard. Names are
   trimmed. Empty names, `.`, `..`, the FAT-forbidden characters
-  `\ / : * ? " < > |`, a trailing dot, a leading dot, a `.sdr` ending and names
+  `\ / : * ? " < > |`, a trailing dot, a leading dot and names
   that clash with an existing entry (ignoring case) are refused with a
   one-line message.
-- **Delete shelf** never deletes a book or any other file. Its books (with
-  their KOReader `*.sdr` folders), from any depth, move to `documents/`. A
+- **Delete shelf** never deletes a book or any other file. Its books, from any
+  depth, move to `documents/`. A
   name clash gets a suffix: `Vol 1 (2).epub`, `(3)`, … Nothing is skipped or
   overwritten. If other files are left, the folder stays and the message says
   so ("kept: 3 other files, see over scp").
-- Moves never overwrite either: `Vol 1 (2).epub` on a clash, here too. The
-  suffix is chosen free for both the book and its `.sdr`.
-- **KOReader sidecars.** `Book.sdr` follows its book (move, rename, shelf
-  delete) only when it is the book's own: not shared by stem (`Dune.epub` and
-  `Dune.pdf` share `Dune.sdr`) and not holding another format's
-  `metadata.<ext>.lua`. Such a sidecar stays in place. On delete an own sidecar
-  is removed; from a shared one only the book's own `metadata.<ext>.lua` goes.
+- Moves never overwrite either: `Vol 1 (2).epub` on a clash, here too.
+- Book operations (move, rename, delete) touch only the book file. Folders
+  next to it stay where they are.
 - A case-only rename (`strategy` to `Strategy`, `dune.epub` to `Dune.epub`)
   goes through a temporary hidden `.kl-rename-*` name, as FAT is
   case-insensitive. A power loss in between can leave that entry behind:
@@ -441,36 +632,10 @@ Covers live in `<storage>/kindling/covers/` (nothing is created unless
   truncated.
 - Deleting the `covers/` folder is safe: covers are rebuilt.
 
-## Follow-ups for other components
+## Note on libkindle-eink
 
-1. **kindling-powerd run script** (not owned here): source the settings file
-   so the sleep timeout takes effect:
-   ```sh
-   [ -f /mnt/storage/kindling/settings.conf ] && . /mnt/storage/kindling/settings.conf
-   export KINDLING_IDLE_TIMEOUT
-   ```
-   The launcher only ever writes numeric values there.
-2. **post-build.sh**:
-   - Install `/usr/bin/kindling-launcher` (`make install DESTDIR=$TARGET_DIR`
-     with the Buildroot cross toolchain and Buildroot's freetype).
-   - Install the DejaVuSans font to `/usr/share/kindling/fonts/`.
-   - Copy `board/kindle/pw2/koreader/` (fetched by `scripts/fetch-koreader.sh`)
-     to `/opt/koreader`.
-   - Copy the AR6003 WiFi firmware from `board/kindle/pw2/stock-firmware`
-     (`opt/ar6k/...`, `lib/firmware/...`) to the same paths in the rootfs.
-   - Enable the new services `wpa_supplicant` and `udhcpc` in `/etc/service`.
-     The launcher service is already auto-enabled.
-   - Make sure busybox `udhcpc` and `/usr/share/udhcpc/default.script` are in
-     the image.
-3. **KOReader home folder**: KOReader's Kindle build hard-codes
-   `home_dir=/mnt/us`. A `/mnt/us -> /mnt/storage` symlink in the rootfs
-   overlay would make its own file browser and `EXT_FONT_DIR` defaults work.
-4. **KOReader OTA updates** are disabled (see KOReader above). Update
-   KOReader by re-running `scripts/fetch-koreader.sh` and rebuilding the
-   rootfs. post-build fails if a new release changed the `hasOTAUpdates` line.
-5. **libkindle-eink** (note, not a bug): `kindle_touch_read_timeout(t, 0, …)`
-   returns before ever reading the fd, so "non-blocking" reads need a
-   timeout of at least 1 ms. The launcher uses 1 ms.
+`kindle_touch_read_timeout(t, 0, …)` returns before ever reading the fd, so
+"non-blocking" reads need a timeout of at least 1 ms. The launcher uses 1 ms.
 
 ## On-device test checklist
 
@@ -483,25 +648,14 @@ Build with the cross toolchain, deploy, and check each item:
   they don't, set `KINDLE_TOUCH_SWAP_XY`/`INVERT_*` or `KINDLING_TOUCH_RANGE`
   in the run script (`KINDLING_DEBUG=1` logs each gesture).
 - [ ] **Pagination.** Swipe left/right and Prev/Next. Rows highlight on tap (DU).
-- [ ] **KOReader.** Open an EPUB, a PDF and a CBZ. Leave via ☰ → Exit. The
-  launcher redraws fully. Then check:
-  - The KOReader settings and history are in
-    `/mnt/storage/kindling/koreader/`.
-  - `crash.log` doesn't mention lipc failures that break reading. It shows
-    one `lipc-wait-event: Code Kindling stand-in` line per start and no
-    `Polling for input events returned an error` lines. `top` shows
-    `luajit` near 0 % CPU while idle on a page.
-  - The menu has no "Update" entry. `kindling/koreader/ota/` and
-    `/opt/koreader/rcksum-*` are empty or gone after a launch.
-  - The powerd idle timer still sees touches while reading
-    (`KO_DONT_GRAB_INPUT=1`).
-  - KOReader's frontlight control does nothing without lipc (expected). Use
-    the launcher's setting.
-- [ ] **KOReader missing.** Run `mv /opt/koreader /opt/koreader.off`, tap a
-  book, and check that the error dialog appears and the launcher returns to
-  home. Move it back afterwards.
-- [ ] **Rotation.** Rotate inside KOReader, then exit. The launcher comes back
-  in portrait; if not, KOReader isn't restoring fb rotation on exit.
+- [ ] **Reader.** Open an EPUB, a PDF and a CBZ. Close the book; the
+  launcher redraws fully and the book is first on Home.
+- [ ] **Unsupported format.** Tap a MOBI (or AZW3, CBR, DJVU, TXT): the "Not
+  supported yet" dialog says "MOBI books can't be opened yet."; a tap closes
+  it and nothing else happens.
+- [ ] **Reader missing.** Run `mv /usr/bin/kindling-reader /tmp/`, tap an
+  EPUB, and check that the "Cannot open book" dialog appears and the launcher
+  returns to home. Move it back afterwards.
 - [ ] **Suspend.** Press power. The sleep screen appears and the device
   suspends. Press power again: a full redraw follows. Check the idle suspend
   as well.
@@ -516,14 +670,14 @@ Build with the cross toolchain, deploy, and check each item:
 - [ ] **Special-character PSK (Review Focus 5).** Use an AP with SSID
   `My "Net"` and PSK `pa"ss\word`. The conf shows `ssid=4d79...` and
   `psk=<64 hex>`, and the device connects.
-- [ ] **Scan.** In Settings → WiFi, tap Scan. Tap an open network and it
+- [ ] **Scan.** In Settings → Network → WiFi, tap Scan. Tap an open network and it
   connects. Long-press a saved network to forget it.
 - [ ] **Covers.** After copying 20 new EPUB/PDF/CBZ books over scp and waking
   the device, Home appears at once with typographic tiles; real covers replace
   them one tile at a time (GL16, no full flash); `top` shows
   `kindling-reader --cover` at nice 19, one at a time.
 - [ ] **Formats without MuPDF.** MOBI/AZW3/DJVU/CBR/TXT get typographic
-  covers; tapping them still opens KOReader.
+  covers; tapping them shows "... books can't be opened yet".
 - [ ] **Broken book.** A truncated EPUB and a renamed `.jpg` -> `.pdf` get
   typographic covers; Home never freezes.
 - [ ] **Order and tabs.** "One Piece 2" before "One Piece 10"; one tab per
@@ -533,12 +687,12 @@ Build with the cross toolchain, deploy, and check each item:
 - [ ] **Rescan.** A book copied over scp while the device sleeps shows up
   after wake; one copied while reading shows up after closing the book.
 - [ ] **Organize.** Create, rename (case-only too), delete a shelf; move,
-  rename, delete a book (its KOReader `.sdr` follows); Select -> Move/Delete;
+  rename, delete a book; Select -> Move/Delete;
   the scp view (`ls /mnt/us/documents`) matches; a shelf with a `.jpg` in it is
   kept with the "kept: ... see over scp" message. `kindling/` never appears.
 - [ ] **Case-only rename on FAT.** Rename a shelf `strategy` -> `Strategy` and
   a book `dune.epub` -> `Dune`: both succeed (no "name taken"), the new case
-  shows over scp, the book's `.sdr` follows, nothing hidden is left behind. A
+  shows over scp, nothing hidden is left behind. A
   power loss in the middle of such a rename can leave a hidden `.kl-rename-*`
   entry; if you ever see one, rename it back over scp.
 - [ ] **`Kindling` at the root.** Create a folder named `Kindling` (or
@@ -548,8 +702,8 @@ Build with the cross toolchain, deploy, and check each item:
   one character; touch lands on the key under the finger at the screen edges.
 - [ ] **Frontlight.** Use −/+ and the segments. Brightness follows, and
   `/tmp/kindling-frontlight` updates.
-- [ ] **Sleep after.** Cycle it and check that `settings.conf` updates. After
-  follow-up 1, the timeout is honoured.
+- [ ] **Sleep after.** Cycle it and check that `settings.conf` updates and
+  that, unplugged, the device suspends after that time.
 - [ ] **SSH.** Toggle off, and new SSH connections are refused. Toggle on,
   and they work again.
 - [ ] **System information.** It shows the correct usb0/wlan0 IPs, free

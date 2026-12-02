@@ -7,6 +7,14 @@
 # it went away); wait quietly and let runit retry.
 exec 2>&1
 
+# Airplane mode (KINDLING_AIRPLANE=1 in settings.conf, read with
+# kindling-setting; /usr/sbin/kindling-airplane): stay down, also at boot.
+if [ "$(/usr/sbin/kindling-setting KINDLING_AIRPLANE 0)" = 1 ]; then
+	echo "wpa_actions: airplane mode is on: staying down"
+	sv down .
+	exec sleep 600
+fi
+
 IFACE=wlan0
 CTRL=/var/run/wpa_supplicant
 wpa_cli -p $CTRL -i $IFACE status >/dev/null 2>&1 || exec sleep 10

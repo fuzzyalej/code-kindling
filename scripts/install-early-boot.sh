@@ -28,7 +28,7 @@
 # The hook stays a no-op until emergency.sh carries KINDLING_EARLY_API=1
 # (scripts/deploy.sh / setup-first-time.sh install such a version). Remove
 # with scripts/uninstall-early-boot.sh. Design, recovery and the staged
-# on-device test plan: docs/specs/2026-11-29-early-boot-design.md
+# on-device test plan: docs/EARLY-BOOT.md
 #
 # Usage: scripts/install-early-boot.sh [--check-only] [--dry-run] [--force] [--reload] [--job PATH] [--ip ADDR]
 #   --check-only  read-only on-device pre-checks (prints facts and expected values); changes nothing
@@ -77,13 +77,13 @@ done
 if [ "$CHECK_ONLY" = 1 ]; then
     say "read-only pre-checks on $(target) (nothing is changed on the device)"
     OUT="$(remote_capture "$(early_precheck_script)" "SUMMARY pass=0 fail=0")" ||
-        die "cannot reach $(target) (USBNetwork up? see docs/BUILD.md)"
+        die "cannot reach $(target) (USBNetwork up? see docs/INSTALL.md)"
     printf '%s\n' "$OUT"
     SUM="$(printf '%s\n' "$OUT" | sed -n 's/^SUMMARY //p' | tail -n 1)"
     case "$SUM" in
         *"fail=0") say "all checks passed ($SUM). Next: scripts/rehearse-early-gate.sh"; exit 0 ;;
         '')        die "the device script did not finish (no SUMMARY line)" ;;
-        *)         die "some checks FAILED ($SUM): stop and review before installing (docs/specs/2026-11-29-early-boot-design.md)" ;;
+        *)         die "some checks FAILED ($SUM): stop and review before installing (docs/EARLY-BOOT.md)" ;;
     esac
 fi
 
@@ -107,12 +107,12 @@ installed=none
 api=1
 free=999999
 kill_rc=137
-kill_secs=1")" || die "cannot reach $(target) (USBNetwork up? see docs/BUILD.md)"
+kill_secs=1")" || die "cannot reach $(target) (USBNetwork up? see docs/INSTALL.md)"
 
 [ "$(fact stock)" = 1 ] ||
     die "$(target) is not running stock (no /etc/upstart/system_setup.conf). From Code Kindling: plug the USB cable in, reboot (stock boots), enable USBNetwork, retry."
 if [ "$(fact gate)" != 1 ]; then
-    [ "$FORCE" = 1 ] || die "this firmware's upstart graph differs (devcap.conf does not 'start on started system_setup'); the hook was designed for FW 5.12.2.2. Use --force only after checking docs/specs/2026-11-29-early-boot-design.md"
+    [ "$FORCE" = 1 ] || die "this firmware's upstart graph differs (devcap.conf does not 'start on started system_setup'); the hook was designed for FW 5.12.2.2. Use --force only after checking docs/EARLY-BOOT.md"
     warn "--force: upstart graph differs from FW 5.12.2.2"
 fi
 [ "$(fact timeout)" = 1 ] || die "busybox timeout on the device does not accept '-t' (busybox >= 1.30?); the hook would never run. Not installing."

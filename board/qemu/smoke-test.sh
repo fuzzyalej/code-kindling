@@ -74,16 +74,6 @@ ssh_k 'grep -q "WiFi networks fall back to /etc/wpa_supplicant/wpa_supplicant.co
 	fail "stage 1 WiFi config fallback not logged"
 echo "ok: stage 1 WiFi config (storage absent -> rootfs fallback logged)"
 
-# KOReader's lipc-wait-event stand-in (src/kindling-koreader-compat): it
-# blocks while its stdout reader lives, and exits once the reader is gone
-# (otherwise this pipeline hangs and ssh_k's 20 s timeout fails the check).
-out=$(ssh_k 'lipc-wait-event -m -s 0 com.lab126.powerd x 2>/dev/null |
-	{ sleep 1; pidof lipc-wait-event >/dev/null && echo alive; }
-	pidof lipc-wait-event >/dev/null || echo gone') || fail "lipc-wait-event stand-in hung"
-[ "$out" = "alive
-gone" ] || fail "lipc-wait-event stand-in: got '$out'"
-echo "ok: lipc-wait-event stand-in blocks, exits when its reader goes"
-
 # SFTP (dropbear + gesftpserver at /usr/libexec/sftp-server): scp -s forces
 # the SFTP protocol (the OpenSSH >= 9 default), then a plain sftp batch.
 XFER=$(mktemp /tmp/kindling-sftp.XXXXXX)

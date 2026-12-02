@@ -38,9 +38,12 @@ LDLIBS   += $(LIB) $(FREETYPE_LIBS) -lm
 
 PREFIX ?= /usr
 BIN    := kindling-launcher
-SRCS   := main.c bootgood.c ui.c layout.c statusbar.c home.c organize.c fsops.c koreader.c reader.c settings.c system.c wifiscreen.c wifi.c wpa_conf.c sha1.c exec.c util.c paths.c library.c covercache.c covers.c tiles.c entry.c search.c
-OBJS   := $(SRCS:.c=.o)
-HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h
+SRCS   := main.c bootgood.c ui.c layout.c statusbar.c home.c organize.c fsops.c reader.c settings.c system.c wifiscreen.c wifi.c wpa_conf.c sha1.c exec.c util.c setconf.c textwrap.c setgroup.c textview.c set_network.c set_display.c set_reading.c set_device.c set_owner.c set_system.c netcfg.c clock.c sysupd.c sleepprefs.c sleepscreen.c paths.c library.c covercache.c covers.c tiles.c entry.c search.c
+# Shared with kindling-reader: its style table (sizes, faces) for the
+# Reading defaults.
+RDDIR  := ../kindling-reader
+OBJS   := $(SRCS:.c=.o) rd_style.o
+HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h $(RDDIR)/style.h
 
 .PHONY: all lib clean install test sanitize render
 all: $(BIN)
@@ -56,6 +59,9 @@ $(BIN): $(OBJS) lib
 
 %.o: %.c $(HDRS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+
+rd_style.o: $(RDDIR)/style.c $(HDRS)
+	$(CC) $(CPPFLAGS) -I$(RDDIR) -I. $(CFLAGS) -c -o $@ $<
 
 install: $(BIN)
 	install -d $(DESTDIR)$(PREFIX)/bin

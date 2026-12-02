@@ -16,6 +16,14 @@
 # script, /usr/share/udhcpc/default.script.
 exec 2>&1
 
+# Airplane mode (KINDLING_AIRPLANE=1 in settings.conf, read with
+# kindling-setting; /usr/sbin/kindling-airplane): stay down, also at boot.
+if [ "$(/usr/sbin/kindling-setting KINDLING_AIRPLANE 0)" = 1 ]; then
+	echo "udhcpc: airplane mode is on: staying down"
+	sv down .
+	exec sleep 600
+fi
+
 IFACE=wlan0
 CTRL=/var/run/wpa_supplicant
 [ -d /sys/class/net/$IFACE ] || exec sleep 30

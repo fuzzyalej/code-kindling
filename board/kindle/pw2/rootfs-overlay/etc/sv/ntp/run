@@ -1,0 +1,24 @@
+#!/bin/sh
+# Network time: sync the clock (and the RTC) hourly while there is a route.
+#
+#   KINDLING_NTP=0 (Settings > Device > Network time off): stay down
+#   (`sv down .` survives until the launcher's `sv up`), so the choice holds
+#   across reboots.
+#   No default route (no WiFi, no internet over USB): check again in 60 s.
+#   Otherwise kindling-ntp-sync; next sync in an hour, or in 2 min after a
+#   failure.
+exec 2>&1
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+
+if [ "$(kindling-setting KINDLING_NTP 1)" = 0 ]; then
+	echo "ntp: network time is off"
+	sv down .
+	exec sleep 600
+fi
+if ! route -n 2>/dev/null | grep -q '^0\.0\.0\.0'; then
+	exec sleep 60
+fi
+if kindling-ntp-sync; then
+	exec sleep 3600
+fi
+exec sleep 120

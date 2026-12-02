@@ -1,7 +1,7 @@
 #!/bin/sh
 # shellcheck shell=sh
 #
-# Host tests for the early boot hook (docs/specs/2026-11-29-early-boot-design.md):
+# Host tests for the early boot hook (docs/EARLY-BOOT.md):
 #   * board/kindle/pw2/stock-addons/kindling-early.conf: stanza checks, and its
 #     script body run under "sh -e" (as upstart 0.6 does) against fake
 #     emergency.sh files: missing, no API marker, syntax error, failing,

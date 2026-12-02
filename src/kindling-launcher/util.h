@@ -94,15 +94,33 @@ int kl_signal_bars(int dbm);
 
 /* ---- settings.conf (shell-sourceable KEY=VALUE) ------------------------- */
 
-/* Look up KEY in conf text. Copies the value (unquoted if wrapped in "" or
- * '') to out. Returns 0 if found, -1 otherwise. */
+/* Value kinds. WORD: [A-Za-z0-9_./-]*, written unquoted. TZ:
+ * [A-Za-z0-9,.:+<>/-], <= 63 bytes. TEXT: printable UTF-8 (no control bytes),
+ * <= 127 bytes. TZ and TEXT are written single-quoted (KEY='v', ' -> '\''),
+ * so the file stays valid shell (run scripts still never source it: they use
+ * /usr/sbin/kindling-setting). */
+typedef enum { KL_VAL_WORD = 0, KL_VAL_TZ, KL_VAL_TEXT } kl_val_kind_t;
+int kl_conf_value_ok(const char *value, kl_val_kind_t kind); /* 1 / 0 */
+
+/* Look up KEY in conf text. Copies the value to out (truncated to n-1): a
+ * value starting with ' is decoded as shell single-quote concatenation
+ * ('a'\''b' -> a'b), one wrapped in "" is unwrapped, others are copied as-is.
+ * Returns 0 if found, -1 otherwise. */
 int kl_conf_get(const char *text, const char *key, char *out, size_t n);
 /* Produce new conf text with KEY=VALUE replaced (first occurrence; later
- * duplicates dropped) or appended; other lines are preserved. value must be
- * shell-safe ([A-Za-z0-9_.-/]*; anything else returns -1). Returns 0 or -1
- * (invalid key/value or out too small). */
+ * duplicates dropped) or appended; other lines are preserved. value must
+ * be valid for kind (kl_conf_value_ok). Returns 0 or -1 (invalid key/value
+ * or out too small). */
+int kl_conf_set_kind(const char *text, const char *key, const char *value, kl_val_kind_t kind,
+                     char *out, size_t n);
+/* kl_conf_set_kind(..., KL_VAL_WORD, ...). */
 int kl_conf_set(const char *text, const char *key, const char *value,
                 char *out, size_t n);
+/* kl_conf_get on a file (missing file = not found). 0 / -1. */
+int kl_conf_file_get(const char *path, const char *key, char *out, size_t n);
+/* Read (missing file = ""), kl_conf_set_kind, kl_write_file_atomic. Does not
+ * mkdir. 0 / -1 (errno EINVAL for a bad key/value, else the I/O errno). */
+int kl_conf_file_set(const char *path, const char *key, const char *value, kl_val_kind_t kind);
 
 /* Sleep timeout cycle: 300 -> 600 -> 1800 -> 0 (never) -> 300. Unknown values
  * go to 600. */

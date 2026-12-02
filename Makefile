@@ -131,8 +131,8 @@ TEST_FT   = FREETYPE_CFLAGS="$(FREETYPE_CFLAGS)" FREETYPE_LIBS="$(FREETYPE_LIBS)
 $(OUTPUT_DIR)/host/lib/libfreetype.so: | $(BUILDROOT_DIR)/Makefile host-tools
 	$(BR_MAKE) O=$(OUTPUT_DIR) host-freetype
 
-.PHONY: test test-eink test-powerd test-launcher test-splash test-png test-scripts test-koreader-compat
-test: test-eink test-powerd test-launcher test-splash test-png test-scripts test-koreader-compat \
+.PHONY: test test-eink test-powerd test-launcher test-splash test-png test-scripts
+test: test-eink test-powerd test-launcher test-splash test-png test-scripts \
       test-reader \
       test-mupdf-link
 	@echo "=== all host test suites passed ==="
@@ -142,9 +142,6 @@ test-eink: $(TEST_FT_DEP)
 
 test-powerd:
 	$(MAKE) -C $(TOPDIR)/src/kindling-powerd test CC=cc
-
-test-koreader-compat:
-	$(MAKE) -C $(TOPDIR)/src/kindling-koreader-compat test CC=cc
 
 test-launcher: $(TEST_FT_DEP)
 	$(TEST_ENV) $(MAKE) -C $(TOPDIR)/src/kindling-launcher test $(TEST_FT)
@@ -167,6 +164,9 @@ test-scripts:
 	sh $(TOPDIR)/tests/scripts/splash-steps.sh
 	sh $(TOPDIR)/tests/scripts/wifi-services.sh
 	sh $(TOPDIR)/tests/scripts/ssh-firewall.sh
+	sh $(TOPDIR)/tests/scripts/settings-helper.sh
+	sh $(TOPDIR)/tests/scripts/net-services.sh
+	sh $(TOPDIR)/tests/scripts/clock-services.sh
 
 # ---- MuPDF for the reader ---------------------------------------------------
 # Same version and compile options as the target package kindling-mupdf

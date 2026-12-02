@@ -32,8 +32,8 @@
 #define _GNU_SOURCE
 #include "bootgood.h"
 #include "exec.h"
-#include "koreader.h"
 #include "reader.h"
+#include "sleepprefs.h"
 #include "paths.h"
 #include "ui.h"
 #include "util.h"
@@ -283,7 +283,7 @@ static int fifo_read(app_t *a)
     return last;
 }
 
-/* Discard everything queued (e.g. events that arrived while KOReader ran). */
+/* Discard everything queued (e.g. events that arrived while a book was open). */
 static void fifo_drain(app_t *a)
 {
     fifo_read(a);
@@ -507,7 +507,7 @@ static void redraw(app_t *a)
         kl_bootgood_refreshed(&a->boot);
 }
 
-/* KOReader may have changed the framebuffer (rotation, bpp, inversion):
+/* The reader may have changed the framebuffer (rotation, bpp, inversion):
  * map it again and re-read the geometry. */
 static void reopen_display(app_t *a)
 {
@@ -526,21 +526,35 @@ static void reopen_display(app_t *a)
     a->ui.h = kindle_fb_height(a->ui.fb);
 }
 
-static void show_open_error(app_t *a, const char *path, int rc, int native)
+static void show_open_error(app_t *a, const char *path, int rc)
 {
     const char *name = strrchr(path, '/');
     name = name ? name + 1 : path;
     char reason[512], msg[1024];
-    if (native)
-        reader_strerror(rc, reason, sizeof reason);
-    else
-        koreader_strerror(rc, reason, sizeof reason);
-    snprintf(msg, sizeof msg, "%s:\n%s\n\n%s",
-             native ? "kindling-reader could not open" : "KOReader failed to open", name, reason);
+    reader_strerror(rc, reason, sizeof reason);
+    snprintf(msg, sizeof msg, "kindling-reader could not open:\n%s\n\n%s", name, reason);
     log_msg("dialog: Cannot open book (%s)", name);
     draw_screen(a);
     ui_full_refresh(&a->ui);
     ui_message(&a->ui, "Cannot open book", msg, 10000);
+}
+
+/* A book the reader can't open (MOBI, AZW, CBR, DJVU, TXT...): it stays in
+ * the library, but tapping it only explains why nothing opens. */
+static void show_unsupported(app_t *a, const char *path)
+{
+    const char *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    const char *label = kl_format_label(kl_format_of(name));
+    char msg[1024];
+    snprintf(msg, sizeof msg,
+             "%s books can't be opened yet.\n\n%s\n\n"
+             "The reader opens EPUB, PDF, CBZ, FB2 and XPS.",
+             *label ? label : "These", name);
+    log_msg("dialog: %s books can't be opened yet (%s)", *label ? label : "These", name);
+    draw_screen(a);
+    ui_full_refresh(&a->ui);
+    ui_message(&a->ui, "Not supported yet", msg, 10000);
 }
 
 /* Rescan the library; Organize's rows index into it, so reload them too. */
@@ -550,38 +564,48 @@ static void library_rescan(app_t *a)
     organize_load(&a->org);
 }
 
-/* Run the reader (or KOReader, per format / fallback) on path; the caller redraws afterwards. */
+/* Run the reader on path (formats it can't open only get a message); the
+ * caller redraws afterwards. */
 static void open_file(app_t *a, const char *path)
 {
     log_msg("open: %s", path);
     const char *name = strrchr(path, '/');
     name = name ? name + 1 : path;
-    int native = reader_handles(kl_format_of(name));
-    if (native && !reader_available(reader_bin())) {
-        log_msg("kindling-reader not found at %s, using KOReader", reader_bin());
-        native = 0;
-    }
-    if (!native && !koreader_available(koreader_dir())) {
-        log_msg("KOReader not found in %s", koreader_dir());
-        show_open_error(a, path, -1, 0);
+    if (!reader_handles(kl_format_of(name))) {
+        show_unsupported(a, path);
         return;
+    }
+    if (!reader_available(reader_bin())) {
+        log_msg("kindling-reader not found at %s", reader_bin());
+        show_open_error(a, path, -1);
+        return;
+    }
+    /* For Settings > Display > Sleep screen: Book cover (failures only logged) */
+    char key[17];
+    if (kl_book_key(path, key) < 0) {
+        log_msg("last-book: cannot key %s", path);
+    } else {
+        if (kl_last_book_write(kl_kindling_dir(), path, key) < 0)
+            log_msg("last-book: cannot write: %s", strerror(errno));
+        covers_opened(&a->covers, path, key); /* sorts it first on return, keyed or not */
     }
     ui_notice(&a->ui, "Opening\xe2\x80\xa6", name); /* first: the pause may take 1 s */
     covers_pause(&a->covers); /* no cover helper while a book is open */
     kindle_fb_wait(a->ui.fb);
     /* Hand the touchscreen to the reader and stop polling while it runs. */
     touch_close(a);
-    int rc = native ? reader_launch(reader_bin(), path) : koreader_launch(path);
-    log_msg("%s exited: %d", native ? "kindling-reader" : "KOReader", rc);
+    int rc = reader_launch(reader_bin(), path);
+    log_msg("kindling-reader exited: %d", rc);
     if (kl_quit_requested)
         app_quit(a); /* SIGTERM while reading: the reader was stopped */
     reopen_display(a); /* a reader that failed early leaves our "Opening" screen */
     fifo_drain(a); /* suspend/wake while reading: we redraw anyway */
     touch_open(a);
     covers_resume(&a->covers);
-    library_rescan(a); /* books may have been added while reading */
+    library_rescan(a); /* books may have been added while reading; the book
+                        * just read moves to the front (covers_attach) */
     if (rc != 0)
-        show_open_error(a, path, rc, native);
+        show_open_error(a, path, rc);
 }
 
 static void handle_event(app_t *a, const kindle_event_t *ev)
@@ -590,15 +614,13 @@ static void handle_event(app_t *a, const kindle_event_t *ev)
     if (ev->type == KINDLE_EVENT_TAP) {
         int nav = kl_nav_hit(ui->w, ui->h, ev->tap.x, ev->tap.y);
         if (nav >= 0) {
+            if (nav == SCREEN_SETTINGS)
+                settings_reset(&a->settings); /* always opens on the main screen */
             if ((screen_t)nav != a->screen) {
                 a->screen = (screen_t)nav;
-                if (a->screen == SCREEN_SETTINGS) {
-                    a->settings.sub = SET_MAIN;
-                    a->settings.loaded = 0;
-                }
                 if (a->screen == SCREEN_ORGANIZE)
                     organize_load(&a->org); /* pick up shelves made over scp */
-                ui_flash(ui, kl_nav_button(ui->w, ui->h, nav));
+                ui_flash(ui, ui_nav_key(ui, nav));
             } else if (a->screen == SCREEN_HOME) {
                 a->home.page = 0; /* tapping Home again: back to page 1 */
             }
@@ -725,6 +747,20 @@ static kl_in_t render_wait(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms)
     return KL_IN_TIMEOUT;
 }
 
+typedef struct {
+    const char *dir;
+    int *n, *rc;
+} shot_ctx_t;
+
+/* kl_shot_fn for the screens other modules render (same names as SHOT). */
+static void render_shot(kl_ui_t *ui, const char *label, void *ctx)
+{
+    shot_ctx_t *c = ctx;
+    char name[96];
+    snprintf(name, sizeof name, "%02d-%s", ++*c->n, label);
+    *c->rc |= write_pgm(ui->fb, c->dir, name);
+}
+
 static int render_screens(app_t *a, const char *dir)
 {
     kl_ui_t *ui = &a->ui;
@@ -798,13 +834,13 @@ static int render_screens(app_t *a, const char *dir)
     a->home.query[0] = '\0';
     home_refilter(&a->home);
     draw_screen(a);
-    show_open_error(a, "/mnt/storage/documents/Example.epub", -1, 0);
-    SHOT("koreader-missing");
+    show_unsupported(a, "/mnt/storage/documents/Example.mobi");
+    SHOT("unsupported-format");
     draw_screen(a);
-    show_open_error(a, "/mnt/storage/documents/Example.epub", 127, 0);
-    SHOT("koreader-exec-failed");
+    show_open_error(a, "/mnt/storage/documents/Example.epub", -1);
+    SHOT("reader-missing");
     draw_screen(a);
-    show_open_error(a, "/mnt/storage/documents/Broken.epub", KL_READER_EXIT_OPEN, 1);
+    show_open_error(a, "/mnt/storage/documents/Broken.epub", KL_READER_EXIT_OPEN);
     SHOT("reader-open-failed");
     a->screen = SCREEN_ORGANIZE;
     a->org.view = ORG_SHELVES;
@@ -850,10 +886,6 @@ static int render_screens(app_t *a, const char *dir)
     a->org.view = ORG_SHELVES;
     a->org.shelf[0] = '\0';
     organize_load(&a->org);
-    a->screen = SCREEN_SETTINGS;
-    a->settings.sub = SET_MAIN;
-    draw_screen(a);
-    SHOT("settings");
     {
         /* typographic covers: cover box, no-author cover, thumbnail */
         kindle_fb_clear(ui->fb, KINDLE_WHITE);
@@ -889,26 +921,27 @@ static int render_screens(app_t *a, const char *dir)
         ui_text_entry_draw(ui, "New shelf", &k, "A shelf or file with that name already exists.");
         SHOT("entry-new-shelf");
     }
-    draw_screen(a);
-    settings_render_dialog(ui, 0);
-    SHOT("settings-usb");
-    draw_screen(a);
-    settings_render_dialog(ui, 1);
-    SHOT("settings-boot-to-stock");
-    a->settings.sub = SET_SYSINFO;
-    draw_screen(a);
-    SHOT("settings-system");
-    a->settings.sub = SET_WIFI;
-    a->settings.wifi.loaded = 0;
-    draw_screen(a);
-    SHOT("wifi");
+    a->screen = SCREEN_SETTINGS;
     {
-        kl_wpa_scan_t sc;
-        memset(&sc, 0, sizeof sc);
-        strcpy(sc.ssid_text, "Neighbour 5G");
-        strcpy(sc.security, "WPA2");
-        wifiscreen_secured_help(ui, &sc);
-        SHOT("wifi-secured-help");
+        shot_ctx_t sc = {dir, &n, &rc};
+        settings_render_shots(&a->settings, ui, render_shot, &sc);
+    }
+    {
+        /* paged text view: 40 numbered paragraphs that wrap */
+        char *t = malloc(40 * 200);
+        if (t) {
+            size_t o = 0;
+            for (int i = 1; i <= 40; i++)
+                o += (size_t)snprintf(t + o, 200,
+                                      "line %d: The quick brown fox jumps over the lazy dog, "
+                                      "then the lazy dog wakes up and chases the quick brown "
+                                      "fox around the whole farm yard.\n", i);
+            ui_text_view_render(ui, "Text view", "test.txt", t, o, 0);
+            SHOT("textview-start");
+            ui_text_view_render(ui, "Text view", "test.txt", t, o, INT_MAX);
+            SHOT("textview-end");
+            free(t);
+        }
     }
     a->screen = SCREEN_HOME;
     ui_draw_sleep(ui);

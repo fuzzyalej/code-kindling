@@ -44,4 +44,11 @@ static inline uint8_t kindle__enc(const kindle_fb_t *fb, uint8_t gray)
     return fb->invert ? (uint8_t)(255 - gray) : gray;
 }
 
+/* kindle-font.c: f at another pixel size, loaded from f's file on first use
+ * and owned by f (freed by kindle_font_free(f); at most 4 sizes per font).
+ * Returns f itself for its own size or if loading fails. */
+kindle_font_t *kindle__font_sized(kindle_font_t *f, int size_px);
+/* Height of 'H' above the baseline in px (the cap height). */
+int kindle__font_cap_px(kindle_font_t *f);
+
 #endif

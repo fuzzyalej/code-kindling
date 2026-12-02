@@ -8,11 +8,14 @@
 # converts the PGMs to PNG when ImageMagick (convert) or pnmtopng exist.
 # Shots include Home (All, page 2, the "One Piece" shelf, a search with no
 # match, typing "one" (keyboard up, strip of matches) and its Done result,
-# more shelf tabs than fit, on tab page 2; three books have cached cover images), the dialogs for a
-# missing/failed KOReader and a failed kindling-reader (reader-open-failed), and
+# more shelf tabs than fit, on tab page 2; three books have cached cover images), the dialogs for
+# a book format the reader can't open yet (unsupported-format), a missing
+# reader (reader-missing) and a failed kindling-reader (reader-open-failed), and
 # Organize (the shelves, the Comics shelf, Select mode with two rows checked,
 # the Select -> Delete confirmation with the first names, the delete-shelf
-# confirmation).
+# confirmation), Settings (the main screen, the Boot to stock dialog, each
+# group screen, WiFi, USB file transfer, System information) and the paged
+# text view (first and last page). render.d/*.sh add fixtures per group.
 # Needs a font: $KINDLING_FONT, else tests/fonts/DejaVuSans.ttf.
 set -eu
 
@@ -28,7 +31,7 @@ trap 'rm -rf "$T"' EXIT INT TERM
 
 S=$T/storage
 mkdir -p "$S/documents/Science Fiction" "$S/documents/Comics" "$S/documents/One Piece" "$S/kindling" \
-	"$S/Downloads" "$S/documents/Old.sdr"
+	"$S/Downloads"
 for f in "Alice's Adventures in Wonderland.epub" "Pride and Prejudice.epub" \
 	"Moby Dick; or, The Whale.azw3" "War and Peace.fb2" \
 	"Ulysses.txt" "Dracula.epub" "Meditations.pdf" \
@@ -45,7 +48,6 @@ for n in 2 10 1; do
 done
 printf 'x' > "$S/notes-$(printf '\351')t$(printf '\351').txt"   # non-UTF-8 name (Latin-1)
 printf 'x' > "$S/Downloads/readme.md"
-printf 'x' > "$S/documents/Old.sdr/metadata.epub.lua"
 # Cover cache: three EPUBs on page 1 get a cover image (one also a title and
 # author from its metadata); every other book draws a typographic cover. A
 # Comics book has a title but no cover image (Organize's two-line row).
@@ -95,10 +97,17 @@ printf 'battery=87\ncharging=1\ncharger_online=1\nfrontlight=40\nstate=awake\nup
 
 FONT=${KINDLING_FONT:-$HERE/../fonts/DejaVuSans.ttf}
 
+# Settings fixtures and env, one fragment per group stream (they may use $S,
+# $T, $SYS and must `export` what the binary needs).
+for f in "$HERE"/render.d/*.sh; do
+	[ -e "$f" ] || continue
+	. "$f"
+done
+
 env KINDLING_STORAGE="$S" KINDLING_SYSROOT="$SYS" KINDLING_STATUS="$T/status" \
 	KINDLING_FRONTLIGHT="$T/frontlight" KINDLING_FONT="$FONT" \
 	KINDLING_WPA_CLI="$HERE/stubs/wpa_cli" KINDLING_SV="$HERE/stubs/sv" \
-	KINDLING_WPA_CONF="$T/wpa_supplicant.conf" KINDLING_KOREADER="$T/no-koreader" KINDLING_READER="$T/no-reader" \
+	KINDLING_WPA_CONF="$T/wpa_supplicant.conf" KINDLING_READER="$T/no-reader" \
 	"$BIN" --render-screens "$OUT"
 
 if command -v convert >/dev/null 2>&1; then

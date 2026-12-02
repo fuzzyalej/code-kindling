@@ -337,3 +337,53 @@ kindle_rect_t kl_row_check(kindle_rect_t r)
 {
     return R(r.x + KL_MARGIN, r.y + (r.h - 40) / 2, 40, 40);
 }
+
+/* ---- Settings ---- */
+
+int kl_swipe_dir(const kindle_event_t *ev)
+{
+    if (!ev || ev->type != KINDLE_EVENT_SWIPE)
+        return 0;
+    if (ev->swipe.dir == KINDLE_SWIPE_LEFT)
+        return 1;
+    if (ev->swipe.dir == KINDLE_SWIPE_RIGHT)
+        return -1;
+    return 0;
+}
+
+#define SET_MAIN_TOP (KL_STATUS_H + KL_HEADER_H)
+#define SET_MAIN_ROWS 6
+
+kindle_rect_t kl_set_main_row(int w, int h, int i)
+{
+    (void)h;
+    return R(0, SET_MAIN_TOP + SET_ROW_H * i, w, SET_ROW_H);
+}
+
+kindle_rect_t kl_set_main_button(int w, int h, int i)
+{
+    return kl_hsplit(R(KL_MARGIN, h - KL_NAV_H - 72, w - 2 * KL_MARGIN, 64), 2, 16, i);
+}
+
+int kl_set_main_hit(int w, int h, int x, int y)
+{
+    for (int i = 0; i < SET_MAIN_ROWS; i++)
+        if (contains(kl_set_main_row(w, h, i), x, y))
+            return i;
+    for (int i = 0; i < 2; i++)
+        if (contains(kl_set_main_button(w, h, i), x, y))
+            return 6 + i;
+    return -1;
+}
+
+kindle_rect_t kl_step_plus(kindle_rect_t row)
+{
+    return R(row.x + row.w - KL_MARGIN - 72, row.y + 8, 72, row.h - 16);
+}
+
+kindle_rect_t kl_step_minus(kindle_rect_t row)
+{
+    kindle_rect_t p = kl_step_plus(row);
+    p.x -= 72 + 12;
+    return p;
+}

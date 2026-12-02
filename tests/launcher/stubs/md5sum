@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stub md5sum for host tests (Settings > System > Install update): logs
+# "md5sum|<args joined by |>" to $KL_STUB_LOG, then prints the real checksum
+# from the host's md5sum ("<hex>  <file>", like BusyBox).
+if [ -n "${KL_STUB_LOG:-}" ]; then
+	( IFS='|'; printf 'md5sum|%s\n' "$*" ) >> "$KL_STUB_LOG"
+fi
+exec md5sum "$@"

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stub kindling-airplane for host tests (placeholder from phase 1; stream N may extend it,
+# see docs/plans/2026-12-01-settings.md). Logs "kindling-airplane|<args joined by |>" to
+# $KL_STUB_LOG and exits 0.
+if [ -n "${KL_STUB_LOG:-}" ]; then
+	( IFS='|'; printf 'kindling-airplane|%s\n' "$*" ) >> "$KL_STUB_LOG"
+fi
+exit 0

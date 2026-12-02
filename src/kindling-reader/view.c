@@ -3,12 +3,17 @@
 #include "view.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+#include "light.h"
 #include "style.h"
+#include "util.h"
 
 #define PLACEHOLDER_TEXT "This page could not be shown."
 #define PLACEHOLDER_GRAY KINDLE_GRAY(4)
@@ -243,7 +248,7 @@ static int open_impl(rd_view_t *v, kindle_fb_t *fb, const char *path, char *err,
     v->set.size_idx = rd_size_clamp(v->set.size_idx);
     if (v->set.face < 0 || v->set.face >= RD_FACE_COUNT)
         v->set.face = RD_FACE_LITERATA;
-    rd_refresh_init(&v->refresh);
+    rd_refresh_init(&v->refresh, v->set.full_every);
 
     v->doc = rd_doc_open(path, err, n);
     if (!v->doc)
@@ -424,18 +429,47 @@ static int pages_wanted(const rd_view_t *v)
            rd_doc_reflowable(v->doc) && v->w == RD_PAGINATE_W && v->h == RD_PAGINATE_H;
 }
 
+/* The sleep-cover helper, once per view (see view.h). */
+static void sleep_cover_start(rd_view_t *v)
+{
+    if (v->sleep_tried || !v->doc || !v->have_key || v->helper > 0 || v->sleep_helper > 0 ||
+        pages_wanted(v))
+        return;
+    v->sleep_tried = 1;
+    char dir[PATH_MAX], out[PATH_MAX], pgm[PATH_MAX];
+    struct stat st;
+    if (rd_kindling_dir(dir, sizeof dir) != 0 || stat(dir, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        kl_snprintf(out, sizeof out, "%s/covers", dir) != 0 ||
+        kl_snprintf(pgm, sizeof pgm, "%s/%s-sleep.pgm", out, v->key.hex) != 0)
+        return;
+    if (access(pgm, F_OK) == 0)
+        return; /* saved before */
+    if (mkdir(out, 0755) != 0 && errno != EEXIST)
+        return;
+    const char *const argv[] = {"kindling-reader", "--sleep-cover", v->path, out, NULL};
+    v->sleep_helper = rd_helper_start(argv, "sleep-cover");
+}
+
 void rd_view_pages_start(rd_view_t *v)
 {
-    if (!pages_wanted(v) || rd_view_idle_pending(v))
+    if (rd_view_idle_pending(v))
         return;
-    v->pages_tried = 1;
-    v->helper = rd_paginate_start(v->path, v->set.size_idx, v->set.face);
+    if (pages_wanted(v)) {
+        v->pages_tried = 1;
+        v->helper = rd_paginate_start(v->path, v->set.size_idx, v->set.face);
+    }
+    sleep_cover_start(v);
 }
 
 static void draw_menu(rd_view_t *v, const char *position);
 
 void rd_view_pages_poll(rd_view_t *v, int draw)
 {
+    if (v->sleep_helper > 0) {
+        int r = rd_paginate_poll(&v->sleep_helper);
+        if (r != 0)
+            rd_log("sleep-cover: %s", r > 0 ? "done" : "failed");
+    }
     if (v->helper <= 0)
         return;
     int r = rd_paginate_poll(&v->helper);
@@ -467,6 +501,7 @@ void rd_view_pages_poll(rd_view_t *v, int draw)
 void rd_view_pages_cancel(rd_view_t *v)
 {
     rd_paginate_cancel(&v->helper);
+    rd_helper_cancel(&v->sleep_helper, "sleep-cover");
 }
 
 void rd_view_close(rd_view_t *v)
@@ -553,7 +588,8 @@ void rd_view_position(rd_view_t *v, char *buf, size_t n)
 
 static void draw_menu(rd_view_t *v, const char *position)
 {
-    rd_menu_draw(v->fb, &v->fonts, &v->menu, v->title, position, v->set.size_idx, v->set.face);
+    rd_menu_draw(v->fb, &v->fonts, &v->menu, v->title, position, v->set.size_idx, v->set.face,
+                 v->light);
 }
 
 void rd_view_menu_open(rd_view_t *v)
@@ -564,6 +600,7 @@ void rd_view_menu_open(rd_view_t *v)
     rd_menu_layout(v->w, v->h, rd_doc_reflowable(v->doc), v->toc.n > 0, &v->menu);
     rd_view_position(v, pos, sizeof pos);
     rd_log("position: %s", pos);
+    v->light = rd_light_get(); /* the launcher or a reboot may have changed it */
     draw_menu(v, pos);
     v->mode = RD_MODE_MENU;
     refresh(v, v->menu.bar, KINDLE_REFRESH_DU, 0);
@@ -626,9 +663,11 @@ static rd_view_result_t restyle(rd_view_t *v, rd_settings_t ns)
     kindle_fb_t *fb = v->fb;
     const char *path = v->path;
     rd_ui_fonts_t fonts = v->fonts;
+    int light = v->light;
     memset(&v->fonts, 0, sizeof v->fonts); /* kept across the reopen */
     rd_view_close(v);
     v->fonts = fonts;
+    v->light = light;
     char err[256];
     if (open_impl(v, fb, path, err, sizeof err, &ns, 0, 1) == 0) {
         if (rd_settings_save(&ns) != 0)
@@ -663,7 +702,8 @@ rd_view_result_t rd_view_menu_tap(rd_view_t *v, int x, int y)
     if (!v->doc || v->mode != RD_MODE_MENU)
         return RD_VIEW_CONTINUE;
     rd_settings_t ns = v->set;
-    switch (rd_menu_hit(&v->menu, x, y)) {
+    rd_menu_hit_t hit = rd_menu_hit(&v->menu, x, y);
+    switch (hit) {
     case RD_MENU_CLOSE:
         rd_view_menu_close(v);
         return RD_VIEW_CONTINUE;
@@ -686,6 +726,22 @@ rd_view_result_t rd_view_menu_tap(rd_view_t *v, int x, int y)
     case RD_MENU_INTER:
         ns.face = RD_FACE_INTER;
         break;
+    case RD_MENU_LIGHT_MINUS:
+    case RD_MENU_LIGHT_PLUS:
+    case RD_MENU_LIGHT_BAR: {
+        int nl = rd_menu_light_level(&v->menu, hit, x, v->light);
+        if (nl < 0 || nl == v->light)
+            return RD_VIEW_CONTINUE;
+        if (rd_light_set(nl) != 0) {
+            fprintf(stderr, "kindling-reader: cannot write the frontlight control file\n");
+            return RD_VIEW_CONTINUE;
+        }
+        v->light = nl;
+        rd_log("light: %d", nl);
+        rd_menu_draw_light(v->fb, &v->fonts, &v->menu, nl);
+        refresh(v, v->menu.light, KINDLE_REFRESH_DU, 0);
+        return RD_VIEW_CONTINUE;
+    }
     }
     if (ns.size_idx < 0 || ns.size_idx >= RD_SIZE_COUNT ||
         (ns.size_idx == v->set.size_idx && ns.face == v->set.face))

@@ -1,10 +1,16 @@
 /* ui.c — drawing helpers and modal dialogs (see ui.h). */
 #define _GNU_SOURCE
 #include "ui.h"
+#include "paths.h"
+#include "sleepscreen.h"
 #include "util.h"
 
 #include <stdio.h>
 #include <string.h>
+
+/* the scrim behind a dialog: black -> SCRIM_BLACK, white -> SCRIM_WHITE */
+#define SCRIM_BLACK KINDLE_GRAY(6)
+#define SCRIM_WHITE KINDLE_GRAY(11)
 
 int ui_text_width(kindle_font_t *f, const char *text)
 {
@@ -116,11 +122,50 @@ void ui_clear(kl_ui_t *ui, kindle_rect_t r)
     kindle_fb_rect(ui->fb, r, KINDLE_WHITE);
 }
 
+kindle_rect_t ui_button_box(kindle_rect_t r)
+{
+    if (r.h > KL_BTN_H) {
+        r.y += (r.h - KL_BTN_H) / 2;
+        r.h = KL_BTN_H;
+    }
+    return r;
+}
+
+void ui_button_on(kl_ui_t *ui, kindle_rect_t r, const char *label, kl_btn_t style, uint8_t under)
+{
+    kindle_fb_rect(ui->fb, r, under);
+    kindle_rect_t b = ui_button_box(r);
+    uint8_t fill = style == KL_BTN_PRIMARY ? KINDLE_BLACK
+                   : style == KL_BTN_SECONDARY ? KINDLE_UI_SECONDARY : KINDLE_WHITE;
+    kindle_fb_key(ui->fb, b, fill);
+    ui_text_in(ui, ui->font_m, b, 8, KL_ALIGN_CENTER, label,
+               style == KL_BTN_PRIMARY ? KINDLE_WHITE : KINDLE_BLACK);
+}
+
 void ui_button(kl_ui_t *ui, kindle_rect_t r, const char *label, int inverted)
 {
-    kindle_fb_rect(ui->fb, r, inverted ? KINDLE_BLACK : KINDLE_WHITE);
-    kindle_fb_rect_outline(ui->fb, r, 2, KINDLE_BLACK);
-    ui_text_in(ui, ui->font_m, r, 8, KL_ALIGN_CENTER, label, inverted ? KINDLE_WHITE : KINDLE_BLACK);
+    ui_button_on(ui, r, label, inverted ? KL_BTN_PRIMARY : KL_BTN_PLAIN, KINDLE_WHITE);
+}
+
+void ui_tray(kl_ui_t *ui, kindle_rect_t r)
+{
+    kindle_fb_rect(ui->fb, r, KINDLE_UI_TRAY);
+    kindle_fb_hline(ui->fb, r.x, r.y, r.w, KINDLE_UI_EDGE);
+}
+
+void ui_pill(kl_ui_t *ui, kindle_font_t *f, kindle_rect_t r, const char *label, int on,
+             uint8_t under)
+{
+    kindle_fb_rect(ui->fb, r, under);
+    kindle_rect_t b = ui_button_box(r);
+    if (on)
+        kindle_fb_round_rect(ui->fb, b, KINDLE_UI_RADIUS, KINDLE_BLACK);
+    ui_text_in(ui, f, b, 8, KL_ALIGN_CENTER, label, on ? KINDLE_WHITE : KINDLE_BLACK);
+}
+
+void ui_row_rule(kl_ui_t *ui, kindle_rect_t r)
+{
+    kindle_fb_hline(ui->fb, r.x + KL_MARGIN, r.y + r.h - 1, r.w - 2 * KL_MARGIN, KINDLE_UI_RULE);
 }
 
 void ui_flash(kl_ui_t *ui, kindle_rect_t r)
@@ -128,10 +173,18 @@ void ui_flash(kl_ui_t *ui, kindle_rect_t r)
     if (ui->render_only)
         return;
     r = kindle_rect_intersect(r, kindle_fb_bounds(ui->fb));
-    for (int y = r.y; y < r.y + r.h; y++)
-        for (int x = r.x; x < r.x + r.w; x++)
-            kindle_fb_pixel(ui->fb, x, y, (uint8_t)(255 - kindle_fb_get_pixel(ui->fb, x, y)));
+    kindle_fb_invert_round(ui->fb, r, KINDLE_UI_RADIUS);
     kindle_fb_refresh(ui->fb, r, KINDLE_REFRESH_DU);
+}
+
+void ui_press(kl_ui_t *ui, kindle_rect_t r)
+{
+    ui_flash(ui, ui_button_box(r));
+}
+
+void ui_header_rule(kl_ui_t *ui, kindle_rect_t r)
+{
+    kindle_fb_hline(ui->fb, r.x, r.y + r.h - 1, r.w, KINDLE_UI_EDGE);
 }
 
 void ui_header(kl_ui_t *ui, kindle_rect_t r, const char *title, const char *subtitle)
@@ -147,8 +200,7 @@ void ui_header(kl_ui_t *ui, kindle_rect_t r, const char *title, const char *subt
     }
     kindle_rect_t tr = {r.x, r.y, r.w - sub_w - KL_MARGIN, r.h};
     ui_text_in(ui, ui->font_l, tr, KL_MARGIN, KL_ALIGN_LEFT, title, KINDLE_BLACK);
-    kindle_fb_hline(ui->fb, r.x, r.y + r.h - 2, r.w, KINDLE_BLACK);
-    kindle_fb_hline(ui->fb, r.x, r.y + r.h - 1, r.w, KINDLE_BLACK);
+    ui_header_rule(ui, r);
 }
 
 void ui_header_back(kl_ui_t *ui, kindle_rect_t r, const char *title, const char *subtitle)
@@ -156,10 +208,9 @@ void ui_header_back(kl_ui_t *ui, kindle_rect_t r, const char *title, const char 
     kindle_rect_t b = kl_back_button(r);
     kindle_rect_t rest = {b.x + b.w, r.y, r.x + r.w - (b.x + b.w), r.h};
     ui_header(ui, rest, title, subtitle);
-    kindle_fb_rect(ui->fb, (kindle_rect_t){r.x, r.y, b.x + b.w - r.x, r.h - 2}, KINDLE_WHITE);
-    ui_button(ui, b, "\xe2\x97\x80 Back", 0);
-    kindle_fb_hline(ui->fb, r.x, r.y + r.h - 2, r.w, KINDLE_BLACK);
-    kindle_fb_hline(ui->fb, r.x, r.y + r.h - 1, r.w, KINDLE_BLACK);
+    kindle_fb_rect(ui->fb, (kindle_rect_t){r.x, r.y, b.x + b.w - r.x, r.h - 1}, KINDLE_WHITE);
+    ui_button_on(ui, b, "\xe2\x97\x80 Back", KL_BTN_SECONDARY, KINDLE_WHITE);
+    ui_header_rule(ui, r);
 }
 
 void ui_pager(kl_ui_t *ui, kindle_rect_t r, int page, int pages)
@@ -167,32 +218,34 @@ void ui_pager(kl_ui_t *ui, kindle_rect_t r, int page, int pages)
     ui_clear(ui, r);
     if (r.h <= 0)
         return;
-    kindle_fb_hline(ui->fb, r.x, r.y, r.w, KINDLE_GRAY(10));
     char buf[48];
     snprintf(buf, sizeof buf, "Page %d / %d", page + 1, pages < 1 ? 1 : pages);
-    ui_text_in(ui, ui->font_s, r, 0, KL_ALIGN_CENTER, buf, KINDLE_BLACK);
+    ui_text_in(ui, ui->font_s, r, 0, KL_ALIGN_CENTER, buf, KINDLE_GRAY(4));
     if (page > 0)
         ui_button(ui, kl_pager_prev(r), "\xe2\x97\x80 Prev", 0); /* ◀ */
     if (page < pages - 1)
         ui_button(ui, kl_pager_next(r), "Next \xe2\x96\xb6", 0); /* ▶ */
 }
 
+kindle_rect_t ui_nav_key(const kl_ui_t *ui, int i)
+{
+    kindle_rect_t nav = kl_nav_rect(ui->w, ui->h);
+    kindle_rect_t keys = {nav.x + 8, nav.y + 7, nav.w - 16, nav.h - 14};
+    return kl_hsplit(keys, SCREEN_COUNT, 8, i);
+}
+
 void ui_nav(kl_ui_t *ui, screen_t active)
 {
     static const char *const labels[SCREEN_COUNT] = {"Home", "Organize", "Settings"};
-    kindle_rect_t nav = kl_nav_rect(ui->w, ui->h);
-    ui_clear(ui, nav);
+    ui_tray(ui, kl_nav_rect(ui->w, ui->h));
+    /* the screens as keys on the tray, the active one black (the keyboard's
+     * pressed look) */
     for (int i = 0; i < SCREEN_COUNT; i++) {
-        kindle_rect_t b = kl_nav_button(ui->w, ui->h, i);
+        kindle_rect_t b = ui_nav_key(ui, i);
         int on = (int)active == i;
-        if (on)
-            kindle_fb_rect(ui->fb, kl_inset(b, 6), KINDLE_BLACK);
+        kindle_fb_key(ui->fb, b, on ? KINDLE_BLACK : KINDLE_WHITE);
         ui_text_in(ui, ui->font_m, b, 4, KL_ALIGN_CENTER, labels[i], on ? KINDLE_WHITE : KINDLE_BLACK);
-        if (i > 0)
-            kindle_fb_vline(ui->fb, b.x, b.y + 10, b.h - 20, KINDLE_GRAY(8));
     }
-    kindle_fb_hline(ui->fb, nav.x, nav.y, nav.w, KINDLE_BLACK);
-    kindle_fb_hline(ui->fb, nav.x, nav.y + 1, nav.w, KINDLE_BLACK);
 }
 
 void ui_full_refresh(kl_ui_t *ui)
@@ -209,17 +262,25 @@ void ui_partial_refresh(kl_ui_t *ui, kindle_rect_t r)
     kindle_fb_refresh(ui->fb, r, KINDLE_REFRESH_GL16);
 }
 
+/* A modal card: the screen behind faded to a gray scrim, d a white card with
+ * rounded corners and a 1 px black outline. */
+static void ui_card(kl_ui_t *ui, kindle_rect_t d)
+{
+    kindle_fb_fade(ui->fb, kindle_fb_bounds(ui->fb), SCRIM_BLACK, SCRIM_WHITE);
+    kindle_fb_round_rect(ui->fb, d, KL_CARD_RADIUS, KINDLE_WHITE);
+    kindle_fb_round_rect_outline(ui->fb, d, KL_CARD_RADIUS, KINDLE_UI_LINE, KINDLE_BLACK);
+}
+
 void ui_dialog_draw(kl_ui_t *ui, const char *title, const char *msg, const char *left,
                     const char *right)
 {
     kindle_rect_t d = kl_dialog_rect(ui->w, ui->h);
-    kindle_fb_rect(ui->fb, (kindle_rect_t){d.x + 6, d.y + 6, d.w, d.h}, KINDLE_GRAY(4)); /* shadow */
-    kindle_fb_rect(ui->fb, d, KINDLE_WHITE);
-    kindle_fb_rect_outline(ui->fb, d, 3, KINDLE_BLACK);
+    ui_card(ui, d);
     kindle_rect_t tr = {d.x, d.y + 16, d.w, 48};
     ui_text_in(ui, ui->font_l, tr, 24, KL_ALIGN_LEFT, title, KINDLE_BLACK);
-    kindle_fb_hline(ui->fb, d.x + 24, d.y + 72, d.w - 48, KINDLE_GRAY(8));
-    int btn_top = (left || right) ? kl_dialog_button(ui->w, ui->h, 0).y : d.y + d.h - 16;
+    kindle_fb_hline(ui->fb, d.x + 24, d.y + 72, d.w - 48, KINDLE_UI_RULE);
+    int btn_top = (left || right) ? ui_button_box(kl_dialog_button(ui->w, ui->h, 0)).y
+                                  : d.y + d.h - 16;
     kindle_rect_t mr = {d.x + 24, d.y + 88, d.w - 48, btn_top - 12 - (d.y + 88)};
     ui_text_wrap(ui, ui->font_m, mr, msg, KINDLE_BLACK);
     if (left && right) {
@@ -232,14 +293,10 @@ void ui_dialog_draw(kl_ui_t *ui, const char *title, const char *msg, const char 
     }
 }
 
+/* The scrim changed the whole screen: one GC16 of it. */
 static void dialog_refresh(kl_ui_t *ui)
 {
-    if (ui->render_only)
-        return;
-    kindle_rect_t d = kl_dialog_rect(ui->w, ui->h);
-    d.w += 6;
-    d.h += 6;
-    kindle_fb_refresh(ui->fb, d, KINDLE_REFRESH_GC16);
+    ui_full_refresh(ui);
 }
 
 int ui_confirm(kl_ui_t *ui, const char *title, const char *msg, const char *cancel, const char *ok)
@@ -261,7 +318,7 @@ int ui_confirm(kl_ui_t *ui, const char *title, const char *msg, const char *canc
             continue;
         int hit = kl_dialog_hit(ui->w, ui->h, ev.tap.x, ev.tap.y);
         if (hit >= 0) {
-            ui_flash(ui, kl_dialog_button(ui->w, ui->h, hit));
+            ui_press(ui, kl_dialog_button(ui->w, ui->h, hit));
             return hit;
         }
         if (!kindle_rect_contains(kl_dialog_rect(ui->w, ui->h), ev.tap.x, ev.tap.y))
@@ -301,8 +358,9 @@ void ui_notice(kl_ui_t *ui, const char *title, const char *msg)
 
 void ui_draw_sleep(kl_ui_t *ui)
 {
-    /* the next graffiti slogan; the rotation is shared with the reader */
-    kindle_sleep_draw(ui->fb, kindle_sleep_next(NULL));
+    /* the style chosen in Settings > Display (graffiti: the next slogan, the
+     * rotation is shared with the reader), + the owner band */
+    kl_sleep_draw(ui->fb, ui->font_s, kl_kindling_dir(), NULL);
     ui_full_refresh(ui);
 }
 
@@ -313,16 +371,14 @@ int ui_choose(kl_ui_t *ui, const char *title, const char *msg, const char *const
     if (n < 1 || n > 6)
         return -1;
     kindle_rect_t d = kl_choice_rect(ui->w, ui->h, n);
-    kindle_fb_rect(ui->fb, d, KINDLE_WHITE);
-    kindle_fb_rect_outline(ui->fb, d, 3, KINDLE_BLACK);
+    ui_card(ui, d);
     kindle_rect_t tr = {d.x, d.y + 10, d.w, 44};
     ui_text_in(ui, ui->font_l, tr, 24, KL_ALIGN_LEFT, title, KINDLE_BLACK);
     kindle_rect_t mr = {d.x, d.y + 56, d.w, 28};
     ui_text_in(ui, ui->font_s, mr, 24, KL_ALIGN_LEFT, msg, KINDLE_GRAY(5));
     for (int i = 0; i < n; i++)
         ui_button(ui, kl_choice_button(ui->w, ui->h, n, i), labels[i], 0);
-    if (!ui->render_only)
-        kindle_fb_refresh(ui->fb, d, KINDLE_REFRESH_GC16);
+    dialog_refresh(ui);
     if (!ui->wait)
         return -1;
     for (;;) {
@@ -338,7 +394,7 @@ int ui_choose(kl_ui_t *ui, const char *title, const char *msg, const char *const
             continue;
         int hit = kl_choice_hit(ui->w, ui->h, n, ev.tap.x, ev.tap.y);
         if (hit >= 0) {
-            ui_flash(ui, kl_choice_button(ui->w, ui->h, n, hit));
+            ui_press(ui, kl_choice_button(ui->w, ui->h, n, hit));
             return hit;
         }
         if (hit == -1)
@@ -373,7 +429,7 @@ static void pick_draw(kl_ui_t *ui, const kl_list_layout_t *l, const char *title,
             kindle_rect_t hr = {r.x + r.w - hw - 2 * KL_MARGIN, r.y, hw + 2 * KL_MARGIN, r.h};
             ui_text_in(ui, ui->font_s, hr, KL_MARGIN, KL_ALIGN_RIGHT, "(here)", KINDLE_GRAY(5));
         }
-        kindle_fb_hline(ui->fb, r.x + KL_MARGIN, r.y + r.h - 1, r.w - 2 * KL_MARGIN, KINDLE_GRAY(11));
+        ui_row_rule(ui, r);
     }
     if (l->pager_h > 0)
         ui_pager(ui, kl_list_pager(l), page, pages);
@@ -397,13 +453,22 @@ int ui_pick(kl_ui_t *ui, const char *title, const char *const *items, int n, int
             statusbar_update(ui);
             continue;
         }
+        if (ev.type == KINDLE_EVENT_SWIPE) {
+            int np = kl_page_clamp(page + kl_swipe_dir(&ev), n, rows);
+            if (np != page) {
+                page = np;
+                pick_draw(ui, &l, title, items, n, current, page);
+                ui_full_refresh(ui);
+            }
+            continue;
+        }
         if (ev.type != KINDLE_EVENT_TAP)
             continue;
         int x = ev.tap.x, y = ev.tap.y;
         kindle_rect_t back = kl_back_button(kl_list_header(&l));
         kindle_rect_t back_hit = {back.x, kl_list_header(&l).y, back.w, KL_HEADER_H}; /* >= 60 px tall */
         if (kindle_rect_contains(back_hit, x, y)) {
-            ui_flash(ui, back);
+            ui_press(ui, back);
             return -1;
         }
         if (l.pager_h > 0) {

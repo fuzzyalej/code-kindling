@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -665,6 +666,87 @@ static void test_resort_held(void)
     kl_library_free(&l);
 }
 
+static void age(const char *rel, long t)
+{
+    char p[PATH_MAX];
+    pathf(p, "%s/%s", rel);
+    struct timeval tv[2] = {{t, 0}, {t, 0}};
+    CHECK_EQ_INT(utimes(p, tv), 0);
+}
+
+/* <root>/kindling/reader/<key of rel>.pos with mtime t. */
+static void read_pos(const char *rel, long t)
+{
+    char p[PATH_MAX], key[17], f[PATH_MAX];
+    pathf(p, "%s/%s", rel);
+    CHECK_EQ_INT(kl_book_key(p, key), 0);
+    pathf(f, "%s/%s", "kindling/reader");
+    mkdir(f, 0755);
+    snprintf(f, sizeof f, "%s/kindling/reader/%s.pos", ROOT, key);
+    put(f, "CHAPTER=0\n");
+    struct timeval tv[2] = {{t, 0}, {t, 0}};
+    CHECK_EQ_INT(utimes(f, tv), 0);
+}
+
+/* Read books first (by .pos time), then newest files: a book keyed only by
+ * the scheduler finds its .pos then (re-sort pending, held like a title
+ * change); an indexed one at attach; covers_opened's key at the next attach. */
+static void test_recency_sort(void)
+{
+    storage(1);
+    book("documents/old.epub", "old book");
+    book("documents/new.epub", "new book");
+    book("documents/read.epub", "read book");
+    age("documents/old.epub", 1000);
+    age("documents/new.epub", 3000);
+    age("documents/read.epub", 2000);
+    read_pos("documents/read.epub", 5000);
+    kl_booklist_t l = {0};
+    kl_covers_t c;
+    open_lib(&c, &l); /* nothing indexed yet: no keys, file order */
+    CHECK(l.n == 3 && strstr(l.v[0].path, "new.epub") && strstr(l.v[2].path, "old.epub"));
+    CHECK(run_idle(&c) & KL_COVERS_RESORTED);
+    CHECK(l.n == 3 && strstr(l.v[0].path, "read.epub") && l.v[0].read_at == 5000);
+    CHECK(l.n == 3 && strstr(l.v[1].path, "new.epub") && strstr(l.v[2].path, "old.epub"));
+
+    /* indexed now: the attach after a rescan sorts at once */
+    read_pos("documents/old.epub", 6000);
+    kl_library_scan(ROOT, &l);
+    covers_attach(&c, &l);
+    CHECK(l.n == 3 && strstr(l.v[0].path, "old.epub") && strstr(l.v[1].path, "read.epub"));
+
+    /* a new book read before the scheduler keyed it */
+    book("documents/fresh.epub", "fresh book");
+    age("documents/fresh.epub", 2500);
+    char fp[PATH_MAX], key[17];
+    pathf(fp, "%s/%s", "documents/fresh.epub");
+    CHECK_EQ_INT(kl_book_key(fp, key), 0);
+    covers_opened(&c, fp, key);
+    read_pos("documents/fresh.epub", 7000);
+    kl_library_scan(ROOT, &l);
+    covers_attach(&c, &l);
+    CHECK(l.n == 4 && strstr(l.v[0].path, "fresh.epub") && l.v[0].read_at == 7000);
+    run_idle(&c);
+    CHECK(l.n == 4 && strstr(l.v[0].path, "fresh.epub"));
+
+    /* a "<stem>.sdr" folder (a leftover sidecar) is no reading record */
+    char d[PATH_MAX], f[PATH_MAX];
+    pathf(d, "%s/%s", "documents/new.sdr");
+    mkdir(d, 0755);
+    snprintf(f, sizeof f, "%s/metadata.epub.lua", d);
+    put(f, "return {}\n");
+    age("documents/new.sdr/metadata.epub.lua", 8000);
+    age("documents/new.sdr", 100); /* older than the file inside */
+    kl_library_scan(ROOT, &l);
+    covers_attach(&c, &l);
+    CHECK(l.n == 4 && strstr(l.v[0].path, "fresh.epub"));
+    for (int i = 0; i < l.n; i++)
+        if (strstr(l.v[i].path, "new.epub"))
+            CHECK(l.v[i].read_at == 0);
+    covers_free(&c);
+    kl_library_free(&l);
+}
+
 /* Review fix: key first, delete, then forget by key (Organize's order). A copy
  * deleted earlier in the same batch (still listed) doesn't keep the files. */
 static void test_forget_key_after_delete(void)
@@ -788,6 +870,45 @@ static void test_forget_defers_save(void)
     kl_library_free(&l);
 }
 
+/* Settings stream R: the reader's full-screen sleep cover <key>-sleep.pgm
+ * goes with the book (forget) and with unknown keys (prune). */
+static void test_forget_removes_sleep_cover(void)
+{
+    storage(1);
+    book("documents/s.epub", "sleepy book");
+    book("documents/k.epub", "kept sleepy book");
+    kl_booklist_t l = {0};
+    kl_covers_t c;
+    open_lib(&c, &l);
+    run_idle(&c);
+    kl_book_t *s = bk(&l, "documents/s.epub"), *k = bk(&l, "documents/k.epub");
+    CHECK(s && k && s->key[0] && k->key[0]);
+    if (!s || !k)
+        return;
+    char ss[PATH_MAX], ks[PATH_MAX], stray[PATH_MAX], p[PATH_MAX];
+    snprintf(ss, sizeof ss, "%s/%s-sleep.pgm", c.dir, s->key);
+    snprintf(ks, sizeof ks, "%s/%s-sleep.pgm", c.dir, k->key);
+    snprintf(stray, sizeof stray, "%s/deadbeefdeadbeef-sleep.pgm", c.dir);
+    put(ss, "x");
+    put(ks, "x");
+    put(stray, "x");
+    pathf(p, "%s/%s", "documents/s.epub");
+    CHECK_EQ_INT(covers_forget(&c, p), 0);
+    CHECK(!exists(ss));
+    CHECK(exists(ks));
+    unlink(p);
+    /* prune: a fresh scheduler on the same storage prunes once */
+    covers_free(&c);
+    kl_library_scan(ROOT, &l);
+    covers_init(&c, ROOT, HELPER, 1);
+    covers_attach(&c, &l);
+    run_idle(&c);
+    CHECK(exists(ks));
+    CHECK(!exists(stray));
+    covers_free(&c);
+    kl_library_free(&l);
+}
+
 int main(void)
 {
     snprintf(T, sizeof T, "/tmp/test_covers.XXXXXX");
@@ -835,9 +956,11 @@ int main(void)
     RUN(test_forget_truncated_keeps_positions);
     RUN(test_missing_pgm_requeued);
     RUN(test_resort_held);
+    RUN(test_recency_sort);
     RUN(test_forget_key_after_delete);
     RUN(test_attach_clears_resort);
     RUN(test_forget_defers_save);
+    RUN(test_forget_removes_sleep_cover);
 
     nftw(T, rmf, 16, FTW_DEPTH | FTW_PHYS);
     return TEST_SUMMARY("test_covers");

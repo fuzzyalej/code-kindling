@@ -104,14 +104,12 @@ int wifi_forget(int id)
     return save_config();
 }
 
-int wifi_connect_open(const uint8_t *ssid, size_t len)
+/* add_network; the reply's last line is the new id. -1 on failure. */
+static long add_network(void)
 {
-    char val[2 * KL_SSID_MAX + 3], out[256];
-    if (kl_wpa_format_ssid(ssid, len, val, sizeof val) < 0)
-        return -1;
+    char out[256];
     if (cli_ok((const char *const[]){"add_network", NULL}, out, sizeof out) < 0)
         return -1;
-    /* reply: the new id on the last line */
     char *last = out;
     kl_rstrip(out);
     char *nl = strrchr(out, '\n');
@@ -121,11 +119,27 @@ int wifi_connect_open(const uint8_t *ssid, size_t len)
     long id = strtol(last, &end, 10);
     if (end == last || *end || id < 0)
         return -1;
+    return id;
+}
+
+static void remove_network(const char *ids)
+{
+    cli_ok((const char *const[]){"remove_network", ids, NULL}, NULL, 0);
+}
+
+int wifi_connect_open(const uint8_t *ssid, size_t len)
+{
+    char val[2 * KL_SSID_MAX + 3];
+    if (kl_wpa_format_ssid(ssid, len, val, sizeof val) < 0)
+        return -1;
+    long id = add_network();
+    if (id < 0)
+        return -1;
     char ids[24];
     snprintf(ids, sizeof ids, "%ld", id);
     if (cli_ok((const char *const[]){"set_network", ids, "ssid", val, NULL}, NULL, 0) < 0 ||
         cli_ok((const char *const[]){"set_network", ids, "key_mgmt", "NONE", NULL}, NULL, 0) < 0) {
-        cli_ok((const char *const[]){"remove_network", ids, NULL}, NULL, 0);
+        remove_network(ids);
         return -1;
     }
     if (cli_ok((const char *const[]){"select_network", ids, NULL}, NULL, 0) < 0)
@@ -133,6 +147,52 @@ int wifi_connect_open(const uint8_t *ssid, size_t len)
     save_config();
     wifi_kick_dhcp();
     return 0;
+}
+
+int wifi_add_psk(const uint8_t *ssid, size_t len, const char *pass)
+{
+    char val[2 * KL_SSID_MAX + 3], hex[65];
+    kl_psk_kind_t kind = kl_wpa_psk_kind(pass);
+    if (kl_wpa_format_ssid(ssid, len, val, sizeof val) < 0 || kind == KL_PSK_INVALID)
+        return -1;
+    if (kind == KL_PSK_HEX)
+        kl_strlcpy(hex, pass, sizeof hex);
+    else if (kl_wpa_psk_hex(pass, ssid, len, hex) < 0)
+        return -1;
+    long id = add_network();
+    if (id < 0) {
+        memset(hex, 0, sizeof hex);
+        return -1;
+    }
+    char ids[24];
+    snprintf(ids, sizeof ids, "%ld", id);
+    int ok = cli_ok((const char *const[]){"set_network", ids, "ssid", val, NULL}, NULL, 0) == 0 &&
+             cli_ok((const char *const[]){"set_network", ids, "key_mgmt", "WPA-PSK", NULL}, NULL, 0) == 0 &&
+             cli_ok((const char *const[]){"set_network", ids, "psk", hex, NULL}, NULL, 0) == 0 &&
+             cli_ok((const char *const[]){"select_network", ids, NULL}, NULL, 0) == 0;
+    memset(hex, 0, sizeof hex);
+    if (!ok) {
+        /* select_network may have disabled the others: reload the saved config */
+        wifi_abandon((int)id);
+        return -1;
+    }
+    return (int)id;
+}
+
+int wifi_commit(void)
+{
+    if (save_config() < 0)
+        return -1;
+    wifi_kick_dhcp();
+    return 0;
+}
+
+void wifi_abandon(int id)
+{
+    char ids[24];
+    snprintf(ids, sizeof ids, "%d", id);
+    remove_network(ids);
+    cli_ok((const char *const[]){"reconfigure", NULL}, NULL, 0);
 }
 
 void wifi_kick_dhcp(void)

@@ -268,40 +268,6 @@ static int is_link(const char *p)
     return lstat(p, &st) == 0 && S_ISLNK(st.st_mode);
 }
 
-/* stderr capture: expected fsops log lines go to a file, not the test output. */
-static char cap_buf[4096];
-static int cap_fd = -1;
-
-static void cap_begin(void)
-{
-    char p[PATH_MAX];
-    snprintf(p, sizeof p, "%s/stderr.txt", base);
-    fflush(stderr);
-    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    cap_fd = dup(2);
-    if (fd >= 0) {
-        dup2(fd, 2);
-        close(fd);
-    }
-}
-
-/* Restore stderr; the captured text is in cap_buf. */
-static const char *cap_end(void)
-{
-    char p[PATH_MAX];
-    snprintf(p, sizeof p, "%s/stderr.txt", base);
-    fflush(stderr);
-    if (cap_fd >= 0) {
-        dup2(cap_fd, 2);
-        close(cap_fd);
-        cap_fd = -1;
-    }
-    if (kl_read_file(p, cap_buf, sizeof cap_buf) < 0)
-        cap_buf[0] = '\0';
-    unlink(p);
-    return cap_buf;
-}
-
 /* 1 if dir has an entry named exactly name (readdir, not lookup: on a
  * case-insensitive FS lstat would find any case). */
 static int has_exact(const char *dir, const char *name)
@@ -380,10 +346,6 @@ static void test_unique_name_sequence(void)
     CHECK_EQ_INT(kl_unique_name(R("d"), "Free.epub", out, sizeof out), 0);
     CHECK_EQ_STR(out, "Free.epub");
     CHECK_EQ_INT(kl_unique_name(R("d"), "Vol 1.epub", out, 8), -1);
-    CHECK_EQ_INT(kl_sdr_path("/s/documents/A b.epub", out, sizeof out), 0);
-    CHECK_EQ_STR(out, "/s/documents/A b.sdr");
-    CHECK_EQ_INT(kl_sdr_path("/s/documents/x.y.pdf", out, sizeof out), 0);
-    CHECK_EQ_STR(out, "/s/documents/x.y.sdr");
 }
 
 static void test_book_move(void)
@@ -398,25 +360,20 @@ static void test_book_move(void)
     CHECK_EQ_INT(kl_book_move(root, R("documents/a.epub"), R("documents/S"), out, sizeof out), 0);
     CHECK_EQ_STR(out, R("documents/S/a.epub"));
     CHECK(exists(R("documents/S/a.epub")));
-    CHECK(exists(R("documents/S/a.sdr/x.lua")));
     CHECK(!exists(R("documents/a.epub")));
-    CHECK(!exists(R("documents/a.sdr")));
+    /* a <stem>.sdr folder next to the book is nothing special: it stays */
+    CHECK(exists(R("documents/a.sdr/x.lua")));
+    CHECK(!exists(R("documents/S/a.sdr")));
     /* clash in S: suffixed, nothing overwritten */
-    mkdirs("documents/a.sdr");
     mkfile(R("documents/a.epub"), 20);
-    mkfile(R("documents/a.sdr/y.lua"), 4);
     CHECK_EQ_INT(kl_book_move(root, R("documents/a.epub"), R("documents/S"), out, sizeof out), 0);
     CHECK_EQ_STR(out, R("documents/S/a (2).epub"));
     CHECK_EQ_INT(fsize(R("documents/S/a (2).epub")), 20);
-    CHECK(exists(R("documents/S/a (2).sdr/y.lua")));
     CHECK_EQ_INT(fsize(R("documents/S/a.epub")), 10);
-    CHECK(exists(R("documents/S/a.sdr/x.lua")));
-    CHECK(!exists(R("documents/S/a.sdr/y.lua")));
     /* into its own directory: nothing happens */
     CHECK_EQ_INT(kl_book_move(root, R("documents/S/a.epub"), R("documents/S"), out, sizeof out), 0);
     CHECK_EQ_STR(out, R("documents/S/a.epub"));
     CHECK_EQ_INT(fsize(R("documents/S/a.epub")), 10);
-    CHECK(exists(R("documents/S/a.sdr/x.lua")));
     /* into kindling/, directly or through a symlink: refused */
     errno = 0;
     CHECK_EQ_INT(kl_book_move(root, R("documents/S/a.epub"), R("kindling"), out, sizeof out), -1);
@@ -475,50 +432,6 @@ static void test_book_move(void)
     unlink(t);
 }
 
-static void test_move_sdr_target_taken(void)
-{
-    fresh("sdrtaken");
-    char out[PATH_MAX];
-    mkdirs("documents/b.sdr");
-    mkdirs("documents/S/b (2).sdr");
-    mkfile(R("documents/b.epub"), 30);
-    mkfile(R("documents/b.sdr/m.lua"), 3);
-    mkfile(R("documents/S/b.epub"), 7);
-    mkfile(R("documents/S/b (2).sdr/keep.lua"), 9);
-    /* the suffix is chosen free for both the book and its sidecar: the
-     * orphan "b (2).sdr" is neither adopted nor touched */
-    CHECK_EQ_INT(kl_book_move(root, R("documents/b.epub"), R("documents/S"), out, sizeof out), 0);
-    CHECK_EQ_STR(out, R("documents/S/b (3).epub"));
-    CHECK_EQ_INT(fsize(R("documents/S/b (3).epub")), 30);
-    CHECK_EQ_INT(fsize(R("documents/S/b (3).sdr/m.lua")), 3);
-    CHECK_EQ_INT(fsize(R("documents/S/b.epub")), 7);
-    CHECK(!exists(R("documents/S/b (2).epub")));
-    CHECK(!exists(R("documents/b.sdr")));
-    CHECK_EQ_INT(fsize(R("documents/S/b (2).sdr/keep.lua")), 9);
-    CHECK_EQ_INT(count_entries(R("documents/S/b (2).sdr")), 1);
-    /* a book without a sidecar takes the first free book name */
-    mkfile(R("documents/c.epub"), 2);
-    mkdirs("documents/S/c (2).sdr");
-    mkfile(R("documents/S/c.epub"), 1);
-    CHECK_EQ_INT(kl_book_move(root, R("documents/c.epub"), R("documents/S"), out, sizeof out), 0);
-    CHECK_EQ_STR(out, R("documents/S/c (2).epub"));
-    /* the sidecar's target taken at rename time: the book goes, the sidecar
-     * stays (logged) */
-    mkdirs("documents/g.sdr");
-    mkdirs("documents/H.sdr");
-    mkfile(R("documents/g.epub"), 1);
-    mkfile(R("documents/g.sdr/g.lua"), 1);
-    mkfile(R("documents/H.sdr/h.lua"), 1);
-    cap_begin();
-    int rc = kl_book_rename(root, R("documents/g.epub"), "H", out, sizeof out);
-    CHECK(strstr(cap_end(), "g.sdr left in place") != NULL);
-    CHECK_EQ_INT(rc, 0);
-    CHECK(exists(R("documents/H.epub")));
-    CHECK(exists(R("documents/g.sdr/g.lua")));
-    CHECK(exists(R("documents/H.sdr/h.lua")));
-    CHECK(!exists(R("documents/H.sdr/g.lua")));
-}
-
 static void test_book_rename(void)
 {
     fresh("rename");
@@ -529,9 +442,9 @@ static void test_book_rename(void)
     CHECK_EQ_INT(kl_book_rename(root, R("documents/a.epub"), "  New Name ", out, sizeof out), 0);
     CHECK_EQ_STR(out, R("documents/New Name.epub"));
     CHECK_EQ_INT(fsize(R("documents/New Name.epub")), 10);
-    CHECK(exists(R("documents/New Name.sdr/x.lua")));
     CHECK(!exists(R("documents/a.epub")));
-    CHECK(!exists(R("documents/a.sdr")));
+    CHECK(exists(R("documents/a.sdr/x.lua"))); /* not renamed with the book */
+    CHECK(!exists(R("documents/New Name.sdr")));
     /* clash: another entry named <stem><ext>, any case */
     mkfile(R("documents/other.pdf"), 2);
     mkfile(R("documents/other.epub"), 4);
@@ -586,18 +499,13 @@ static void test_rename_case_only(void)
     CHECK_EQ_INT(fsize(R("documents/Strategy/war.epub")), 3);
     CHECK_EQ_INT(count_entries(R("documents")), 1); /* no temp left behind */
     CHECK_EQ_INT(kl_shelf_rename(root, "Strategy", "Strategy"), 0);
-    mkdirs("documents/dune.sdr");
     mkfile(R("documents/dune.epub"), 8);
-    mkfile(R("documents/dune.sdr/x.lua"), 1);
     CHECK_EQ_INT(kl_book_rename(root, R("documents/dune.epub"), "Dune", out, sizeof out), 0);
     CHECK_EQ_STR(out, R("documents/Dune.epub"));
     CHECK(has_exact(R("documents"), "Dune.epub"));
-    CHECK(has_exact(R("documents"), "Dune.sdr"));
     CHECK(!has_exact(R("documents"), "dune.epub"));
-    CHECK(!has_exact(R("documents"), "dune.sdr"));
     CHECK_EQ_INT(fsize(R("documents/Dune.epub")), 8);
-    CHECK(exists(R("documents/Dune.sdr/x.lua")));
-    CHECK_EQ_INT(count_entries(R("documents")), 3);
+    CHECK_EQ_INT(count_entries(R("documents")), 2);
     CHECK_EQ_INT(kl_book_rename(root, R("documents/Dune.epub"), "Dune", out, sizeof out), 0);
     CHECK_EQ_STR(out, R("documents/Dune.epub"));
     /* a case-sensitive FS can hold both spellings: never merged */
@@ -615,11 +523,10 @@ static void test_book_delete(void)
     mkdirs("documents/a.sdr");
     mkfile(R("documents/a.epub"), 1);
     mkfile(R("documents/a.sdr/metadata.epub.lua"), 1);
-    mkfile(R("documents/a.sdr/x.lua"), 1);
     mkfile(R("documents/ab.pdf"), 1);
     CHECK_EQ_INT(kl_book_delete(root, R("documents/a.epub")), 0);
     CHECK(!exists(R("documents/a.epub")));
-    CHECK(!exists(R("documents/a.sdr")));
+    CHECK(exists(R("documents/a.sdr/metadata.epub.lua"))); /* only the book goes */
     CHECK(exists(R("documents/ab.pdf")));
     /* protected */
     mkdirs("kindling");
@@ -634,7 +541,7 @@ static void test_book_delete(void)
     CHECK_EQ_INT(kl_book_delete(root, R("documents/k/x.epub")), -1);
     CHECK_EQ_INT(errno, EPERM);
     CHECK(exists(R("kindling/x.epub")));
-    /* symlinked book / sidecar: the targets survive */
+    /* symlinked book / folder next to it: the targets survive */
     char t[PATH_MAX], v[PATH_MAX];
     snprintf(t, sizeof t, "%s/t.epub", outside);
     snprintf(v, sizeof v, "%s/victim", outside);
@@ -647,10 +554,7 @@ static void test_book_delete(void)
     mkfile(R("documents/b.epub"), 1);
     if (symlink(outside, R("documents/b.sdr")) < 0)
         perror("symlink");
-    cap_begin();
-    int rc = kl_book_delete(root, R("documents/b.epub"));
-    CHECK(strstr(cap_end(), "b.sdr kept") != NULL);
-    CHECK_EQ_INT(rc, 0);
+    CHECK_EQ_INT(kl_book_delete(root, R("documents/b.epub")), 0);
     CHECK(is_link(R("documents/b.sdr")));
     CHECK(!exists(R("documents/b.epub")));
     CHECK_EQ_INT(fsize(v), 5);
@@ -689,9 +593,8 @@ static void test_shelf_create_rename(void)
     CHECK_EQ_INT(kl_shelf_create(root, "a/b"), -1);
     CHECK_EQ_INT(kl_shelf_create(root, ".."), -1);
     CHECK_EQ_INT(kl_shelf_create(root, ".hidden"), -1);
-    CHECK_EQ_INT(kl_shelf_create(root, "Notes.sdr"), -1);
-    CHECK_EQ_INT(kl_shelf_create(root, "Notes.SDR"), -1);
-    CHECK(!exists(R("documents/Notes.sdr")));
+    CHECK_EQ_INT(kl_shelf_create(root, "Notes.sdr"), 0); /* just a name now */
+    CHECK(exists(R("documents/Notes.sdr")));
     CHECK_EQ_INT(kl_shelf_create(root, "kindling"), 0); /* documents/kindling: just a shelf */
     CHECK(exists(R("documents/kindling")));
     mkfile(R("documents/book.epub"), 1);
@@ -715,7 +618,6 @@ static void test_shelf_create_rename(void)
     CHECK_EQ_INT(kl_shelf_rename(root, "book.epub", "Other"), -1); /* not a folder */
     CHECK_EQ_INT(kl_shelf_rename(root, "..", "Other"), -1);
     CHECK_EQ_INT(kl_shelf_rename(root, "Plans", "x?"), -1);
-    CHECK_EQ_INT(kl_shelf_rename(root, "Plans", "Plans.sdr"), -1);
     CHECK_EQ_INT(kl_shelf_rename(root, "Plans", ".Plans"), -1);
     CHECK(exists(R("documents/Plans")));
     CHECK(exists(R("documents/book.epub")));
@@ -757,19 +659,19 @@ static void test_shelf_delete_keeps_other_files(void)
     mkdirs("documents/S/sub/b.sdr");
     mkfile(R("documents/S/a.epub"), 11);
     mkfile(R("documents/S/sub/b.pdf"), 12);
-    mkfile(R("documents/S/sub/b.sdr/m.lua"), 13);
+    mkfile(R("documents/S/sub/b.sdr/c.epub"), 13); /* a book in a *.sdr folder moves too */
     mkfile(R("documents/S/cover.jpg"), 14);
     mkfile(R("documents/S/sub/readme.md"), 15);
     mkfile(R("documents/a.epub"), 16);
     CHECK_EQ_INT(kl_shelf_delete(root, "S", &r), 0);
-    CHECK_EQ_INT(r.moved, 2);
+    CHECK_EQ_INT(r.moved, 3);
     CHECK_EQ_INT(r.failed, 0);
     CHECK_EQ_INT(r.kept_files, 2);
     CHECK_EQ_INT(r.removed, 0);
     CHECK_EQ_INT(fsize(R("documents/a.epub")), 16);
     CHECK_EQ_INT(fsize(R("documents/a (2).epub")), 11);
     CHECK_EQ_INT(fsize(R("documents/b.pdf")), 12);
-    CHECK_EQ_INT(fsize(R("documents/b.sdr/m.lua")), 13);
+    CHECK_EQ_INT(fsize(R("documents/c.epub")), 13);
     CHECK_EQ_INT(fsize(R("documents/S/cover.jpg")), 14);
     CHECK_EQ_INT(fsize(R("documents/S/sub/readme.md")), 15);
     CHECK(!exists(R("documents/S/sub/b.sdr")));
@@ -859,85 +761,6 @@ static void test_unique_name_folder_clash(void)
     CHECK_EQ_INT(fsize(R("documents/x (2).pdf")), 4);
 }
 
-static void test_shared_sidecar(void)
-{
-    /* KOReader: Dune.epub and Dune.pdf share Dune.sdr (metadata.<ext>.lua each) */
-    fresh("shared");
-    char out[PATH_MAX];
-    mkdirs("documents/Dune.sdr");
-    mkdirs("documents/S");
-    mkfile(R("documents/Dune.epub"), 1);
-    mkfile(R("documents/Dune.PDF"), 2);
-    mkfile(R("documents/Dune.sdr/metadata.epub.lua"), 3);
-    mkfile(R("documents/Dune.sdr/metadata.epub.lua.old"), 3);
-    mkfile(R("documents/Dune.sdr/metadata.PDF.lua"), 4);
-    /* move and rename leave a shared sidecar in place */
-    cap_begin();
-    int rc = kl_book_move(root, R("documents/Dune.epub"), R("documents/S"), out, sizeof out);
-    CHECK(strstr(cap_end(), "shared with another book") != NULL);
-    CHECK_EQ_INT(rc, 0);
-    CHECK(exists(R("documents/S/Dune.epub")));
-    CHECK(!exists(R("documents/S/Dune.sdr")));
-    CHECK_EQ_INT(count_entries(R("documents/Dune.sdr")), 3);
-    CHECK_EQ_INT(kl_book_move(root, R("documents/S/Dune.epub"), R("documents"), out, sizeof out), 0);
-    cap_begin();
-    rc = kl_book_rename(root, R("documents/Dune.epub"), "Arrakis", out, sizeof out);
-    CHECK(strstr(cap_end(), "shared with another book") != NULL);
-    CHECK_EQ_INT(rc, 0);
-    CHECK(!exists(R("documents/Arrakis.sdr")));
-    CHECK_EQ_INT(count_entries(R("documents/Dune.sdr")), 3);
-    CHECK_EQ_INT(kl_book_rename(root, R("documents/Arrakis.epub"), "Dune", out, sizeof out), 0);
-    /* delete removes only the book's own metadata files */
-    CHECK_EQ_INT(kl_book_delete(root, R("documents/Dune.epub")), 0);
-    CHECK(!exists(R("documents/Dune.epub")));
-    CHECK(!exists(R("documents/Dune.sdr/metadata.epub.lua")));
-    CHECK(!exists(R("documents/Dune.sdr/metadata.epub.lua.old")));
-    CHECK_EQ_INT(fsize(R("documents/Dune.sdr/metadata.PDF.lua")), 4);
-    CHECK_EQ_INT(fsize(R("documents/Dune.PDF")), 2);
-    /* now alone: the sidecar is the PDF's own and goes with it */
-    CHECK_EQ_INT(kl_book_delete(root, R("documents/Dune.PDF")), 0);
-    CHECK(!exists(R("documents/Dune.sdr")));
-}
-
-static void test_sdr_named_folder_safe(void)
-{
-    /* a folder that only looks like a sidecar (made over scp) is never
-     * deleted or carried away with a book */
-    fresh("sdrfolder");
-    char out[PATH_MAX];
-    CHECK_EQ_STR(kl_shelf_name_problem("Notes.sdr"), "A shelf name can't end with .sdr.");
-    CHECK_EQ_STR(kl_shelf_name_problem("x.SdR"), "A shelf name can't end with .sdr.");
-    CHECK_EQ_STR(kl_shelf_name_problem(".shelf"), "A shelf name can't start with a dot.");
-    CHECK_EQ_STR(kl_shelf_name_problem(""), MSG_EMPTY);
-    CHECK_EQ_STR(kl_shelf_name_problem("a:b"), MSG_CHARS);
-    CHECK(kl_shelf_name_problem("sdr") == NULL);
-    CHECK(kl_shelf_name_problem("Notes.sdrx") == NULL);
-    mkdirs("documents/Notes.sdr");
-    mkdirs("documents/Sub.sdr/inner");
-    mkdirs("documents/S");
-    mkfile(R("documents/Notes.epub"), 1);
-    mkfile(R("documents/Notes.sdr/other.epub"), 5);
-    mkfile(R("documents/Sub.epub"), 1);
-    mkfile(R("documents/Sub.sdr/inner/n.txt"), 6);
-    cap_begin();
-    int rc = kl_book_delete(root, R("documents/Notes.epub"));
-    CHECK(strstr(cap_end(), "holds folders or books") != NULL);
-    CHECK_EQ_INT(rc, 0);
-    CHECK(!exists(R("documents/Notes.epub")));
-    CHECK_EQ_INT(fsize(R("documents/Notes.sdr/other.epub")), 5);
-    cap_begin();
-    rc = kl_book_move(root, R("documents/Sub.epub"), R("documents/S"), out, sizeof out);
-    CHECK(strstr(cap_end(), "holds folders or books") != NULL);
-    CHECK_EQ_INT(rc, 0);
-    CHECK(exists(R("documents/S/Sub.epub")));
-    CHECK_EQ_INT(fsize(R("documents/Sub.sdr/inner/n.txt")), 6);
-    cap_begin();
-    rc = kl_book_delete(root, R("documents/S/Sub.epub"));
-    cap_end();
-    CHECK_EQ_INT(rc, 0);
-    CHECK_EQ_INT(fsize(R("documents/Sub.sdr/inner/n.txt")), 6);
-}
-
 static void test_kindling_by_identity(void)
 {
     /* kindling/ reached under another name (here a symlink to a real folder;
@@ -969,46 +792,6 @@ static void test_kindling_by_identity(void)
     CHECK_EQ_INT(errno, EPERM);
     CHECK_EQ_INT(fsize(R("sys/k.epub")), 2);
     CHECK_EQ_INT(count_entries(R("sys/sub")), 0);
-}
-
-static void test_sidecar_foreign_metadata(void)
-{
-    /* Dune.html is no launcher book, but KOReader reads it and keeps its
-     * state in the same Dune.sdr: never deleted or carried away */
-    fresh("foreignmeta");
-    char out[PATH_MAX];
-    mkdirs("documents/Dune.sdr");
-    mkdirs("documents/S");
-    mkfile(R("documents/Dune.epub"), 1);
-    mkfile(R("documents/Dune.html"), 2);
-    mkfile(R("documents/Dune.sdr/metadata.EPUB.lua"), 3);
-    mkfile(R("documents/Dune.sdr/metadata.html.lua"), 4);
-    cap_begin();
-    int rc = kl_book_move(root, R("documents/Dune.epub"), R("documents/S"), out, sizeof out);
-    CHECK(strstr(cap_end(), "shared with another book") != NULL);
-    CHECK_EQ_INT(rc, 0);
-    CHECK(!exists(R("documents/S/Dune.sdr")));
-    CHECK_EQ_INT(count_entries(R("documents/Dune.sdr")), 2);
-    CHECK_EQ_INT(kl_book_move(root, R("documents/S/Dune.epub"), R("documents"), out, sizeof out), 0);
-    CHECK_EQ_INT(kl_book_delete(root, R("documents/Dune.epub")), 0);
-    CHECK(!exists(R("documents/Dune.sdr/metadata.EPUB.lua")));
-    CHECK_EQ_INT(fsize(R("documents/Dune.sdr/metadata.html.lua")), 4);
-    /* even with the other file gone (only its .lua.old left) */
-    mkdirs("documents/X.sdr");
-    mkfile(R("documents/X.epub"), 1);
-    mkfile(R("documents/X.sdr/metadata.epub.lua"), 1);
-    mkfile(R("documents/X.sdr/metadata.rtf.lua.old"), 5);
-    CHECK_EQ_INT(kl_book_delete(root, R("documents/X.epub")), 0);
-    CHECK(!exists(R("documents/X.sdr/metadata.epub.lua")));
-    CHECK_EQ_INT(fsize(R("documents/X.sdr/metadata.rtf.lua.old")), 5);
-    /* only its own metadata (+ .old, any case): the sidecar is its own */
-    mkdirs("documents/Y.sdr");
-    mkfile(R("documents/Y.epub"), 1);
-    mkfile(R("documents/Y.sdr/metadata.Epub.lua"), 1);
-    mkfile(R("documents/Y.sdr/metadata.epub.lua.old"), 1);
-    mkfile(R("documents/Y.sdr/notes.txt.bak"), 1);
-    CHECK_EQ_INT(kl_book_delete(root, R("documents/Y.epub")), 0);
-    CHECK(!exists(R("documents/Y.sdr")));
 }
 
 static void test_kindling_stat_fails_closed(void)
@@ -1111,7 +894,6 @@ int main(void)
     RUN(test_name_problem);
     RUN(test_unique_name_sequence);
     RUN(test_book_move);
-    RUN(test_move_sdr_target_taken);
     RUN(test_book_rename);
     RUN(test_rename_case_only);
     RUN(test_book_delete);
@@ -1119,10 +901,7 @@ int main(void)
     RUN(test_shelf_delete_keeps_other_files);
     RUN(test_shelf_delete_symlink_not_followed);
     RUN(test_unique_name_folder_clash);
-    RUN(test_shared_sidecar);
-    RUN(test_sdr_named_folder_safe);
     RUN(test_kindling_by_identity);
-    RUN(test_sidecar_foreign_metadata);
     RUN(test_kindling_stat_fails_closed);
     RUN(test_book_stem_leading_dot);
     RUN(test_move_creates_documents);

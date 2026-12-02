@@ -5,9 +5,10 @@ Paperwhite 2 (758x1024, 8bpp e-ink, touch). It opens EPUB, PDF, CBZ, FB2 and XPS
 MuPDF 1.22 and draws pages straight to the framebuffer with libkindle-eink.
 EPUB text is set in Literata or Inter, ragged-right, in six sizes.
 
-It runs in the foreground with the book as its only argument, the way the
-launcher runs KOReader: it shares the touchscreen (never grabs it) and logs
-to stdout/stderr.
+The launcher runs it in the foreground with the book as its only argument:
+it shares the touchscreen (never grabs it) and logs to stdout/stderr. Other
+formats (MOBI/AZW/AZW3/PRC, TXT, CBR, DJVU) can't be opened yet; see
+`docs/BACKLOG.md`.
 
 ## Build and test
 
@@ -56,7 +57,8 @@ installed as `/usr/share/kindling/fonts/reader/<Face>-<Style>.ttf` with
 | `kindling-reader --version` | print `kindling-reader <version>` |
 | `kindling-reader --paginate SIZE FACE BOOK` | the background page counter. The reader runs itself this way (`/proc/self/exe`). SIZE is the size index 0..5, FACE `literata` or `inter`. Exit 0: the counts are in BOOK's page-count cache |
 | `kindling-reader --cover BOOK OUTDIR` | the launcher's cover helper (one book per process, nice 19, never touches the display). Writes `OUTDIR/<key>.pgm` (150x200 8-bit PGM, when a cover could be made) and then `OUTDIR/<key>.meta` (`v=1`, `title=`, `author=`, `cover=0\|1`; written last, it marks the book done). EPUB: the OPF cover image and dc:title/dc:creator; other formats, or an EPUB without a usable cover image: the first page with ink (up to 3 blank pages skipped) and `info:Title`/`info:Author`. MuPDF memory is capped (`KINDLING_READER_COVER_MB`); a run without a cover removes a stale `<key>.pgm`. Exit 0 done, 1 bad arguments or OUTDIR not writable, 2 the book can't be read or opened (nothing written) |
-| `kindling-reader --render DIR BOOK [SHOTS]` | host: render screens into a 758x1024 memory framebuffer and write `DIR/<stem>-NN-<name>.pgm`. SHOTS is a comma-separated list from `first`, `next`, `last`, `menu`, `menu-larger`, `menu-inter`, `contents`, `contents-p2`, `sleep`. Settings and position live in a private temporary `KINDLING_STORAGE`; the real `settings.conf` is never written |
+| `kindling-reader --sleep-cover BOOK OUTDIR` | the reader's own sleep-cover helper (started by the reader, see **Sleep cover** below): writes `OUTDIR/<key>-sleep.pgm`, the cover (EPUB cover image, else the first page with ink) fitted to 758x1024, centred on white, 8-bit PGM. Same nice 19 and memory cap as `--cover`; no cover: no file, exit 0. Exit codes as `--cover` |
+| `kindling-reader --render DIR BOOK [SHOTS]` | host: render screens into a 758x1024 memory framebuffer and write `DIR/<stem>-NN-<name>.pgm`. SHOTS is a comma-separated list from `first`, `next`, `last`, `menu`, `menu-larger`, `menu-inter`, `contents`, `contents-p2`, `sleep`, `menu-light` (the menu after a tap on the light +). Settings and position live in a private temporary `KINDLING_STORAGE`; the real `settings.conf` is never written. The frontlight control file is a copy in that dir too (seeded with the current level): `--render` never changes the light |
 
 Exit codes:
 
@@ -81,11 +83,22 @@ Exit codes:
   "back". The page's links are loaded with the next-page prerender; a link
   is resolved the first time a tap hits it.
 - **Menu**: a top bar (Library · title · Contents) and a bottom sheet
-  (text size A−/A+, typeface Literata/Inter, position) over the page. Fixed-layout
+  (Light, text size A−/A+, typeface Literata/Inter, position) over the page. Fixed-layout
   books (PDF, CBZ, XPS) get the bar with Library and, when
-  the file has an outline, Contents, plus the position only in the sheet. Tap outside to close.
+  the file has an outline, Contents, plus Light and the position in the sheet. Tap outside to close.
+  Drawn in the on-screen keyboard's look (white keys with a 1 px outline and
+  rounded corners, the typeface a segmented key with the active half black),
+  black and white only since the menu is pushed with DU.
+- **Light**: the sheet's first row, `Light 40%` [−] ten-segment bar [+],
+  like the launcher's Settings frontlight row. − / + step by 10 %; a tap on
+  the bar sets the level of that segment (segment 3 = 30 %; a tap on the
+  segment of the current level takes it one step down, so the first one
+  toggles 10 % / 0 %). Each tap applies at once: the reader writes the level
+  to kindling-powerd's control file, exactly as Settings does (see below),
+  and redraws only that row (DU). The level is read when the menu opens
+  (`Light` without a number and an empty bar if no source knows it).
 - **Contents**: the book's table of contents, paged, with the current entry
-  marked.
+  marked (a black pill; Back is a mid-gray key, the page is pushed GC16).
 - **Progress**: a faint gray line (3 px, `KINDLE_GRAY(9)`) in the bottom
   margin, its top 24 px above the bottom edge (the PW2 bezel hides the
   outermost pixels), as long as the position in the book; also on
@@ -114,10 +127,11 @@ Exit codes:
 
 | what | mode |
 |---|---|
-| page turn (reflowable) | GL16 (`KINDLING_READER_TURN_MODE=reagl` for REAGL); every 6th turn GC16 (`KINDLING_READER_FULL_EVERY`) |
+| page turn (reflowable) | GL16 (`KINDLING_READER_TURN_MODE=reagl` for REAGL); every 6th turn GC16 (`FULL_EVERY` in `settings.conf`, then `KINDLING_READER_FULL_EVERY`) |
 | first page, chapter start, jump (contents, in-book link), redraw after wake, any PDF/CBZ page | GC16, full |
 | menu open | DU on the bar and the sheet |
 | menu close, position text update | GL16 / DU on those rows only |
+| light −/+/bar tap | DU on the light row only |
 | sleep screen | GC16, full |
 
 A turn's refresh waits for the last update the view submitted while that
@@ -149,11 +163,15 @@ meaning there.
 | `KINDLING_READER_FONTS` | `/usr/share/kindling/fonts/reader` | book and UI fonts (`<Face>-<Style>.ttf`) |
 | `KINDLING_READER_STORE_MB` | `24` | MuPDF store budget, 4..128 MB (the helper uses the same) |
 | `KINDLING_READER_COVER_MB` | `96` | `--cover` only: cap on the helper's MuPDF memory, 16..1024 MB. A page or cover image that needs more gets no cover (`cover=0`, exit 0) |
-| `KINDLING_READER_FULL_EVERY` | `6` | GC16 every N page turns, 1..100 |
+| `KINDLING_READER_FULL_EVERY` | `6` | GC16 every N page turns, 1..100; overrides `FULL_EVERY` of `settings.conf` |
 | `KINDLING_READER_TURN_MODE` | `gl16` | `gl16` or `reagl` |
+| `KINDLING_FRONTLIGHT` | `/tmp/kindling-frontlight` | powerd's frontlight control file: the menu's Light writes `<0..100>\n` here (tmp + rename) |
+| `KINDLING_STATUS` | `/tmp/kindling-status` | powerd's status file: the menu reads the light level from `frontlight=` (then the control file, then sysfs) |
+| `KINDLING_SYSROOT` | empty | prefix for `/sys/class/backlight/max77696-bl/{brightness,max_brightness}` (last light source) |
 | `KINDLING_TOUCH_RANGE` | unset | `minx,maxx,miny,maxy` raw touch range override (calibration aid) |
 | `KINDLING_DEBUG` | unset | log events, pages, refreshes and MuPDF warnings (`1`; `0` = off) |
 | `KINDLING_READER_PAGINATE_DELAY_MS` | `0` | **test only**: the page-count helper sleeps this long (0..60000) before counting |
+| `KINDLING_READER_SLEEP_DUMP` | unset | **test only, mock builds**: the sleep screen is also written to this PGM |
 | `TMPDIR` | `/tmp` | `--render` only: where the private state dir is created |
 | `KINDLE_TOUCH_DEV`, `KINDLE_FB_DEV`, `KINDLE_TOUCH_SWAP_XY`/`INVERT_X`/`INVERT_Y` | | libkindle-eink (see its header) |
 
@@ -166,7 +184,7 @@ path, so renaming or moving a book keeps its position.
 
 | file | format |
 |---|---|
-| `settings.conf` | `SIZE=<0..5>` and `FACE=literata\|inter`. Missing or broken: size 2 (36 px), Literata |
+| `settings.conf` | `SIZE=<0..5>`, `FACE=literata\|inter` and `FULL_EVERY=<0..100>` (GC16 every N turns, `0` never; only Settings > Reading in the launcher sets it). Missing or broken: size 2 (36 px), Literata, every 6 turns. Two writers: the reader rewrites the file with the three values it loaded (a size or face change keeps `FULL_EVERY`), the launcher changes one key in place (`kl_conf_file_set`, keeps the rest); the two never run at once |
 | `<key>.pos` | `VERSION=1`, `CHAPTER=`, `PAGE=`, `CHFRAC=` (position in the chapter, parts per million), `SIZE=`, `FACE=`, `LAYOUT=`. PAGE is used when size, face and layout version all match; otherwise the reader reopens at CHFRAC |
 | `<key>.pages` | `kindling-reader-pages 1`, then one line per layout: `L<layout> <size_px> <face> <w>x<h> <nchapters> <pages per chapter...>`. The newest 12 layouts are kept |
 
@@ -180,17 +198,46 @@ inherited fds, killed with the reader via `PR_SET_PDEATHSIG`). The result
 goes to `<key>.pages`; the reader reaps the helper on its 1 s tick and
 reloads the cache. A restyle or exit cancels it (SIGTERM, then SIGKILL).
 
+**Sleep cover.** Settings > Display > Sleep screen: Book cover shows a sharp
+full-screen cover, saved ahead of time because powerd gives ~1 s before
+suspend. Once per opened book, when no page counter is wanted or running any
+more, the reader starts `--sleep-cover BOOK <storage>/kindling/covers` the
+same way (`rd_helper_start`: same fork/exec hygiene, nice 19, the cover
+memory cap) if `<storage>/kindling` exists and `covers/<key>-sleep.pgm` does
+not; reaped on the 1 s tick ("sleep-cover: started" / "done" / "failed" in
+the debug log), cancelled with the reader like the page counter. The
+launcher deletes the file with the book's other cache files.
+
 ## Integration with kindling-powerd
 
 - **Events FIFO.** Opened `O_RDWR|O_NONBLOCK` and polled with the
   touchscreen.
-  - `suspend` draws the launcher's sleep screen (the next graffiti slogan
-    of the shared rotation, GC16) and waits for
+  - `suspend` draws the launcher's sleep screen (`kl_sleep_draw` of
+    `kindling-launcher/sleepscreen.c`, compiled in: the style of
+    `KINDLING_SLEEP_SCREEN` in `<storage>/kindling/settings.conf`, graffiti
+    from the shared slogan rotation, the open book's `-sleep.pgm`, or
+    blank, plus the owner band in Inter 22 px; GC16) and waits for
     `wake`, or a touch (checked every 30 s).
   - `wake` drops the touches that woke the device, closes the menu and
     redraws the page with GC16.
 - **Activity file.** Touched on every gesture, before it is handled, so the
   idle timer keeps working.
+- **Frontlight.** The menu's Light uses the launcher's backend
+  (`sys_frontlight_get`/`_set` in `kindling-launcher/system.c`, mirrored in
+  `light.c`: util.c is shared, system.c is not linked). powerd applies a new
+  control file at once (inotify) and reports it as `frontlight=` in the
+  status file. Neither the launcher nor the reader persists the level
+  anywhere else: the control file is in `/tmp`, so after a reboot powerd
+  starts from the hardware brightness, the same for both.
+
+## On-device checks
+
+- Light: open the menu over a page; `Light N%` matches Settings. Tap + / −
+  and a bar segment: the light changes with each tap, only the light row
+  flashes (no full-screen flash), the page between bar and sheet is
+  untouched. The first segment toggles 10 % / 0 %. Close and reopen the menu,
+  then open Settings in the launcher: both show the new level. Suspend and
+  wake: the level is restored.
 
 ## Licence
 

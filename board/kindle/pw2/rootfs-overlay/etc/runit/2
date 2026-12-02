@@ -20,5 +20,11 @@ echo "$(date '+%F %T') stage 2" >> /run/kindling/boot.log 2>/dev/null
 # pid (runsvdir after the exec); then stage 3 runs.
 echo $$ > /run/runit/stage2.pid
 
-exec env - PATH=$PATH \
+# Time zone (Settings > Device) for every service and the launcher: runsvdir
+# gets a clean environment, so TZ is passed explicitly. A POSIX TZ rule
+# (glibc needs no zoneinfo for those); kindling-setting never evaluates it.
+TZ=$(kindling-setting KINDLING_TZ UTC0)
+[ -n "$TZ" ] || TZ=UTC0
+
+exec env - PATH=$PATH TZ=$TZ \
 	runsvdir -P /etc/service 'log: ...........................................................................................................................................................................................................................................................................................................................................................................................................'

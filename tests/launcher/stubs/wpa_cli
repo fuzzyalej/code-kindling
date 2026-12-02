@@ -1,7 +1,8 @@
 #!/bin/sh
 # Stub wpa_cli for host tests / --render-screens. Logs each call (one line,
 # args separated by '|') to $KL_STUB_LOG if set. $KL_STUB_WPA=down simulates
-# wpa_supplicant not running.
+# wpa_supplicant not running. $KL_STUB_WPA_FAIL=psk makes `set_network <id> psk`
+# answer FAIL.
 if [ -n "${KL_STUB_LOG:-}" ]; then
 	( IFS='|'; printf 'wpa_cli|%s\n' "$*" ) >> "$KL_STUB_LOG"
 fi
@@ -31,7 +32,10 @@ scan_results)
 	printf '00:11:22:33:44:88\t2462\t-80\t[RSN-SAE-CCMP][ESS]\tThe Quick Brown Fox Jumps Over 1\n'
 	printf '00:11:22:33:44:99\t2462\t-88\t[WPA2-EAP-CCMP][ESS]\teduroam\n' ;;
 add_network) echo 3 ;;
-scan|select_network|enable_network|remove_network|set_network|save_config|reconfigure) echo OK ;;
+set_network)
+	if [ "${KL_STUB_WPA_FAIL:-}" = psk ] && [ "$3" = psk ]; then echo FAIL; exit 0; fi
+	echo OK ;;
+scan|select_network|enable_network|remove_network|save_config|reconfigure) echo OK ;;
 *) echo "UNKNOWN COMMAND"; exit 1 ;;
 esac
 exit 0

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stub kindling-ntp-sync for host tests (stream D, docs/plans/2026-12-01-settings.md).
+# Logs "kindling-ntp-sync|<args joined by |>" to $KL_STUB_LOG and exits with
+# $KL_STUB_NTP_RC (default 0: "synced").
+if [ -n "${KL_STUB_LOG:-}" ]; then
+	( IFS='|'; printf 'kindling-ntp-sync|%s\n' "$*" ) >> "$KL_STUB_LOG"
+fi
+exit "${KL_STUB_NTP_RC:-0}"

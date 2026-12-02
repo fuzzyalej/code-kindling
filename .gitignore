@@ -6,7 +6,9 @@
 # Proprietary/extracted device content (never committed)
 /board/kindle/pw2/stock-modules/*
 !/board/kindle/pw2/stock-modules/.gitkeep
-/board/kindle/pw2/koreader/
 /board/kindle/pw2/stock-firmware/
 /device-dump/
 /.host-tools/
+
+# Design notes kept local, not published
+/docs/specs/

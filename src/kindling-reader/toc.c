@@ -9,6 +9,9 @@
 #define TEXT_X 56
 #define DEPTH_X 32
 #define PAD_X 40
+#define KEY_X 16         /* the Back key's inset from the left edge */
+#define KEY_H 52         /* drawn height of a key (its touch rect is taller) */
+#define ARROW_W 88       /* ‹ › keys */
 
 static int loc_le(rd_loc_t a, rd_loc_t b)
 {
@@ -111,11 +114,17 @@ void rd_toc_draw(kindle_fb_t *fb, const rd_ui_fonts_t *f, const rd_toc_t *t, int
     int n = t ? t->n : 0, pages = rd_toc_page_count(n);
     kindle_fb_clear(fb, KINDLE_WHITE);
 
-    /* header */
-    kindle_rect_t head = {0, 0, w, RD_TOC_HEADER_H - 2};
-    text_at(fb, ui, head, PAD_X, "Back", KINDLE_BLACK, SIDE - PAD_X);
+    /* header (the launcher's look: Back a mid-gray key, a hairline rule;
+     * the contents page is pushed with GC16, so grays are fine) */
+    kindle_rect_t head = {0, 0, w, RD_TOC_HEADER_H - 1};
+    int bw = (ui ? kindle_font_measure(ui, "Back").width_px : 60) + 2 * PAD_X;
+    if (bw > SIDE - KEY_X)
+        bw = SIDE - KEY_X;
+    kindle_rect_t back = {KEY_X, (head.h - KEY_H) / 2, bw, KEY_H};
+    kindle_fb_key(fb, back, KINDLE_UI_SECONDARY);
+    text_centred(fb, ui, back, "Back");
     text_centred(fb, ui, head, "Contents");
-    kindle_fb_rect(fb, (kindle_rect_t){0, RD_TOC_HEADER_H - 2, w, 2}, KINDLE_BLACK);
+    kindle_fb_hline(fb, 0, RD_TOC_HEADER_H - 1, w, KINDLE_UI_EDGE);
 
     /* rows */
     for (int i = 0; i < RD_TOC_PER_PAGE; i++) {
@@ -127,23 +136,33 @@ void rd_toc_draw(kindle_fb_t *fb, const rd_ui_fonts_t *f, const rd_toc_t *t, int
         int x = TEXT_X + DEPTH_X * depth;
         uint8_t ink = KINDLE_BLACK;
         if (e == current) {
-            kindle_fb_rect(fb, r, KINDLE_BLACK);
+            /* the current entry: a black pill (the keyboard's pressed look) */
+            kindle_rect_t pill = {TEXT_X - 16, r.y + (r.h - KEY_H - 8) / 2, w - 2 * (TEXT_X - 16),
+                                  KEY_H + 8};
+            kindle_fb_round_rect(fb, pill, KINDLE_UI_RADIUS, KINDLE_BLACK);
             ink = KINDLE_WHITE;
         } else if (e + 1 != current && i + 1 < RD_TOC_PER_PAGE && e + 1 < n) {
-            kindle_fb_hline(fb, TEXT_X, r.y + r.h - 1, w - 2 * TEXT_X, KINDLE_BLACK);
+            kindle_fb_hline(fb, TEXT_X, r.y + r.h - 1, w - 2 * TEXT_X, KINDLE_UI_RULE);
         }
         text_at(fb, ui, r, x, t->v[e].title ? t->v[e].title : "", ink, w - TEXT_X - x);
     }
 
     /* pager */
     kindle_rect_t pager = {0, h - PAGER_BOTTOM, w, PAGER_H};
-    kindle_fb_hline(fb, TEXT_X, pager.y, w - 2 * TEXT_X, KINDLE_BLACK);
+    kindle_fb_hline(fb, TEXT_X, pager.y, w - 2 * TEXT_X, KINDLE_UI_EDGE);
     char label[48];
     snprintf(label, sizeof label, "%d of %d", page + 1, pages);
     text_centred(fb, ui, pager, label);
     /* an arrow only where it leads somewhere (a tap there is a no-op anyway) */
-    if (page > 0)
-        text_centred(fb, ui, (kindle_rect_t){0, pager.y, SIDE, PAGER_H}, "\xe2\x80\xb9");
-    if (page < pages - 1)
-        text_centred(fb, ui, (kindle_rect_t){w - SIDE, pager.y, SIDE, PAGER_H}, "\xe2\x80\xba");
+    int ky = pager.y + (PAGER_H - KEY_H) / 2;
+    if (page > 0) {
+        kindle_rect_t k = {TEXT_X, ky, ARROW_W, KEY_H};
+        kindle_fb_key(fb, k, KINDLE_WHITE);
+        text_centred(fb, ui, k, "\xe2\x80\xb9");
+    }
+    if (page < pages - 1) {
+        kindle_rect_t k = {w - TEXT_X - ARROW_W, ky, ARROW_W, KEY_H};
+        kindle_fb_key(fb, k, KINDLE_WHITE);
+        text_centred(fb, ui, k, "\xe2\x80\xba");
+    }
 }

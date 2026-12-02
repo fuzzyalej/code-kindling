@@ -12,18 +12,18 @@ in USB drive mode; delete `kindling/boot.flag`.**
 |---|---|
 | Anything (no SSH, frozen, blank screen, no touch) | **Plug in the USB cable, hold power ~20 s.** With a cable or charger connected at boot the switcher always stays on stock (USB escape hatch), so the Kindle comes up in stock USB drive mode. Delete `kindling/boot.flag` from the drive, eject. |
 | Code Kindling hangs, crashes, or has no working display/touch | Hold power ~20 s to force a reboot. A boot only counts as good once the launcher has run 60 s, drawn a full screen and received a touch; after **3** boots that didn't get there the switcher renames `kindling/boot.flag` to `boot.flag.disabled` by itself and stock boots. |
-| You want stock back now | From Code Kindling SSH: `rm /mnt/storage/kindling/boot.flag && reboot`. From stock SSH: `rm /mnt/us/kindling/boot.flag`. |
+| You want stock back now | Settings → Boot to stock Kindle. From Code Kindling SSH: `rm /mnt/storage/kindling/boot.flag && reboot`. From stock SSH: `rm /mnt/us/kindling/boot.flag`. |
 | A new image (deploy.sh) misbehaves | Reboot (hold power 20 s if needed) **without touching the screen**: its first boot never reached "boot good", so the next boot restores `rootfs.ext3.old` automatically (`update.trial`). |
-| Stock rootfs (p1) broken | Code Kindling and the switcher never write p1 (only the optional host-run install scripts below add or swap one file each), so this should not happen through them. If it does: the usual recovery, `idme --postmode diags && reboot` into diags (p2) and `dd if=/mnt/us/kindling/stock-backup.img of=/dev/mmcblk0p1 bs=1M`, **needs a working shell, which a broken p1 usually doesn't give you** (circular). Keep a copy of `kindling/stock-backup.img` **off the device** (`scp` it to your computer right after `backup-stock.sh`) and be prepared to restore via the Kindle's USB download/serial recovery mode, which is outside this project. |
-| Remove Code Kindling completely | Delete `/mnt/us/emergency.sh` and `/mnt/us/kindling/`. If the jailbreak came with its own `emergency.sh`, `setup-first-time.sh` kept it as `kindling/emergency.sh.orig`; move it back. |
+| Stock rootfs (p1) broken | Code Kindling and the switcher never write p1 (only the optional host-run install scripts below add or swap one file each), so this should not happen through them. If it does: the usual recovery, `idme --postmode diags && reboot` into diags (p2) and `dd if=/mnt/us/kindling/stock-backup.img of=/dev/mmcblk0p1 bs=1M`, **needs a working shell, which a broken p1 usually doesn't give you** (circular). Keep a copy of `kindling/stock-backup.img` **off the device** (copy it to your computer right after `backup-stock.sh`: `ssh root@192.168.15.244 cat /mnt/us/kindling/stock-backup.img > stock-backup.img`; stock has no SFTP server for `scp`) and be prepared to restore via the Kindle's USB download/serial recovery mode, which is outside this project. |
+| Remove Code Kindling completely | See [INSTALL.md](INSTALL.md#9-uninstalling): from stock, run `scripts/uninstall-early-boot.sh` and `scripts/uninstall-boot-splash.sh` if you installed them, keep a copy of `kindling/stock-backup.img`, then delete `/mnt/us/emergency.sh` and `/mnt/us/kindling/`. If the jailbreak came with its own `emergency.sh`, `setup-first-time.sh` kept it as `kindling/emergency.sh.orig`; move it back. |
 | Locked out of SSH (key-only mode, key lost or wrong) | Plug in USB, hold power ~20 s (stock, USB drive mode). Delete or fix `kindling/authorized_keys` on the drive. Without it, stage 1 also removes `/root/.ssh/authorized_keys` at the next Code Kindling boot, and dropbear goes back to root password login (`kindling`), **over the USB cable only**. |
 | SSH over WiFi doesn't answer | Only works in key-only mode (`kindling/authorized_keys` present): check `cat /run/kindling/ssh-mode` (`key`) and `kindling-firewall status` (`open`) over USB. Otherwise the stock firewall drops new connections on wlan0. |
-| Early boot hook installed and misbehaving (stock boot delayed, odd early switch) | Rename `/mnt/us/emergency.sh` from USB drive mode: the hook and the bridge then do nothing. Remove the hook with `scripts/uninstall-early-boot.sh` (stock SSH), `mntroot rw; rm -f /etc/upstart/kindling-early.conf; mntroot ro` (stock shell) or `chroot /proc/1/root /bin/sh -c 'mntroot rw; rm -f /etc/upstart/kindling-early.conf; mntroot ro'` (Code Kindling shell). See [the early boot design](specs/2026-11-29-early-boot-design.md#manual-recovery). |
+| Early boot hook installed and misbehaving (stock boot delayed, odd early switch) | Rename `/mnt/us/emergency.sh` from USB drive mode: the hook and the bridge then do nothing. Remove the hook with `scripts/uninstall-early-boot.sh` (stock SSH), `mntroot rw; rm -f /etc/upstart/kindling-early.conf; mntroot ro` (stock shell) or `chroot /proc/1/root /bin/sh -c 'mntroot rw; rm -f /etc/upstart/kindling-early.conf; mntroot ro'` (Code Kindling shell). See [the early boot design](EARLY-BOOT.md#manual-recovery). |
 | Boot splash swapped (`scripts/install-boot-splash.sh`): the Code Kindling splash also shows on stock boots, or you want the Amazon splash back | Cosmetic only: nothing boots differently. Undo with `scripts/uninstall-boot-splash.sh` (stock SSH): it copies `/opt/amazon/low_level_screens/splash.png.amazon` back over `splash.png`, checks the md5, then deletes the backup. By hand from a stock shell: `cd /opt/amazon/low_level_screens; mntroot rw; cp splash.png.amazon splash.png.tmp && mv splash.png.tmp splash.png && sync; md5sum splash.png splash.png.amazon` (same md5 twice, `a0208c77…` on FW 5.12.2.2) `&& rm splash.png.amazon; mntroot ro` (from Code Kindling's shell: inside `chroot /proc/1/root`). **Undo it before any Amazon OTA update.** If `splash.png.amazon` is gone too, take `splash.png` out of the p1 backup on a PC: `debugfs -R "dump /opt/amazon/low_level_screens/splash.png splash.png" stock-backup.img`, then copy it back as above. |
 | Early boot hook: stock hangs at the Amazon splash on **every** boot, cable or not | The hook's gate was never released. Nothing in software reaches this state (USB drive mode, USB networking and WiFi all start after the gate): only the serial console. The hook is bounded (45 s SIGKILL, no FUSE) to make this impossible, and `scripts/rehearse-early-gate.sh` checks the mechanism on your unit before you install; **run it first**. |
 | Early boot hook: Code Kindling stopped starting early, boot.log says `user partition suspect` | Stock reported the FAT on p4 as damaged (`/var/local/system/FSCK_FAIL_STARTUP`, `/var/local/USERSTORE_READONLY`, or `/mnt/base-us` mounted read-only). Early mode stays on stock (and the bridge does not switch that boot) so the stock side can deal with it. Back up the drive, let stock repair it (or `dosfsck` it on a PC), then from stock SSH remove the flag file once the drive is healthy. |
 | `/` (p1) may be read-write after an interrupted install/uninstall/rehearsal | `mntroot ro` from a stock shell, or a clean `reboot`. **Don't hold the power button** while it is read-write (p1 is `barrier=0,data=writeback`). The scripts trap signals and always try to remount read-only themselves; they tell you when they couldn't confirm it. |
-| WiFi forgets networks / wrong networks | Saved networks live in `kindling/wpa_supplicant.conf` on the drive and survive updates. Delete it (from Code Kindling: `rm /mnt/storage/kindling/wpa_supplicant.conf && reboot`; from stock USB drive mode: delete `kindling/wpa_supplicant.conf`) to reset to "no networks". Then add them again with `kindling/wifi.txt`. `kindling/last-boot.log` shows whether stage 1 created or migrated it, or fell back to the rootfs because storage was not mounted. |
+| WiFi forgets networks / wrong networks | Saved networks live in `kindling/wpa_supplicant.conf` on the drive and survive updates. Delete it (from Code Kindling: `rm /mnt/storage/kindling/wpa_supplicant.conf && reboot`; from stock USB drive mode: delete `kindling/wpa_supplicant.conf`) to reset to "no networks". Then add them again in Settings → Network → WiFi or with `kindling/wifi.txt`. `kindling/last-boot.log` shows whether stage 1 created or migrated it, or fell back to the rootfs because storage was not mounted. |
 | What happened? | Read `/mnt/us/kindling/boot.log` (switcher, capped at 256 KiB + `.old`; every line has `up=<seconds since boot>`, early-hook lines start with `early:`) and `kindling/last-boot.log` (stage 1 + last 200 lines of service output). |
 
 By design, **booting with a cable or charger plugged in gives stock**. If you
@@ -60,7 +60,11 @@ stock), and only adds two rules of its own:
   runit is PID 1 (QEMU, direct boot), `/proc/1/root` is our own root, so it
   logs `no iptables` and does nothing.
 * The mode in use is in `/run/kindling/ssh-mode` (`key` / `password`). The
-  launcher shows it in Settings and in System information.
+  launcher shows it in Settings → Network (SSH row) and in System
+  information.
+* SSH can be switched off in Settings → Network → SSH (`KINDLING_SSH=0`,
+  kept across reboots). To get it back without the UI, boot stock with the
+  cable in and delete the `KINDLING_SSH=0` line from `kindling/settings.conf`.
 
 To add keys: put them (one per line, OpenSSH format) in
 `kindling/authorized_keys` on the USB drive (`/mnt/us/kindling/authorized_keys`
@@ -206,7 +210,7 @@ about 14–16 s after power-on instead of after `framework_ready`.
   your unit, with two harmless dummy jobs, no reboot), then the staged test
   plan in the design doc.
 * Design, event graph, failure-mode table, timings and the on-device test
-  plan: [specs/2026-11-29-early-boot-design.md](specs/2026-11-29-early-boot-design.md).
+  plan: [EARLY-BOOT.md](EARLY-BOOT.md).
 
 ### Optional: the boot splash swap (one file replaced on p1)
 
@@ -340,7 +344,12 @@ is rotated to `boot.log.old`.
   changed) and at stage 3 it writes `kindling/last-boot.log` = stage 1 log +
   last 200 lines of service output (tmp file + rename).
 
-## Assumptions that need on-device verification
+## Assumptions that needed on-device verification
+
+The checklist used before the first switch. Code Kindling has booted this
+way on the owner's PW2 since 2026-11-29, and the measured results are in
+[DEVICE-FACTS.md](DEVICE-FACTS.md); on another unit or firmware, run through
+it again.
 
 | # | Assumption | How to check (stock SSH) |
 |---|---|---|
@@ -369,7 +378,7 @@ Prerequisites: jailbroken PW2 on stock firmware, USBNetwork/SSH reachable at
 
 ```sh
 scripts/backup-stock.sh                       # dd p1 -> kindling/stock-backup.img, md5-verified
-scp root@192.168.15.244:/mnt/us/kindling/stock-backup.img ~/kindle-p1-backup.img
+ssh root@192.168.15.244 cat /mnt/us/kindling/stock-backup.img > ~/kindle-p1-backup.img
 scripts/setup-first-time.sh --no-flag         # copies rootfs + emergency.sh, NO flag
 ssh root@192.168.15.244 'cat /etc/upstart/kmc.conf /etc/upstart/bridge.conf 2>/dev/null | grep -n -e "start on" -e emergency; cat /proc/mounts; which setsid nohup; status framework'
 ssh root@192.168.15.244 'sh /mnt/us/emergency.sh --check; tail -n 20 /mnt/us/kindling/boot.log'
@@ -430,7 +439,7 @@ Pass:
 Then test the exits:
 ```sh
 ssh root@192.168.15.244 'kill -HUP $(pidof runsvdir)'   # stage 3 → expected poweroff/reboot
-# or: ssh root@192.168.15.244 'reboot -f'
+# or: ssh root@192.168.15.244 reboot   (not reboot -f: that skips the clean unmount)
 ```
 
 Boot-loop guard check: reboot 3× without touching the screen (or with

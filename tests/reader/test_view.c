@@ -10,8 +10,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include "cover.h"
 #include "doc.h"
 #include "fonts.h"
 #include "menu.h"
@@ -726,7 +728,7 @@ static void test_close_reopen_clean(void)
     CHECK_EQ_INT(v.renders, 0);
     CHECK(v.fonts.ui == NULL);
 
-    rd_settings_t set = {RD_SIZE_DEFAULT + 2, RD_FACE_LITERATA};
+    rd_settings_t set = {RD_SIZE_DEFAULT + 2, RD_FACE_LITERATA, -1};
     CHECK_EQ_INT(rd_settings_save(&set), 0);
     CHECK_EQ_INT(rd_ui_fonts_load(&v.fonts), 0);
     char err[256] = "";
@@ -904,10 +906,10 @@ static void test_menu_open_close_restores(void)
     CHECK(strstr(menulog, "position: Chapter 1 \xc2\xb7 ") != NULL);
     /* menu drawn: bar rule black, sheet rule black, page between untouched */
     CHECK_EQ_INT(kindle_fb_get_pixel(fb, 379, 71), KINDLE_BLACK);
-    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 379, H - 216), KINDLE_BLACK);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, 379, H - 296), KINDLE_BLACK);
     CHECK(diff_in(fb, before, m.bar) > 0);
     CHECK(diff_in(fb, before, m.sheet) > 0);
-    CHECK_EQ_INT(diff_in(fb, before, (kindle_rect_t){0, 72, W, H - 72 - 216}), 0);
+    CHECK_EQ_INT(diff_in(fb, before, (kindle_rect_t){0, 72, W, H - 72 - 296}), 0);
     /* a tap on the bar between controls keeps the menu */
     CHECK_EQ_INT(tap(&v, 379, 36), RD_VIEW_CONTINUE);
     CHECK_EQ_INT(v.mode, RD_MODE_MENU);
@@ -987,7 +989,7 @@ static void test_menu_size_change_same_chapter(void)
     close_view(&v, fb);
 
     /* at the end of the ladder A+ does nothing */
-    rd_settings_t big = {RD_SIZE_COUNT - 1, RD_FACE_LITERATA};
+    rd_settings_t big = {RD_SIZE_COUNT - 1, RD_FACE_LITERATA, -1};
     CHECK_EQ_INT(rd_settings_save(&big), 0);
     fb = open_view(&v, "small.epub", 0);
     CHECK(fb != NULL);
@@ -1056,14 +1058,118 @@ static void test_menu_fixed_layout(void)
     rd_menu_layout_t m;
     rd_menu_layout(W, H, 0, 1, &m);
     CHECK(rect_eq(fb->last_refresh.region, m.sheet));
-    /* no text controls: a tap where A- would be closes */
-    CHECK_EQ_INT(rd_view_menu_tap(&v, 130, 856), RD_VIEW_CONTINUE);
+    /* no text controls: a tap where A- would be (above the shorter sheet) closes */
+    CHECK_EQ_INT(rd_view_menu_tap(&v, 130, 800), RD_VIEW_CONTINUE);
     CHECK_EQ_INT(v.mode, RD_MODE_PAGE);
     rd_view_turn(&v, +1);
     capture_start();
     rd_view_menu_open(&v);
     capture_end(menulog, sizeof menulog);
     CHECK(strstr(menulog, "position: Page 2 of 3\n") != NULL);
+    close_view(&v, fb);
+}
+
+static int read_light_file(const char *path)
+{
+    char buf[32] = "";
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return -2;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    buf[n] = 0;
+    fclose(f);
+    return n > 1 && buf[n - 1] == '\n' ? atoi(buf) : -3;
+}
+
+/* Light −/+/bar: the control file gets the new level, only the light row is
+ * redrawn (DU, no wait, no render), the level survives a restyle. */
+static void test_menu_light(void)
+{
+    rd_view_t v;
+    kindle_fb_t *fb = open_view(&v, "small.epub", 1);
+    CHECK(fb != NULL);
+    if (!fb)
+        return;
+    char fl[512], st[512];
+    snprintf(fl, sizeof fl, "%s/frontlight", storage);
+    snprintf(st, sizeof st, "%s/no-status", storage);
+    setenv("KINDLING_FRONTLIGHT", fl, 1);
+    setenv("KINDLING_STATUS", st, 1);
+    FILE *f = fopen(fl, "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("40\n", f);
+        fclose(f);
+    }
+    rd_view_menu_open(&v);
+    CHECK_EQ_INT(v.light, 40);
+    rd_menu_layout_t m = v.menu;
+    uint8_t *before = snap(fb);
+    int count = fb->last_refresh.count, renders = v.renders;
+    int waits = fb->last_refresh.wait_count;
+
+    capture_start();
+    CHECK_EQ_INT(rd_view_menu_tap(&v, m.light_plus.x + 10, m.light_plus.y + 10),
+                 RD_VIEW_CONTINUE);
+    capture_end(menulog, sizeof menulog);
+    CHECK(strstr(menulog, "light: 50\n") != NULL);
+    CHECK_EQ_INT(v.mode, RD_MODE_MENU);
+    CHECK_EQ_INT(v.light, 50);
+    CHECK_EQ_INT(read_light_file(fl), 50);
+    CHECK_EQ_INT(fb->last_refresh.count, count + 1);
+    CHECK_EQ_INT(fb->last_refresh.mode, KINDLE_REFRESH_DU);
+    CHECK_EQ_INT(fb->last_refresh.full, 0);
+    CHECK(rect_eq(fb->last_refresh.region, m.light));
+    CHECK_EQ_INT(fb->last_refresh.wait_count, waits);
+    CHECK_EQ_INT(v.renders, renders);
+    kindle_rect_t s4 = rd_menu_light_segment(&m, 4);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x + s4.w / 2, s4.y + s4.h / 2), KINDLE_BLACK);
+    CHECK(diff_in(fb, before, m.light) > 0);
+    CHECK_EQ_INT(diff_in(fb, before, kindle_fb_bounds(fb)), diff_in(fb, before, m.light));
+
+    /* − and a tap on the bar (segment 0 -> 10 %) */
+    CHECK_EQ_INT(rd_view_menu_tap(&v, m.light_minus.x + 10, m.light_minus.y + 10),
+                 RD_VIEW_CONTINUE);
+    CHECK_EQ_INT(read_light_file(fl), 40);
+    kindle_rect_t s0 = rd_menu_light_segment(&m, 0);
+    CHECK_EQ_INT(rd_view_menu_tap(&v, s0.x + 2, s0.y + 2), RD_VIEW_CONTINUE);
+    CHECK_EQ_INT(read_light_file(fl), 10);
+    CHECK_EQ_INT(v.light, 10);
+
+    /* + at 100 % and − at 0 %: no write, no refresh */
+    rd_view_menu_tap(&v, m.light_bar.x + m.light_bar.w - 1, m.light_bar.y + 2); /* 100 */
+    CHECK_EQ_INT(read_light_file(fl), 100);
+    count = fb->last_refresh.count;
+    rd_view_menu_tap(&v, m.light_plus.x + 10, m.light_plus.y + 10);
+    CHECK_EQ_INT(fb->last_refresh.count, count);
+
+    /* unwritable control file: the level and the row stay */
+    char bad[600];
+    snprintf(bad, sizeof bad, "%s/missing/frontlight", storage);
+    setenv("KINDLING_FRONTLIGHT", bad, 1);
+    rd_view_menu_tap(&v, m.light_minus.x + 10, m.light_minus.y + 10);
+    CHECK_EQ_INT(v.light, 100);
+    CHECK_EQ_INT(fb->last_refresh.count, count);
+    setenv("KINDLING_FRONTLIGHT", fl, 1);
+
+    /* a restyle keeps the level in the redrawn menu */
+    CHECK_EQ_INT(rd_view_menu_tap(&v, 300, 856), RD_VIEW_CONTINUE); /* A+ */
+    CHECK_EQ_INT(v.light, 100);
+    kindle_rect_t s9 = rd_menu_light_segment(&v.menu, 9);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s9.x + s9.w / 2, s9.y + s9.h / 2), KINDLE_BLACK);
+
+    /* the menu reads the level again when it opens */
+    rd_view_menu_close(&v);
+    f = fopen(st, "w");
+    if (f) {
+        fputs("battery=50\nfrontlight=70\n", f);
+        fclose(f);
+    }
+    rd_view_menu_open(&v);
+    CHECK_EQ_INT(v.light, 70);
+    free(before);
+    unsetenv("KINDLING_FRONTLIGHT");
+    unsetenv("KINDLING_STATUS");
     close_view(&v, fb);
 }
 
@@ -1175,7 +1281,8 @@ static int inverted_row(kindle_fb_t *fb)
 {
     for (int i = 0; i < RD_TOC_PER_PAGE; i++) {
         int y = RD_TOC_HEADER_H + i * RD_TOC_ROW_H;
-        if (kindle_fb_get_pixel(fb, 10, y + 10) == KINDLE_BLACK)
+        /* the current entry's black pill: left of the text, mid-row */
+        if (kindle_fb_get_pixel(fb, 48, y + RD_TOC_ROW_H / 2) == KINDLE_BLACK)
             return i;
     }
     return -1;
@@ -1315,8 +1422,110 @@ static void test_menu_restyle_failure(void)
     close_view(&v, fb); /* safe on the closed view */
 }
 
-int main(void)
+/* ---- sleep cover helper ------------------------------------------------------ */
+
+static void idle_all(rd_view_t *v)
 {
+    for (int i = 0; i < 20 && rd_view_idle_pending(v); i++)
+        rd_view_idle(v);
+}
+
+static int sleep_cover_exists(const rd_view_t *v)
+{
+    char p[1024];
+    snprintf(p, sizeof p, "%s/kindling/covers/%s-sleep.pgm", storage, v->key.hex);
+    return access(p, F_OK) == 0;
+}
+
+/* The reader starts the sleep-cover helper once per opened book, only after
+ * the page-count helper is done, and never when the file is there. */
+static void test_sleep_cover_started_once(void)
+{
+    rd_view_t v;
+    setenv("KINDLING_READER_PAGINATE_DELAY_MS", "400", 1);
+    kindle_fb_t *fb = open_view(&v, "small.epub", 1);
+    CHECK(fb != NULL);
+    if (!fb) {
+        unsetenv("KINDLING_READER_PAGINATE_DELAY_MS");
+        return;
+    }
+    CHECK(!sleep_cover_exists(&v));
+    idle_all(&v);
+    rd_view_pages_start(&v);
+    CHECK(v.helper > 0);
+    CHECK_EQ_INT(v.sleep_helper, 0);
+    rd_view_pages_start(&v);
+    rd_view_pages_poll(&v, 0);
+    CHECK_EQ_INT(v.sleep_helper, 0); /* page counter still running */
+    for (int i = 0; i < 2000 && v.sleep_helper <= 0; i++) {
+        rd_view_pages_poll(&v, 0);
+        rd_view_pages_start(&v);
+        if (v.sleep_helper <= 0)
+            usleep(10000);
+    }
+    unsetenv("KINDLING_READER_PAGINATE_DELAY_MS");
+    CHECK_EQ_INT(v.helper, 0);
+    CHECK(v.have_pages);
+    CHECK(v.sleep_helper > 0);
+    for (int i = 0; i < 2000 && v.sleep_helper > 0; i++) {
+        rd_view_pages_poll(&v, 0);
+        if (v.sleep_helper > 0)
+            usleep(10000);
+    }
+    CHECK_EQ_INT(v.sleep_helper, 0);
+    CHECK(sleep_cover_exists(&v));
+    rd_view_pages_start(&v);
+    CHECK_EQ_INT(v.sleep_helper, 0); /* once per view */
+    close_view(&v, fb);
+
+    /* reopened with the file there: never started */
+    fb = open_view(&v, "small.epub", 0);
+    CHECK(fb != NULL);
+    if (!fb)
+        return;
+    idle_all(&v);
+    for (int i = 0; i < 5; i++) {
+        rd_view_pages_start(&v);
+        rd_view_pages_poll(&v, 0);
+    }
+    CHECK_EQ_INT(v.helper, 0);
+    CHECK_EQ_INT(v.sleep_helper, 0);
+    close_view(&v, fb);
+}
+
+/* A helper still running when the view closes is killed and reaped. */
+static void test_sleep_cover_cancelled_on_close(void)
+{
+    rd_view_t v;
+    kindle_fb_t *fb = open_view(&v, "doc.pdf", 1); /* fixed layout: no page counter */
+    CHECK(fb != NULL);
+    if (!fb)
+        return;
+    setenv("RD_TEST_SLEEP_COVER_HANG", "1", 1);
+    idle_all(&v);
+    rd_view_pages_start(&v);
+    unsetenv("RD_TEST_SLEEP_COVER_HANG");
+    pid_t p = v.sleep_helper;
+    CHECK(p > 0);
+    close_view(&v, fb);
+    CHECK(p <= 0 || waitpid(p, NULL, WNOHANG) == -1); /* reaped */
+}
+
+int main(int argc, char **argv)
+{
+    /* the reader's helpers exec /proc/self/exe: this binary */
+    if (argc == 5 && strcmp(argv[1], "--paginate") == 0) {
+        int size;
+        rd_face_t face;
+        if (rd_paginate_args(argv[2], argv[3], &size, &face) != 0)
+            return 1;
+        return rd_paginate_run(argv[4], size, face);
+    }
+    if (argc == 4 && strcmp(argv[1], "--sleep-cover") == 0) {
+        if (getenv("RD_TEST_SLEEP_COVER_HANG"))
+            sleep(30);
+        return rd_sleep_cover_run(argv[2], argv[3]);
+    }
     fixdir = getenv("READER_FIXTURES");
     if (!fixdir || !getenv("KINDLING_READER_FONTS")) {
         fprintf(stderr, "test_view: READER_FIXTURES / KINDLING_READER_FONTS not set\n");
@@ -1348,12 +1557,15 @@ int main(void)
     RUN(test_menu_size_change_same_chapter);
     RUN(test_menu_face_change_persists);
     RUN(test_menu_fixed_layout);
+    RUN(test_menu_light);
     RUN(test_menu_no_contents);
     RUN(test_contents_screen);
     RUN(test_contents_fragment);
     RUN(test_contents_current_anchors);
     RUN(test_contents_current_onefile);
     RUN(test_menu_restyle_failure);
+    RUN(test_sleep_cover_started_once);
+    RUN(test_sleep_cover_cancelled_on_close);
     if (storage[0]) {
         char cmd[512];
         snprintf(cmd, sizeof cmd, "rm -rf '%s'", storage);

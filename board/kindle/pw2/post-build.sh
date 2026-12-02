@@ -16,7 +16,7 @@ KVER=3.0.35-lab126
 # Services linked into /etc/service (started by runsvdir in stage 2).
 # Extra names can be passed via BR2_ROOTFS_POST_SCRIPT_ARGS; a name prefixed
 # with '-' disables a default (used by the QEMU config to drop usbnet).
-SERVICES="syslogd klogd kindling-logkeeper usbnet dropbear wpa_supplicant wpa_actions udhcpc"
+SERVICES="syslogd klogd kindling-logkeeper usbnet dropbear wpa_supplicant wpa_actions udhcpc ntp"
 # Enabled automatically only once their binary is in the image (built by
 # later tasks' packages): "<service>:<binary>".
 AUTO_SERVICES="kindling-powerd:/usr/bin/kindling-powerd kindling-launcher:/usr/bin/kindling-launcher"
@@ -45,29 +45,7 @@ if [ -d "$BOARD/stock-firmware" ]; then
 	msg "stock firmware overlay copied"
 fi
 
-# --- 2. KOReader (populated by a later task) -------------------------------
-if [ -d "$BOARD/koreader" ]; then
-	mkdir -p "$TARGET_DIR/opt/koreader"
-	rsync -a --delete "$BOARD/koreader/" "$TARGET_DIR/opt/koreader/"
-	msg "KOReader copied to /opt/koreader"
-	# Disable KOReader's OTA updater. It downloads ~90 MB (zsync temp files
-	# rcksum-* into /opt/koreader, i.e. the rootfs, and a tarball into
-	# $KO_HOME/ota), but only koreader.sh installs updates, and we don't use
-	# it (src/kindling-launcher/README.md). Update KOReader by rebuilding the
-	# image. hasOTAUpdates is the only gate: it adds the "Update" menu entry
-	# (frontend/ui/elements/common_info_menu_table.lua), the only caller of
-	# ui/otamanager. Fail the build if a new KOReader changed that line.
-	ko_dev=$TARGET_DIR/opt/koreader/frontend/device/kindle/device.lua
-	sed -i 's/^    hasOTAUpdates = yes,$/    hasOTAUpdates = no, -- Code Kindling: OTA disabled (post-build.sh)/' "$ko_dev"
-	if [ "$(grep -c '^    hasOTAUpdates = no, -- Code Kindling' "$ko_dev")" != 1 ] ||
-	   grep -q 'hasOTAUpdates = yes' "$ko_dev"; then
-		echo "post-build: could not disable KOReader's OTA updater in $ko_dev" >&2
-		exit 1
-	fi
-	msg "KOReader OTA updater disabled"
-fi
-
-# --- 3. directories ----------------------------------------------------------
+# --- 2. directories ----------------------------------------------------------
 mkdir -p "$TARGET_DIR/mnt/us" "$TARGET_DIR/mnt/storage" "$TARGET_DIR/opt" \
 	"$TARGET_DIR/root" "$TARGET_DIR/var/lib" "$TARGET_DIR/var/cache" \
 	"$TARGET_DIR/etc/service"
@@ -81,7 +59,7 @@ for l in run:../run lock:../run/lock tmp:../tmp log:../tmp/log; do
 	fi
 done
 
-# --- 4. runit wiring ---------------------------------------------------------
+# --- 3. runit wiring ---------------------------------------------------------
 chmod 0755 "$TARGET_DIR/sbin/init" "$TARGET_DIR/sbin/kindling-shutdown" \
 	"$TARGET_DIR/usr/sbin/kindling-logkeeper" \
 	"$TARGET_DIR"/etc/runit/1 "$TARGET_DIR"/etc/runit/2 "$TARGET_DIR"/etc/runit/3 \
@@ -134,21 +112,21 @@ for b in runit runit-init runsvdir runsv sv chpst svlogd; do
 	[ -x "$TARGET_DIR/sbin/$b" ] || { echo "post-build: missing /sbin/$b" >&2; exit 1; }
 done
 
-# --- 5. fonts ----------------------------------------------------------------
+# --- 4. fonts ----------------------------------------------------------------
 if [ -f "$TARGET_DIR/usr/share/fonts/dejavu/DejaVuSans.ttf" ]; then
 	mkdir -p "$TARGET_DIR/usr/share/kindling/fonts"
 	ln -sfn ../../fonts/dejavu/DejaVuSans.ttf \
 		"$TARGET_DIR/usr/share/kindling/fonts/DejaVuSans.ttf"
 fi
 
-# --- 6. version stamp ----------------------------------------------------------
+# --- 5. version stamp ----------------------------------------------------------
 {
 	echo "Code Kindling"
 	echo "built: $(date -u '+%Y-%m-%d %H:%M UTC')"
 	echo "git: $(git -C "$EXT" describe --always --tags --dirty 2>/dev/null || echo unknown)"
 } > "$TARGET_DIR/etc/kindling-release"
 
-# --- 7. host-side convenience: arm-linux-gnueabi[hf]-* compiler names --------
+# --- 6. host-side convenience: arm-linux-gnueabi[hf]-* compiler names --------
 # Buildroot's tuple is arm-buildroot-linux-gnueabi (softfp, see
 # docs/TOOLCHAIN.md); add vendor-less aliases, e.g. arm-linux-gnueabi-gcc.
 if [ -n "${HOST_DIR:-}" ] && [ -d "$HOST_DIR/bin" ]; then

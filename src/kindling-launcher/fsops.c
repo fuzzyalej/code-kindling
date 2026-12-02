@@ -11,7 +11,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -302,11 +301,8 @@ const char *kl_shelf_name_problem(const char *name)
     const char *m = kl_name_problem(name);
     if (m)
         return m;
-    size_t n = strlen(name);
     if (name[0] == '.')
         return "A shelf name can't start with a dot.";
-    if (n >= 4 && !kl_strcasecmp(name + n - 4, ".sdr"))
-        return "A shelf name can't end with .sdr.";
     return NULL;
 }
 
@@ -379,24 +375,20 @@ static int suffixed(const char *name, int i, char *out, size_t n)
     return kl_snprintf(out, n, "%.*s (%d)%s", stem, name, i, dot ? dot : "");
 }
 
-/* First free candidate for the file name `name` in dir; with_sdr: its
- * <stem>.sdr must be free too, so a moved sidecar never meets an orphan. */
-static int unique_name(const char *dir, const char *name, int with_sdr, char *out, size_t n)
+/* First free candidate for the file name `name` in dir. */
+static int unique_name(const char *dir, const char *name, char *out, size_t n)
 {
     if (!kl_name_valid(name)) {
         errno = EINVAL;
         return -1;
     }
     for (int i = 1; i < 10000; i++) {
-        char cand[NAME_MAX + 1], sdr[NAME_MAX + 1];
-        if (suffixed(name, i, cand, sizeof cand) < 0 ||
-            (with_sdr && kl_sdr_path(cand, sdr, sizeof sdr) < 0)) {
+        char cand[NAME_MAX + 1];
+        if (suffixed(name, i, cand, sizeof cand) < 0) {
             errno = ENAMETOOLONG;
             return -1;
         }
         int f = name_free(dir, cand);
-        if (f > 0 && with_sdr)
-            f = name_free(dir, sdr);
         if (f < 0)
             return -1;
         if (f) {
@@ -413,16 +405,7 @@ static int unique_name(const char *dir, const char *name, int with_sdr, char *ou
 
 int kl_unique_name(const char *dir, const char *name, char *out, size_t n)
 {
-    return unique_name(dir, name, 0, out, n);
-}
-
-int kl_sdr_path(const char *book, char *out, size_t n)
-{
-    const char *slash = strrchr(book, '/');
-    const char *base = slash ? slash + 1 : book;
-    const char *dot = strrchr(base, '.');
-    size_t len = dot && dot != base ? (size_t)(dot - book) : strlen(book);
-    return kl_snprintf(out, n, "%.*s.sdr", (int)len, book);
+    return unique_name(dir, name, out, n);
 }
 
 /* The resolved storage root, its filesystem, and the identity of
@@ -652,164 +635,6 @@ static int move_entry(const char *sdir, const char *sname, const char *ddir, con
     return -1;
 }
 
-/* ---- KOReader sidecars ----
- * KOReader keeps a book's state in <stem>.sdr/metadata.<ext>.lua; books with
- * the same stem in one folder (Dune.epub, Dune.pdf) share the folder. */
-
-enum { SDR_NONE, SDR_OWN, SDR_SHARED, SDR_KEEP };
-
-static void stem_of(const char *name, char *out, size_t n)
-{
-    const char *dot = strrchr(name, '.');
-    size_t l = dot && dot != name ? (size_t)(dot - name) : strlen(name);
-    snprintf(out, n, "%.*s", (int)l, name);
-}
-
-/* 1 if another book in dir has name's stem (any case); doubt counts as yes. */
-static int stem_shared(const char *dir, const char *name)
-{
-    char stem[NAME_MAX + 1], s[NAME_MAX + 1];
-    stem_of(name, stem, sizeof stem);
-    DIR *d = opendir(dir);
-    if (!d)
-        return 1;
-    int shared = 0;
-    struct dirent *e;
-    while (!shared && (e = readdir(d)) != NULL) {
-        if (!strcmp(e->d_name, name) || kl_format_of(e->d_name) == KL_FMT_NONE)
-            continue;
-        stem_of(e->d_name, s, sizeof s);
-        shared = !kl_strcasecmp(s, stem);
-    }
-    closedir(d);
-    return shared;
-}
-
-/* 1 if the folder only holds files, none of them a book (a real sidecar, not
- * a folder that happens to be called *.sdr). */
-static int plain_sidecar(const char *path)
-{
-    DIR *d = opendir(path);
-    if (!d)
-        return 0;
-    int ok = 1;
-    struct dirent *e;
-    while (ok && (e = readdir(d)) != NULL) {
-        struct stat st;
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-            continue;
-        ok = fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISDIR(st.st_mode) &&
-             kl_format_of(e->d_name) == KL_FMT_NONE;
-    }
-    closedir(d);
-    return ok;
-}
-
-/* 1 if the sidecar at path holds KOReader metadata of another extension
- * (metadata.<x>.lua or .lua.old, <x> != the book's extension in any case):
- * KOReader opens more formats than the launcher lists (html, rtf, md, chm, ...),
- * so that file's book shares the folder. Doubt counts as yes. */
-static int foreign_metadata(const char *path, const char *name)
-{
-    const char *ext = strrchr(name, '.') + 1;
-    DIR *d = opendir(path);
-    if (!d)
-        return 1;
-    int foreign = 0;
-    struct dirent *e;
-    while (!foreign && (e = readdir(d)) != NULL) {
-        const char *n = e->d_name;
-        size_t l = strlen(n);
-        if (l < 9 || strncasecmp(n, "metadata.", 9) != 0)
-            continue;
-        size_t xl;
-        if (l >= 13 && !kl_strcasecmp(n + l - 8, ".lua.old"))
-            xl = l - 9 - 8;
-        else if (l >= 9 + 4 && !kl_strcasecmp(n + l - 4, ".lua"))
-            xl = l - 9 - 4;
-        else
-            continue;
-        foreign = !(xl == strlen(ext) && !strncasecmp(n + 9, ext, xl));
-    }
-    closedir(d);
-    return foreign;
-}
-
-/* The sidecar of book `name` in rdir: sdr gets its name. SDR_OWN: a plain
- * sidecar folder only this book uses (it may move or go with the book);
- * SDR_SHARED: another book has the same stem; SDR_KEEP: anything else (why
- * says what). */
-static int sidecar_state(const fs_ctx_t *c, const char *rdir, const char *name, char *sdr,
-                         const char **why)
-{
-    char p[PATH_MAX];
-    struct stat st;
-    *why = NULL;
-    if (kl_sdr_path(name, sdr, NAME_MAX + 1) < 0 ||
-        kl_snprintf(p, sizeof p, "%s/%s", rdir, sdr) < 0 || lstat(p, &st) < 0)
-        return SDR_NONE;
-    if (!S_ISDIR(st.st_mode) || st.st_dev != c->dev) {
-        *why = "not a folder here";
-        return SDR_KEEP;
-    }
-    if (stem_shared(rdir, name) || foreign_metadata(p, name)) {
-        *why = "shared with another book";
-        return SDR_SHARED;
-    }
-    if (!plain_sidecar(p)) {
-        *why = "holds folders or books";
-        return SDR_KEEP;
-    }
-    return SDR_OWN;
-}
-
-/* After the book went from sdir/old to ddir/new: an own sidecar follows it
- * (to <new stem>.sdr); otherwise, or if that fails, it stays and is logged. */
-static void finish_sidecar(int state, const char *why, const char *sdir, const char *sdr,
-                           const char *ddir, const char *new)
-{
-    char ns[NAME_MAX + 1];
-    if (state == SDR_NONE || kl_sdr_path(new, ns, sizeof ns) < 0)
-        return;
-    if (!strcmp(sdir, ddir) && !strcmp(sdr, ns))
-        return; /* nothing changed */
-    if (state != SDR_OWN) {
-        fprintf(stderr, "fsops: sidecar %s/%s left in place (%s)\n", sdir, sdr, why);
-        return;
-    }
-    if (move_entry(sdir, sdr, ddir, ns) < 0)
-        fprintf(stderr, "fsops: sidecar %s/%s left in place (%s/%s: %s)\n", sdir, sdr, ddir, ns,
-                strerror(errno));
-}
-
-/* Remove only the book's own metadata.<ext>.lua (and KOReader's .old backup)
- * from a shared sidecar: regular files, extension matched in any case. */
-static void delete_shared_metadata(const char *sdrpath, const char *name)
-{
-    const char *ext = strrchr(name, '.') + 1;
-    char m[NAME_MAX + 1], mo[NAME_MAX + 1], victims[2][NAME_MAX + 1];
-    int nv = 0;
-    if (kl_snprintf(m, sizeof m, "metadata.%s.lua", ext) < 0 ||
-        kl_snprintf(mo, sizeof mo, "metadata.%s.lua.old", ext) < 0)
-        return;
-    DIR *d = opendir(sdrpath);
-    if (!d)
-        return;
-    struct dirent *e;
-    while (nv < 2 && (e = readdir(d)) != NULL) {
-        struct stat st;
-        if ((!kl_strcasecmp(e->d_name, m) || !kl_strcasecmp(e->d_name, mo)) &&
-            fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode))
-            kl_strlcpy(victims[nv++], e->d_name, NAME_MAX + 1);
-    }
-    closedir(d);
-    for (int i = 0; i < nv; i++) {
-        char p[PATH_MAX];
-        if (kl_snprintf(p, sizeof p, "%s/%s", sdrpath, victims[i]) == 0 && unlink(p) < 0)
-            fprintf(stderr, "fsops: delete %s: %s\n", p, strerror(errno));
-    }
-}
-
 static int set_out(char *out, size_t n, const char *dir, const char *name)
 {
     if (!out)
@@ -826,8 +651,7 @@ static int docs_dir(const fs_ctx_t *c, int create, char *docs);
 int kl_book_move(const char *root, const char *book, const char *dest_dir, char *out, size_t n)
 {
     fs_ctx_t c;
-    char rdir[PATH_MAX], rdest[PATH_MAX], name[NAME_MAX + 1], nn[NAME_MAX + 1], sdr[NAME_MAX + 1];
-    const char *why;
+    char rdir[PATH_MAX], rdest[PATH_MAX], name[NAME_MAX + 1], nn[NAME_MAX + 1];
     if (ctx_init(&c, root) < 0 || check_book(&c, root, book, rdir, name) < 0)
         return -1;
     /* Unshelved without a documents/ folder yet: made like kl_shelf_create does
@@ -841,9 +665,8 @@ int kl_book_move(const char *root, const char *book, const char *dest_dir, char 
         return -1;
     if (!strcmp(rdir, rdest) || same_file(rdir, rdest)) /* already there */
         return out && kl_strlcpy(out, book, n) ? (errno = ENAMETOOLONG, -1) : 0;
-    int state = sidecar_state(&c, rdir, name, sdr, &why);
     for (int tries = 0;; tries++) {
-        if (unique_name(rdest, name, state == SDR_OWN, nn, sizeof nn) < 0 ||
+        if (unique_name(rdest, name, nn, sizeof nn) < 0 ||
             set_out(out, n, dest_dir, nn) < 0)
             return -1;
         if (move_entry(rdir, name, rdest, nn) == 0)
@@ -851,16 +674,13 @@ int kl_book_move(const char *root, const char *book, const char *dest_dir, char 
         if (errno != EEXIST || tries >= 2)
             return -1;
     }
-    finish_sidecar(state, why, rdir, sdr, rdest, nn);
     return 0;
 }
 
 int kl_book_rename(const char *root, const char *book, const char *stem, char *out, size_t n)
 {
     fs_ctx_t c;
-    char rdir[PATH_MAX], parent[PATH_MAX], name[NAME_MAX + 1], s[PATH_MAX], nn[NAME_MAX + 1],
-        sdr[NAME_MAX + 1];
-    const char *why;
+    char rdir[PATH_MAX], parent[PATH_MAX], name[NAME_MAX + 1], s[PATH_MAX], nn[NAME_MAX + 1];
     if (ctx_init(&c, root) < 0 || check_book(&c, root, book, rdir, name) < 0)
         return -1;
     if (!stem || kl_strlcpy(s, stem, sizeof s)) {
@@ -877,38 +697,20 @@ int kl_book_rename(const char *root, const char *book, const char *stem, char *o
     if (kl_path_parent(root, book, parent, sizeof parent) < 0 ||
         set_out(out, n, parent, nn) < 0)
         return -1;
-    int state = sidecar_state(&c, rdir, name, sdr, &why);
-    if (move_entry(rdir, name, rdir, nn) < 0)
-        return -1;
-    finish_sidecar(state, why, rdir, sdr, rdir, nn);
-    return 0;
+    return move_entry(rdir, name, rdir, nn) < 0 ? -1 : 0;
 }
 
 int kl_book_delete(const char *root, const char *book)
 {
     fs_ctx_t c;
-    char rdir[PATH_MAX], name[NAME_MAX + 1], p[PATH_MAX], sdr[NAME_MAX + 1], sp[PATH_MAX];
-    const char *why;
+    char rdir[PATH_MAX], name[NAME_MAX + 1], p[PATH_MAX];
     if (ctx_init(&c, root) < 0 || check_book(&c, root, book, rdir, name) < 0)
         return -1;
     if (kl_snprintf(p, sizeof p, "%s/%s", rdir, name) < 0) {
         errno = ENAMETOOLONG;
         return -1;
     }
-    int state = sidecar_state(&c, rdir, name, sdr, &why);
-    if (unlink(p) < 0)
-        return -1;
-    if (state == SDR_NONE || kl_snprintf(sp, sizeof sp, "%s/%s", rdir, sdr) < 0)
-        return 0;
-    if (state == SDR_OWN) {
-        if (kl_delete_path(c.root, sp) < 0)
-            fprintf(stderr, "fsops: delete %s: %s\n", sp, strerror(errno));
-    } else if (state == SDR_SHARED) {
-        delete_shared_metadata(sp, name);
-    } else {
-        fprintf(stderr, "fsops: sidecar %s kept (%s)\n", sp, why);
-    }
-    return 0;
+    return unlink(p) < 0 ? -1 : 0;
 }
 
 /* docs = <resolved root>/documents, a real folder on the root's filesystem
@@ -1010,8 +812,8 @@ static struct {
     int kept, removed;
 } sw;
 
-/* 1 if rel (below the shelf) goes through a hidden entry or a *.sdr folder:
- * the library doesn't list those books, so they stay where they are. */
+/* 1 if rel (below the shelf) goes through a hidden entry: the library
+ * doesn't list those books, so they stay where they are. */
 static int skipped_rel(const char *rel)
 {
     for (const char *p = rel; *p;) {
@@ -1020,8 +822,6 @@ static int skipped_rel(const char *rel)
         const char *e = strchr(p, '/');
         size_t l = e ? (size_t)(e - p) : strlen(p);
         if (l && p[0] == '.')
-            return 1;
-        if (e && l >= 4 && !strncasecmp(e - 4, ".sdr", 4))
             return 1;
         p += l;
     }
@@ -1093,7 +893,7 @@ int kl_shelf_delete_cb(const char *root, const char *name, kl_shelf_del_t *res,
     char **v = sw.v;
     int nv = sw.n;
     memset(&sw, 0, sizeof sw);
-    /* 2: move them, with their sidecars, into documents/ */
+    /* 2: move them into documents/ */
     for (int i = 0; i < nv; i++) {
         char out[PATH_MAX];
         if (kl_book_move(c.root, v[i], docs, out, sizeof out) == 0) {

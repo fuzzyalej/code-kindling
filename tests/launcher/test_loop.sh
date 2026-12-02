@@ -9,8 +9,9 @@
 # events go through the events FIFO. Checks:
 #   1. the activity file is touched on input
 #   2. the first redraw logs the library scan; tapping an EPUB cover
-#      launches the (fake) kindling-reader, a MOBI (fake) KOReader; a reader
-#      exit code 2 draws the dialog
+#      launches the (fake) kindling-reader; a MOBI (no reader for it yet)
+#      only shows "MOBI books can't be opened yet" and runs nothing; a
+#      reader exit code 2 draws the dialog
 #   2b. Home search: the box opens the keyboard; typing refilters the strip
 #      after a pause (logged); a strip row opens its book; Done keeps the
 #      query; the clear button empties it
@@ -26,6 +27,13 @@
 #   8. background covers: the helper (the fake reader's --cover mode) runs for
 #      the EPUB only and the index is written; a hung helper is killed before
 #      a book opens; a wake and a closed book rescan the library
+#   9. Settings: the fragments in loop.d/*.sh (sorted), one per group stream
+#      (10-groups: the main screen opens and leaves each group)
+#  10. Home order: a book just read (its .pos written) comes first on return
+#
+# Book order (library.h): read books first, then newest file first. The fake
+# reader writes no .pos until $T/reader.pos exists, so every book gets a fixed
+# mtime (fix_mtime) that keeps the name order the checks below rely on.
 set -u
 BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -52,15 +60,17 @@ wait_for() { # wait_for <seconds> <command...>
 }
 
 S=$T/storage
-mkdir -p "$S/documents" "$S/kindling" "$T/ko"
+mkdir -p "$S/documents" "$S/kindling"
 # Distinct contents: the cover key is a hash of the file.
 echo alpha > "$S/documents/Alpha.epub"
 echo beta > "$S/documents/Beta.mobi"
+fix_mtime() { # fix_mtime <file> <day of 2020-01>: later day = newer = earlier on Home
+	touch -m -d "2020-01-$2 12:00:00" "$1"
+}
+fix_mtime "$S/documents/Alpha.epub" 20
+fix_mtime "$S/documents/Beta.mobi" 19
 echo 1 > "$S/kindling/boot.attempts"
 : > "$S/kindling/update.trial"
-printf '#!/bin/sh\nprintf "%%s\\n" "$2" > %s/opened\nexit 0\n' "$T" > "$T/ko/luajit"
-chmod +x "$T/ko/luajit"
-: > "$T/ko/reader.lua"
 # Fake kindling-reader. "--cover BOOK DIR" (the cover helper): logs BOOK to
 # covers.log; $T/cover.mode "none" = no cover written, exit 0; "hang" = sleep
 # 30. A book open: records in open.state whether the launcher had paused a
@@ -81,6 +91,10 @@ else
 	echo "running pid=\$pid" > $T/open.state
 fi
 printf '%s\n' "\$1" >> $T/reader.log
+if [ -e $T/reader.pos ]; then # like kindling-reader: <key>.pos, key from last-book
+	mkdir -p $S/kindling/reader
+	: > $S/kindling/reader/\$(sed -n 2p $S/kindling/last-book).pos
+fi
 echo \$\$ > $T/reader.pid
 [ -e $T/reader.sleep ] && sleep \$(cat $T/reader.sleep)
 exit \$(cat $T/reader.rc)
@@ -122,9 +136,13 @@ start_launcher() { # start_launcher <log file>
 env KINDLING_DEBUG=1 KINDLING_STORAGE="$S" KINDLING_FONT="$HERE/../fonts/DejaVuSans.ttf" \
 	KINDLE_TOUCH_DEV="$T/touch" KINDLING_TOUCH_RANGE=0,757,0,1023 \
 	KINDLING_EVENTS="$T/events" KINDLING_ACTIVITY="$T/activity" \
-	KINDLING_KOREADER="$T/ko" KINDLING_READER="$T/reader" KINDLING_STATUS="$T/status" KINDLING_FRONTLIGHT="$T/fl" \
+	KINDLING_READER="$T/reader" KINDLING_STATUS="$T/status" KINDLING_FRONTLIGHT="$T/fl" \
 	KINDLING_WPA_CLI="$HERE/stubs/wpa_cli" KINDLING_SV="$HERE/stubs/sv" \
 	KINDLING_WPA_CONF="$T/wpa.conf" KINDLING_SYSROOT="$T/sys" KINDLING_BOOTGOOD_MS=1500 \
+	KL_STUB_LOG="$T/stub.log" KINDLING_USBINET="$HERE/stubs/kindling-usbinet" \
+	KINDLING_AIRPLANE_CMD="$HERE/stubs/kindling-airplane" KINDLING_PING="$HERE/stubs/ping" \
+	KINDLING_NTP_SYNC="$HERE/stubs/kindling-ntp-sync" KINDLING_LOGREAD="$HERE/stubs/logread" \
+	KINDLING_MD5SUM=md5sum KINDLING_BOOTLOG="$T/boot.log" KINDLING_SVLOG="$T/svlog" \
 	"$BIN" > "$1" 2>&1 &
 LPID=$!
 wait_for 5 grep -q "touch: " "$1"
@@ -146,17 +164,21 @@ cmd tap 126 289
 check "activity file touched on input" test -e "$T/activity"
 check "tapping an EPUB runs kindling-reader with its path" \
 	wait_for 5 grep -qx "$S/documents/Alpha.epub" "$T/reader.log"
-check "the EPUB did not go to KOReader" test ! -e "$T/opened"
 wait_for 3 grep -q "kindling-reader exited: 0" "$T/log"
 check "boot good (uptime + refresh + touch) clears boot.attempts" \
 	wait_for 5 test ! -e "$S/kindling/boot.attempts"
 check "boot good clears update.trial" test ! -e "$S/kindling/update.trial"
 
-# Home sorts Alpha.epub, Beta.mobi: cell 1 is the middle column. MOBI -> KOReader.
+# Home sorts Alpha.epub, Beta.mobi: cell 1 is the middle column. The reader
+# can't open MOBI yet: a message, no exec, no last-book record.
+nexit=$(grep -c "exited: " "$T/log")
 cmd tap 379 289
-check "tapping a MOBI still opens KOReader" \
-	wait_for 5 grep -qx "$S/documents/Beta.mobi" "$T/opened"
-wait_for 3 grep -q "KOReader exited: 0" "$T/log"
+check "tapping a MOBI shows 'MOBI books can't be opened yet'" \
+	wait_for 5 grep -q "dialog: MOBI books can't be opened yet (Beta.mobi)" "$T/log"
+check "the MOBI ran no reader" sh -c "! grep -q Beta.mobi '$T/reader.log'"
+check "the MOBI started nothing (no 'exited' line)" test "$(grep -c "exited: " "$T/log")" -eq "$nexit"
+check "the MOBI is not recorded as the last book" sh -c "! grep -q Beta.mobi '$S/kindling/last-book'"
+cmd tap 379 698 # OK
 # A reader that exits 2 (bad file): log line + "Cannot open book" dialog.
 echo 2 > "$T/reader.rc"
 cmd tap 126 289
@@ -214,6 +236,7 @@ wait_for 3 sh -c "[ \$(grep -c 'kindling-reader exited: 0' '$T/log') -ge 3 ]"
 # while reading shows up once the book closes.
 echo hang > "$T/cover.mode"
 echo gamma > "$S/documents/Gamma.epub"
+fix_mtime "$S/documents/Gamma.epub" 16
 printf 'wake\n' > "$T/events"
 check "wake rescans the library" wait_for 3 grep -q "library: 3 books" "$T/log"
 check "cover helper started for the new book" \
@@ -223,6 +246,7 @@ echo 1 > "$T/reader.sleep"
 cmd tap 126 289
 check "the book opens" wait_for 5 sh -c "[ \$(wc -l < '$T/reader.log') -gt $nr ]"
 echo delta > "$S/documents/Delta.epub"
+fix_mtime "$S/documents/Delta.epub" 17
 check "helper is paused while reading" grep -qx "paused gone" "$T/open.state"
 check "new book after closing a book" wait_for 5 grep -q "library: 4 books" "$T/log"
 rm -f "$T/reader.sleep"
@@ -235,6 +259,9 @@ echo one > "$S/documents/S/One.epub"
 : > "$S/documents/S/notes.jpg"
 echo twin > "$S/documents/Twin.epub"
 echo twin > "$S/documents/S/Twin.epub"
+fix_mtime "$S/documents/S/One.epub" 15
+fix_mtime "$S/documents/Twin.epub" 14
+fix_mtime "$S/documents/S/Twin.epub" 14
 TWIN_KEY=$(python3 -I - "$S/documents/Twin.epub" <<'EOF2'
 import os, sys
 st = os.stat(sys.argv[1])
@@ -299,7 +326,8 @@ check "delete shelf keeps non-book files" \
 cmd tap $MSG_OK
 
 # Select mode. S stays (notes.jpg): Shelves row 0 = S, row 1 = Unshelved
-# (379, 200). Unshelved, sorted by name: Alpha, Beta, Delta, Gamma, One, Twin.
+# (379, 200). Unshelved, newest file first (fix_mtime: name order): Alpha,
+# Beta, Delta, Gamma, One, Twin.
 # Its bar has one button (Select) over the whole bar -> (379, 136); in Select
 #   mode four: kl_hsplit({16, 110, 726, 52}, 4, 12, i) = 172 px each at
 #   x = 16 + 184*i: Move to… (i 1) 200..372 -> (286, 136), Delete (i 2)
@@ -334,6 +362,39 @@ check "the batch delete logged two deletes" \
 	sh -c "[ \$(grep -c 'organize: deleted .*/documents/\(Beta.mobi\|One.epub\)\$' '$T/log') -eq 2 ]"
 check "kindling/ is never offered" sh -c "! grep 'organize' '$T/log' | grep -q -e 'kindling/' -e 'Hidden.epub' -e 'x.epub'"
 check "kindling/ books are kept" test -e "$S/kindling/Hidden.epub" -a -e "$S/kindling/covers/x.epub"
+
+# Settings (milestone 12): one fragment per group stream, in name order. Each
+# starts and ends on the Settings main screen. Coordinates: the nav bar's
+# Settings button, a group screen's Back button, and row i of the main screen
+# or of a group screen (both have 80 px rows under a 64 px header).
+SET_NAV="631 992"
+SET_BACK="80 72"
+set_xy() { echo "379 $((144 + 80 * $1))"; }
+for f in "$HERE"/loop.d/*.sh; do
+	[ -e "$f" ] || continue
+	. "$f"
+done
+
+# Home order: Alpha, Delta, Gamma, Twin (newest first, none read: the fake
+# reader wrote no .pos so far). Read Delta (cell 1) with a .pos written: back
+# on Home it is cell 0, and stays there after the idle covers tick.
+cmd tap 126 990
+: > "$T/reader.pos"
+nexit() { grep -c 'kindling-reader exited: 0' "$T/log"; }
+ne=$(nexit)
+nr=$(nreads)
+cmd tap 379 289
+check "cell 1 opens Delta" \
+	wait_for 5 sh -c "[ \$(wc -l < '$T/reader.log') -gt $nr ] && tail -n 1 '$T/reader.log' | grep -qx '$S/documents/S/Delta.epub'"
+wait_for 3 sh -c "[ \$(grep -c 'kindling-reader exited: 0' '$T/log') -gt $ne ]"
+rm -f "$T/reader.pos"
+sleep 0.5
+ne=$(nexit)
+nr=$(nreads)
+cmd tap 126 289
+check "the book just read comes first on Home" \
+	wait_for 5 sh -c "[ \$(wc -l < '$T/reader.log') -gt $nr ] && tail -n 1 '$T/reader.log' | grep -qx '$S/documents/S/Delta.epub'"
+wait_for 3 sh -c "[ \$(grep -c 'kindling-reader exited: 0' '$T/log') -gt $ne ]"
 
 # SIGTERM while reading: the reader (its own process group) is stopped too.
 # Home is the nav bar's left button.

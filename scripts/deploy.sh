@@ -71,7 +71,7 @@ say "image: $ROOTFS ($((SIZE / 1024 / 1024)) MiB, md5 $MD5)"
 say "target: $(target):$NEW"
 
 # The device must be reachable and have room for a second image.
-remote "mkdir -p $KDIR" || die "cannot reach $(target) (USB networking up? see docs/BUILD.md)"
+remote "mkdir -p $KDIR" || die "cannot reach $(target) (USB networking up? see docs/INSTALL.md)"
 # Inside the Code Kindling chroot /proc/mounts carries stock paths, so busybox
 # df can resolve $KDIR to the rootfs ("/") instead of p4: treat that as unknown.
 AVAIL_KB="$(remote_capture "df -k $KDIR | tail -n 1 | awk '{ if (\$NF == \"/\") print \"unknown\"; else print \$4 }'" 999999999)"

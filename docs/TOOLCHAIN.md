@@ -1,8 +1,15 @@
 # Toolchain & libc vs. the stock 3.0.35 kernel
 
-Code Kindling keeps the **stock Kindle PW2 kernel (3.0.35-lab126)** and has
-to run the prebuilt **KOReader `kindlepw2`** package. Together these fix
-three things:
+> **2026-12-02:** KOReader was removed from Code Kindling. The softfp ABI
+> and glibc were chosen so its prebuilt `kindlepw2` package would run; that
+> is why KOReader appears below. No binary in the image needs them any more
+> (stock tools such as `iptables` run chrooted in the stock root, on the
+> stock libc). The toolchain stays because it is built, tested and verified
+> on the device; the kernel constraint (point 3) still applies in full.
+
+Code Kindling keeps the **stock Kindle PW2 kernel (3.0.35-lab126)**. When the
+toolchain was chosen it also had to run the prebuilt **KOReader `kindlepw2`**
+package (since removed). Together these fixed three things:
 
 1. **ABI: soft-float EABI** (`arm-linux-gnueabi`, `-mfloat-abi=softfp`,
    VFPv3/NEON), with loader `/lib/ld-linux.so.3`. The stock FW 5.12.2.2
@@ -12,10 +19,10 @@ three things:
    * interpreter `/lib/ld-linux.so.3`
    * `Tag_CPU_arch: v7`, `Tag_FP_arch: VFPv3`, no `Tag_ABI_VFP_args`
 
-   KOReader's `kindlepw2` build matches it. The hard-float `kindlehf` build
+   KOReader's `kindlepw2` build matched it. The hard-float `kindlehf` build
    needs FW ≥ 5.16.3, which the PW2 never gets, so it is **not** an option.
-2. **glibc**, because KOReader's binaries are glibc-linked. The stock glibc
-   is 2.20, and ours must be **≥** that so the symbol versions resolve.
+2. **glibc**, because KOReader's binaries were glibc-linked. The stock glibc
+   is 2.20, and ours had to be **≥** that so the symbol versions resolved.
 3. **Must run on Linux 3.0.35.**
 
 ## Decision
@@ -28,7 +35,7 @@ three things:
 | glibc `--enable-kernel` | 3.2 (derived from the headers) |
 | GCC | 12.4.0 (C and C++) |
 | ABI | `BR2_ARM_EABI=y`, `BR2_ARM_FPU_NEON=y`, i.e. `-mcpu=cortex-a9 -mfpu=neon -mfloat-abi=softfp` |
-| Loader | `/lib/ld-linux.so.3`, the same path as stock and as KOReader `kindlepw2` expects |
+| Loader | `/lib/ld-linux.so.3`, the same path as stock |
 | Cross prefix | `output/host/bin/arm-buildroot-linux-gnueabi-` (post-build adds `arm-linux-gnueabi-*` aliases) |
 
 This deviates from the original plan, which assumed `gnueabihf`. The spec's
@@ -93,17 +100,16 @@ additions are things like `process_vm_readv`, which none of our packages
 use. **Our own C code** should treat ENOSYS as possible for anything newer
 than 3.0, for example `getrandom()` (3.17): use `/dev/urandom` instead.
 
-### 4. KOReader and stock binaries on glibc 2.38
+### 4. Prebuilt binaries on glibc 2.38 (history: KOReader)
 
 glibc uses symbol versioning and is backward compatible. A binary linked
-against glibc 2.19 or 2.20 (KOReader `kindlepw2`, or stock Kindle tools like
-`idme`) asks for `GLIBC_2.4`…`GLIBC_2.20` symbols, and 2.38 still provides
-all of them. Since the loader path (`/lib/ld-linux.so.3`) and the float ABI
-(softfp) also match, those binaries load against our libc unchanged.
-KOReader ships its own non-libc libraries in `/opt/koreader/libs`.
+against glibc 2.19 or 2.20 (stock Kindle tools, or KOReader `kindlepw2` when
+we shipped it) asks for `GLIBC_2.4`…`GLIBC_2.20` symbols, and 2.38 still
+provides all of them. Since the loader path (`/lib/ld-linux.so.3`) and the
+float ABI (softfp) also match, such binaries load against our libc unchanged.
 
-I checked `koreader-kindlepw2-v2026.07.1.zip` with readelf only, without
-running anything:
+Before choosing, I checked `koreader-kindlepw2-v2026.07.1.zip` with readelf
+only, without running anything:
 
 * `luajit` is `ELF 32-bit ARM EABI5, interpreter /lib/ld-linux.so.3,
   for GNU/Linux 3.0.35`, with `Tag_CPU_arch: v7`, `Tag_FP_arch: VFPv3` and
@@ -145,8 +151,8 @@ running anything:
   or headers, so Buildroot packages would be built against a different libc
   than they run on. Last resort only.
 * **musl or uClibc-ng.** These have no kernel check, but KOReader's prebuilt
-  binaries need glibc and `/lib/ld-linux.so.3`. Rejected.
-* **Hard-float (`gnueabihf`).** That was the first attempt. It can't run
+  binaries needed glibc and `/lib/ld-linux.so.3`. Rejected at the time.
+* **Hard-float (`gnueabihf`).** That was the first attempt. It couldn't run
   KOReader `kindlepw2` or stock binaries (loader `/lib/ld-linux-armhf.so.3`,
   VFP argument passing). Rejected. Softfp costs little: VFP and NEON
   instructions are still used, and floats are only passed in integer

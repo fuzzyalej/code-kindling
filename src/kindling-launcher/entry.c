@@ -37,7 +37,7 @@ static void draw_field(kl_ui_t *ui, const char *text)
 {
     kindle_rect_t f = entry_field(ui);
     kindle_fb_rect(ui->fb, f, KINDLE_WHITE);
-    kindle_fb_rect_outline(ui->fb, f, 2, KINDLE_BLACK);
+    kindle_fb_round_rect_outline(ui->fb, f, KINDLE_UI_RADIUS, KINDLE_UI_LINE, KINDLE_BLACK);
     int avail = f.w - 2 * KL_MARGIN;
     const char *p = text;
     while (*p && ui_text_width(ui->font_l, p) > avail) {
@@ -61,7 +61,7 @@ void ui_text_entry_draw(kl_ui_t *ui, const char *title, kindle_kbd_t *k, const c
     kindle_fb_clear(ui->fb, KINDLE_WHITE);
     statusbar_draw(ui);
     ui_header(ui, entry_header(ui), title, NULL);
-    ui_button(ui, entry_cancel(ui), "Cancel", 0);
+    ui_button_on(ui, entry_cancel(ui), "Cancel", KL_BTN_SECONDARY, KINDLE_WHITE);
     draw_field(ui, k->text);
     draw_msg(ui, msg);
     kindle_kbd_draw(ui->fb, k);
@@ -101,7 +101,7 @@ int ui_text_entry(kl_ui_t *ui, const char *title, const char *initial, ui_valida
         kindle_rect_t cb = entry_cancel(ui);
         kindle_rect_t cancel_hit = {cb.x, entry_header(ui).y, cb.w, KL_HEADER_H}; /* >= 60 px tall */
         if (kindle_rect_contains(cancel_hit, x, y)) {
-            ui_flash(ui, entry_cancel(ui));
+            ui_press(ui, entry_cancel(ui));
             return 0;
         }
         kindle_kbd_result_t res = kindle_kbd_tap(&k, ui->fb, x, y);
