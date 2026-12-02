@@ -52,10 +52,20 @@ WFM_REL=images/splash.raw.gz
 WFM_BACKUP_SUB=wfm-backup
 WFM_BACKUP_FILE=splash.raw.gz.amazon
 WFM_REGION_FILE=wfm-region-0x1c41000.img
-# Stock /tmp (tmpfs): the upload and the device-side log.
-WFM_UPLOAD_REL=/tmp/kindling-wfm-splash.upload
-WFM_OUT_REL=/tmp/kindling-wfm-splash.remote.out
-WFM_MNT_REL=/tmp/kindling-wfm.mnt
+# The stock tmpfs: the upload, the device-side log, the mount point, the
+# wrapper's script file. /var/tmp, NOT /tmp: on stock, /tmp is an ABSOLUTE
+# symlink to /var/tmp. From Code Kindling the host side reaches the stock root
+# as /proc/1/root, and /proc/1/root/tmp -> /var/tmp resolves in Code
+# Kindling's own root, while inside `chroot /proc/1/root` it is the stock
+# /var/tmp: one file, two places. /var/tmp has no link on its path (/var is
+# the stock /var tmpfs, a mount in the stock root), so "$r/var/tmp/x" outside
+# and /var/tmp/x inside are the same file (debugfs on the p1 dump: /tmp is
+# the only absolute link on the paths below; /var, /mnt/us, /mnt/base-us,
+# /opt/amazon/low_level_screens, /dev, /sys, /etc/upstart are directories).
+WFM_TMP=/var/tmp
+WFM_UPLOAD_REL=$WFM_TMP/kindling-wfm-splash.upload
+WFM_OUT_REL=$WFM_TMP/kindling-wfm-splash.remote.out
+WFM_MNT_REL=$WFM_TMP/kindling-wfm.mnt
 # Host copies of the backups (never inside the repo: the region holds
 # repair.raw.gz, which shows the device serial).
 WFM_HOST_BACKUP="${WFM_HOST_BACKUP:-$HOME/kindling-backup/wfm}"
@@ -65,9 +75,10 @@ WFM_HOST_BACKUP="${WFM_HOST_BACKUP:-$HOME/kindling-backup/wfm}"
 # or from Code Kindling's ssh through `chroot /proc/1/root` (PID 1 is the
 # stock upstart, its root is the stock p1). Either way it uses the stock
 # busybox 1.28.3 and the stock paths. The script goes on stdin into a file in
-# the stock /tmp (dropbear: no length limit), stdin from /dev/null. WFM_VIA
+# the stock /var/tmp (dropbear: no length limit; not /tmp, see WFM_TMP),
+# stdin from /dev/null. WFM_VIA
 # tells the script which way it came (shown in the facts).
-WFM_WRAP='PATH="$PATH:/usr/sbin:/sbin"; if [ -f /etc/upstart/system_setup.conf ]; then r=""; v=stock; elif [ -f /proc/1/root/etc/upstart/system_setup.conf ]; then r=/proc/1/root; v=chroot; else echo "ERR no stock root at / or /proc/1/root"; exit 9; fi; f=/tmp/.kindling-wfm.$$; cat >"$r$f" || exit 9; if [ -z "$r" ]; then WFM_VIA=$v sh "$f" </dev/null; else WFM_VIA=$v chroot "$r" /bin/sh "$f" </dev/null; fi; rc=$?; rm -f "$r$f"; exit $rc # KINDLING_STDIN_SCRIPT'
+WFM_WRAP='PATH="$PATH:/usr/sbin:/sbin"; if [ -f /etc/upstart/system_setup.conf ]; then r=""; v=stock; elif [ -f /proc/1/root/etc/upstart/system_setup.conf ]; then r=/proc/1/root; v=chroot; else echo "ERR no stock root at / or /proc/1/root"; exit 9; fi; f=/var/tmp/.kindling-wfm.$$; cat >"$r$f" || exit 9; if [ -z "$r" ]; then WFM_VIA=$v sh "$f" </dev/null; else WFM_VIA=$v chroot "$r" /bin/sh "$f" </dev/null; fi; rc=$?; rm -f "$r$f"; exit $rc # KINDLING_STDIN_SCRIPT'
 
 wfm_exec() {
     # shellcheck disable=SC2086
@@ -251,7 +262,7 @@ release() {
     [ "$MOUNTED" = 0 ] && rmdir "$MNT" 2>/dev/null
     return $r
 }
-# The output of a script that attaches goes to $OUT (stock /tmp) and is only
+# The output of a script that attaches goes to $OUT (stock tmpfs) and is only
 # copied to the session at the very end, after release (a dead session can't
 # SIGPIPE it half-way); HUP/INT/TERM/PIPE run the EXIT trap.
 guard() {
@@ -443,7 +454,7 @@ ERROR: $1
            reboot) first. A missing or broken images/splash.raw.gz is not
            fatal: recovery-util then draws its built-in Amazon logo and the
            boot goes on (docs/RECOVERY.md).
-       The device-side log of the last attempt: $WFM_OUT_REL (stock /tmp)
+       The device-side log of the last attempt: $WFM_OUT_REL (stock tmpfs)
 EOF
     exit 1
 }

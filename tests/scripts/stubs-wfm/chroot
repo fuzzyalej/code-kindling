@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stub chroot for tests/scripts/wfm-splash.sh: "chroot ROOT /bin/sh FILE" (the
+# WFM_WRAP form) runs FILE as the chroot sees it: below $STUB_WFM_CHROOT (the
+# fake stock root itself, whose absolute links point inside it; ROOT is
+# Code Kindling's outside view of it, /proc/1/root), else below ROOT.
+# Anything else goes to tests/scripts/stubs/chroot.
+[ "$2" = /bin/sh ] && [ $# = 3 ] || exec "$(dirname "$0")/../stubs/chroot" "$@"
+"$(dirname "$0")/../stubs/_record" chroot "$@"
+exec sh "${STUB_WFM_CHROOT:-$1}$3"

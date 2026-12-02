@@ -24,7 +24,7 @@
 #      the identical picture); converted on the host by
 #      tools/wfm-splash/wfm-splash.py (758x1024 PNG -> 768x1024 raw, gzip)
 #      and checked (exactly 786432 bytes decompressed)
-#   3. upload to the stock /tmp, md5 verified there
+#   3. upload to the stock tmpfs (/var/tmp), md5 verified there
 #   4. one-time backups on the device's user storage, never overwritten:
 #      kindling/wfm-backup/splash.raw.gz.amazon (Amazon's file) and the
 #      region image wfm-region-0x1c41000.img (read-only dd, bs=1024
@@ -226,7 +226,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
     exit 0
 fi
 
-# ---- 3. upload to the stock /tmp, verify ----------------------------------------------
+# ---- 3. upload to the stock tmpfs (/var/tmp), verify ------------------------------
 UP="$REMOTE_ROOT$(wfm_pfx)$WFM_UPLOAD_REL"
 rm_upload() { remote "rm -f $(squote "$UP")" >/dev/null 2>&1; }
 say "uploading to $WFM_UPLOAD_REL"

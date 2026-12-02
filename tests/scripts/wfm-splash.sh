@@ -128,8 +128,10 @@ wsetup() {
     D="$SB/root"
     K="$D/mnt/base-us/kindling"
     F="$SB/fat"
-    mkdir -p "$D/etc/upstart" "$D/tmp" "$D/dev/loop" "$D/sys/block/mmcblk0/mmcblk0p1" "$K" \
+    mkdir -p "$D/etc/upstart" "$D/var/tmp" "$D/dev/loop" "$D/sys/block/mmcblk0/mmcblk0p1" "$K" \
              "$D/opt/amazon/low_level_screens" "$F/images" "$F/waveform_to_use" "$SB/loops"
+    # As on stock: /tmp is an ABSOLUTE link to /var/tmp (the /var tmpfs).
+    ln -s "$D/var/tmp" "$D/tmp"
     echo 'start on battery_ready and loaded_touch' >"$D/etc/upstart/system_setup.conf"
     printf 'rootfs / rootfs rw 0 0\n/dev/root / ext3 ro,noatime 0 0\n/dev/loop/0 /mnt/base-us vfat rw 0 0\n' >"$D/mounts"
     echo 65536 >"$D/sys/block/mmcblk0/mmcblk0p1/start"
@@ -168,9 +170,28 @@ PY
     WFM_HOST_BACKUP="$SB/hostbak"
     export REMOTE_ROOT REMOTE_MOUNTS STUB_LOOP_STATE STUB_WFM_FAT WFM_HOST_BACKUP AMAZON_WFM_SPLASH_MD5 AMAZON_SPLASH_MD5
 }
+# ck_view: run as from Code Kindling. The ssh shell reaches the stock root as
+# /proc/1/root: every entry there is the stock one, except tmp. Stock's /tmp
+# is an absolute link to /var/tmp, and seen through /proc/1/root that link
+# resolves in Code Kindling's own root ($SB/ck), not in the stock /var/tmp
+# the chroot sees (the bug seen on the device).
+ck_view() {
+    mkdir -p "$D/proc/1/root" "$SB/ck/var/tmp"
+    for e in "$D"/*; do
+        case "${e##*/}" in proc|tmp) continue ;; esac
+        ln -s "$e" "$D/proc/1/root/${e##*/}"
+    done
+    ln -s "$SB/ck/var/tmp" "$D/proc/1/root/tmp"
+    WFM_VIA=chroot; STUB_WFM_CHROOT="$D"; export WFM_VIA STUB_WFM_CHROOT
+}
+# nothing of ours left in either tmp (the stock one, Code Kindling's)
+tmp_clean() {
+    _l="$(ls -A "$D/var/tmp" "$SB/ck/var/tmp" 2>/dev/null | grep -v ':$' | grep -v '^$' | grep -v '\.remote\.out')"
+    [ -z "$_l" ] && ok || bad "left in tmp: $(printf '%s' "$_l" | tr '\n' ' ')"
+}
 wteardown() {
     unset REMOTE_ROOT REMOTE_MOUNTS STUB_LOOP_STATE STUB_WFM_FAT WFM_HOST_BACKUP AMAZON_WFM_SPLASH_MD5 \
-          AMAZON_SPLASH_MD5 WFM_VIA
+          AMAZON_SPLASH_MD5 WFM_VIA STUB_WFM_CHROOT
     teardown
 }
 run_host() {
@@ -255,14 +276,20 @@ t_install() {
     installed
     wteardown
 
-    wsetup "install: from Code Kindling (stock root via chroot /proc/1/root)"
-    mkdir -p "$D/proc/1"; ln -s "$D" "$D/proc/1/root"
-    WFM_VIA=chroot; export WFM_VIA
+    wsetup "install: from Code Kindling (stock root via chroot /proc/1/root, stock /tmp a link)"
+    ck_view
     run_host "$INSTALL"
     assert_rc0
     assert_out 'chroot /proc/1/root'
-    assert_called "^ssh cat > '$D/proc/1/root/tmp/kindling-wfm-splash.upload'"
+    assert_called "^ssh cat > '$D/proc/1/root/var/tmp/kindling-wfm-splash.upload'"
     installed
+    tmp_clean
+    # --check-only (read-only) from Code Kindling too
+    run_host "$INSTALL" --check-only
+    assert_rc0
+    assert_out 'already installed'
+    released
+    tmp_clean
     wteardown
 
     wsetup "install: --dry-run runs nothing"
@@ -555,6 +582,32 @@ t_uninstall() {
     no_upload
     wteardown
 
+    wsetup "uninstall: from Code Kindling (chroot /proc/1/root, stock /tmp a link): device backup, then host copy"
+    ck_view
+    run_host "$INSTALL" --png "$SB/src.png"
+    assert_rc0
+    installed
+    : >"$SB/stub.log"
+    run_host "$UNINSTALL"
+    assert_rc0
+    assert_out "first boot logo is back"
+    fat_is "$AMAZON_WFM_SPLASH_MD5"
+    released
+    tmp_clean
+    # again, the device backup gone: the host copy is pushed through /proc/1/root
+    run_host "$INSTALL" --png "$SB/src.png"
+    assert_rc0
+    rm -rf "$K/wfm-backup"
+    : >"$SB/stub.log"
+    run_host "$UNINSTALL"
+    assert_rc0
+    assert_out "source: $SB/hostbak/splash.raw.gz.amazon (host"
+    assert_called "^ssh cat > '$D/proc/1/root/var/tmp/kindling-wfm-splash.upload'"
+    fat_is "$AMAZON_WFM_SPLASH_MD5"
+    released
+    tmp_clean
+    wteardown
+
     wsetup "uninstall: --from FILE"
     run_host "$INSTALL" --png "$SB/src.png"
     cp "$SB/hostbak/splash.raw.gz.amazon" "$SB/given.raw.gz"
@@ -649,13 +702,40 @@ t_uninstall() {
 }
 
 # ===========================================================================
+# The ssh wrapper (the stub ssh skips it; run it here, /proc/1/root -> $D's)
+# ===========================================================================
+t_wrap() {
+    for via in chroot stock; do
+        wsetup "WFM_WRAP ($via): the script file is where the shell that runs it looks"
+        ck_view; unset WFM_VIA
+        # shellcheck disable=SC2016
+        w="$( . "$ROOT/scripts/lib/remote.sh"; . "$ROOT/scripts/lib/early-boot.sh"; . "$ROOT/scripts/lib/wfm-splash.sh"
+              printf '%s' "$WFM_WRAP")"
+        if [ "$via" = chroot ]; then
+            w="$(printf '%s' "$w" | sed "s#/proc/1/root#$D/proc/1/root#g")"
+        else
+            # on stock: / is the stock root (paths without $r)
+            w="$(printf '%s' "$w" | sed "s#\[ -f /etc/upstart/#[ -f $D/etc/upstart/#; s#f=/#f=$D/#")"
+        fi
+        printf 'echo "via=$WFM_VIA"\necho ran-ok\n' |
+            PATH="$WSTUBS:$STUBS:$PATH" $TEST_SH -c "$w" >"$SB/out" 2>&1
+        RC=$?
+        assert_rc0
+        assert_out 'ran-ok'
+        assert_out "via=$via"
+        tmp_clean
+        wteardown
+    done
+}
+
+# ===========================================================================
 # Static rules
 # ===========================================================================
 t_static() {
     CURRENT="wfm splash scripts: syntax, no raw writes, no Amazon wfm_* tools"
     for f in scripts/install-wfm-splash.sh scripts/uninstall-wfm-splash.sh scripts/lib/wfm-splash.sh \
              tests/scripts/wfm-splash.sh tests/scripts/stubs-wfm/losetup tests/scripts/stubs-wfm/mount \
-             tests/scripts/stubs-wfm/umount; do
+             tests/scripts/stubs-wfm/umount tests/scripts/stubs-wfm/chroot; do
         if sh -n "$ROOT/$f" 2>/dev/null; then ok; else bad "syntax error in $f"; fi
         if command -v busybox >/dev/null 2>&1; then
             if busybox sh -n "$ROOT/$f" 2>/dev/null; then ok; else bad "busybox sh -n fails on $f"; fi
@@ -677,6 +757,8 @@ t_static() {
     printf '%s\n' "$code" | grep -q '/dev/loop/1\b' && bad "a fixed loop device" || ok
     ( . "$ROOT/scripts/lib/remote.sh"; . "$ROOT/scripts/lib/early-boot.sh"; . "$ROOT/scripts/lib/wfm-splash.sh"
       sh -n -c "$WFM_WRAP" && busybox sh -n -c "$WFM_WRAP" &&
+      # stock /tmp is an absolute link: never a path under it (see WFM_TMP)
+      case "$WFM_WRAP $WFM_UPLOAD_REL $WFM_OUT_REL $WFM_MNT_REL" in *[\ =]/tmp/*|/tmp/*) false ;; esac &&
       [ $((WFM_SKIP * WFM_BS)) = 29626368 ] && [ $(((WFM_SKIP + WFM_COUNT) * WFM_BS)) = 33554432 ] ) && ok ||
         bad "lib constants / wrapper"
     # the lib refuses inconsistent constants
@@ -689,7 +771,7 @@ echo "wfm splash tests (shell: $TEST_SH)"
 if ! command -v python3 >/dev/null 2>&1; then
     echo "  SKIP: no python3"; exit 0
 fi
-ALL="t_converter t_install t_install_backups t_install_refusals t_install_trap t_uninstall t_static"
+ALL="t_converter t_install t_install_backups t_install_refusals t_install_trap t_uninstall t_wrap t_static"
 # WFM_TESTS="t_a t_b": run only those.
 for t in ${WFM_TESTS:-$ALL}; do
     before=$FAIL
