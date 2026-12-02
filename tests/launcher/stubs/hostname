@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stub hostname for host tests (Settings > Device > Device name). Logs
+# "hostname|<args joined by |>" to $KL_STUB_LOG and exits 0.
+if [ -n "${KL_STUB_LOG:-}" ]; then
+	( IFS='|'; printf 'hostname|%s\n' "$*" ) >> "$KL_STUB_LOG"
+fi
+exit 0

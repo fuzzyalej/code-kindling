@@ -910,3 +910,32 @@ void kl_field_clean(char *s)
     }
     *w = '\0';
 }
+
+void kl_devname_sanitise(const char *raw, char *out, size_t n)
+{
+    if (!out || !n)
+        return;
+    size_t cap = n - 1 < KL_DEVNAME_MAX - 1 ? n - 1 : KL_DEVNAME_MAX - 1;
+    size_t o = 0;
+    int dash = 0; /* a '-' is pending: written only before the next [a-z0-9] */
+    for (const unsigned char *p = (const unsigned char *)(raw ? raw : ""); *p; p++) {
+        unsigned c = *p;
+        if (c >= 'A' && c <= 'Z')
+            c += 'a' - 'A';
+        if (c == ' ' || c == '_' || c == '-') {
+            dash = o > 0;
+            continue;
+        }
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))
+            continue;
+        if (o + (size_t)dash + 1 > cap)
+            break;
+        if (dash)
+            out[o++] = '-';
+        dash = 0;
+        out[o++] = (char)c;
+    }
+    out[o] = '\0';
+    if (!o)
+        kl_strlcpy(out, "kindling", n);
+}

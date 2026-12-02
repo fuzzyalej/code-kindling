@@ -5,6 +5,10 @@
 # Internet over USB (Settings > Network): /usr/sbin/kindling-usbinet apply on
 # every 30 s pass keeps the default route / DNS over usb0 in step with the
 # setting and with WiFi (WiFi wins).
+# USB descriptor strings: manufacturer "Code Kindling", product = the device
+# name (/usr/sbin/kindling-devname, Settings > Device). g_ether is loaded once
+# per boot and never unloaded (that can interrupt charging), so a new name
+# shows on USB after the next restart. The MACs are fixed.
 exec 2>&1
 
 IFACE=usb0
@@ -21,9 +25,15 @@ if [ ! -d /sys/class/net/$IFACE ] && ! loaded g_ether; then
 	for g in g_file_storage g_mass_storage; do
 		loaded $g && rmmod $g
 	done
-	if ! modprobe g_ether host_addr=$HOST_MAC dev_addr=$DEV_MAC 2>/dev/null; then
+	name=$(/usr/sbin/kindling-devname 2>/dev/null)
+	[ -n "$name" ] || name=kindling
+	# modprobe quotes a value with spaces itself (var="a b"); insmod passes
+	# the arguments as they are, so the quotes are written out for it.
+	if ! modprobe g_ether host_addr=$HOST_MAC dev_addr=$DEV_MAC \
+		"iManufacturer=Code Kindling" "iProduct=$name" 2>/dev/null; then
 		ko=$(find /lib/modules/$(uname -r) -name g_ether.ko 2>/dev/null | head -n 1)
-		if [ -z "$ko" ] || ! insmod "$ko" host_addr=$HOST_MAC dev_addr=$DEV_MAC; then
+		if [ -z "$ko" ] || ! insmod "$ko" host_addr=$HOST_MAC dev_addr=$DEV_MAC \
+			'iManufacturer="Code Kindling"' "iProduct=$name"; then
 			echo "usbnet: cannot load g_ether (no stock modules?); retrying in 10 min"
 			exec sleep 600
 		fi

@@ -2,6 +2,7 @@
  * system info, boot flag) and the frontlight row hit-testing. */
 #define _GNU_SOURCE
 #include "layout.h"
+#include "setconf.h"
 #include "system.h"
 #include "util.h"
 #include "test-harness.h"
@@ -128,6 +129,79 @@ static void test_services(void)
     setenv("KINDLING_SV", sv, 1);
 }
 
+/* tests/devname-cases.txt: the same table as tests/scripts/net-services.sh
+ * runs through kindling-devname -s. */
+static void test_devname_cases(void)
+{
+    FILE *f = fopen("../devname-cases.txt", "r");
+    CHECK(f != NULL);
+    if (!f)
+        return;
+    char line[512], out[KL_DEVNAME_MAX];
+    int cases = 0;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = '\0';
+        char *tab = strchr(line, '\t');
+        if (line[0] == '#' || !tab)
+            continue;
+        *tab = '\0';
+        kl_devname_sanitise(line, out, sizeof out);
+        CHECK_EQ_STR(out, tab + 1);
+        cases++;
+    }
+    fclose(f);
+    CHECK(cases >= 20);
+    /* a short buffer: no '-' at the cut; NULL input */
+    char small[5];
+    kl_devname_sanitise("abc def", small, sizeof small);
+    CHECK_EQ_STR(small, "abc");
+    kl_devname_sanitise(NULL, out, sizeof out);
+    CHECK_EQ_STR(out, "kindling");
+}
+
+static void test_devname(void)
+{
+    char name[KL_DEVNAME_MAX], log[1024];
+    unlink(sys_settings_path());
+    /* no setting: /etc/hostname, then "kindling" */
+    mkdir(P("sys/etc"), 0755);
+    put(P("sys/etc/hostname"), "Kindling_Image\n");
+    sys_devname_get(name, sizeof name);
+    CHECK_EQ_STR(name, "kindling-image");
+    unlink(P("sys/etc/hostname"));
+    sys_devname_get(name, sizeof name);
+    CHECK_EQ_STR(name, "kindling");
+    /* a value kindling-setting would refuse counts as missing, like in shell */
+    put(sys_settings_path(), "KINDLING_DEVICE_NAME='My Kindle'\n");
+    sys_devname_get(name, sizeof name);
+    CHECK_EQ_STR(name, "kindling");
+    put(sys_settings_path(), "KINDLING_DEVICE_NAME=Hand_Edited\n");
+    sys_devname_get(name, sizeof name);
+    CHECK_EQ_STR(name, "hand-edited");
+
+    /* set: saved sanitised, hostname applied, udhcpc restarted */
+    unlink(P("log"));
+    CHECK_EQ_INT(sys_devname_set("Sam's Kindle", name, sizeof name), 0);
+    CHECK_EQ_STR(name, "sams-kindle");
+    char v[128];
+    CHECK_EQ_INT(kl_conf_file_get(sys_settings_path(), "KINDLING_DEVICE_NAME", v, sizeof v), 0);
+    CHECK_EQ_STR(v, "sams-kindle");
+    sys_devname_get(name, sizeof name);
+    CHECK_EQ_STR(name, "sams-kindle");
+    kl_read_file(P("log"), log, sizeof log);
+    CHECK(strstr(log, "hostname|sams-kindle\nsv|restart|/etc/sv/udhcpc\n") != NULL);
+
+    /* Airplane mode: hostname only, udhcpc stays down */
+    put(sys_settings_path(), "KINDLING_AIRPLANE=1\n");
+    unlink(P("log"));
+    CHECK_EQ_INT(sys_devname_set("  ", name, sizeof name), 0);
+    CHECK_EQ_STR(name, "kindling");
+    kl_read_file(P("log"), log, sizeof log);
+    CHECK(strstr(log, "hostname|kindling\n") != NULL);
+    CHECK(strstr(log, "udhcpc") == NULL);
+    unlink(sys_settings_path());
+}
+
 static void test_ssh_label(void)
 {
     setenv("KINDLING_SSH_MODEFILE", P("ssh-mode"), 1);
@@ -219,6 +293,9 @@ int main(void)
         return 1;
     snprintf(sv, sizeof sv, "%s/stubs/sv", cwd);
     setenv("KINDLING_SV", sv, 1);
+    snprintf(sv, sizeof sv, "%s/stubs/hostname", cwd);
+    setenv("KINDLING_HOSTNAME_CMD", sv, 1);
+    snprintf(sv, sizeof sv, "%s/stubs/sv", cwd);
     setenv("KL_STUB_LOG", P("log"), 1);
     setenv("KINDLING_STATUS", P("status"), 1);
     setenv("KINDLING_FRONTLIGHT", P("frontlight"), 1);
@@ -232,6 +309,8 @@ int main(void)
     RUN(test_services);
     RUN(test_info);
     RUN(test_ssh_label);
+    RUN(test_devname_cases);
+    RUN(test_devname);
     RUN(test_boot_flag);
     RUN(test_fl_hit);
     nftw(tmp, rm_cb, 16, FTW_DEPTH | FTW_PHYS);

@@ -3,6 +3,7 @@
 #include "system.h"
 #include "exec.h"
 #include "paths.h"
+#include "setconf.h"
 #include "util.h"
 
 #include <arpa/inet.h>
@@ -136,6 +137,39 @@ int sys_service_set(const char *name, int up)
     kl_snprintf(svc, sizeof svc, "%s/%s", kl_env("KINDLING_SV_DIR", "/etc/sv"), name);
     const char *argv[] = {kl_env("KINDLING_SV", "sv"), up ? "up" : "down", svc, NULL};
     return kl_run(argv, NULL, 0, SV_TIMEOUT_MS) == 0 ? 0 : -1;
+}
+
+void sys_devname_get(char *out, size_t n)
+{
+    char raw[256], path[PATH_MAX];
+    /* Like kindling-setting: a value with characters outside its safe set
+     * (a hand-edited 'My Kindle') counts as missing, so both sides agree. */
+    static const char safe[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.,:+<>/-";
+    if (kl_setting_get("KINDLING_DEVICE_NAME", raw, sizeof raw) < 0 || !raw[0] ||
+        raw[strspn(raw, safe)]) {
+        if (kl_read_file(kl_sys_path(path, sizeof path, "/etc/hostname"), raw, sizeof raw) < 0)
+            raw[0] = '\0';
+        raw[strcspn(raw, "\r\n")] = '\0';
+    }
+    kl_devname_sanitise(raw, out, n);
+}
+
+int sys_devname_set(const char *raw, char *out, size_t n)
+{
+    kl_devname_sanitise(raw, out, n);
+    if (kl_setting_set("KINDLING_DEVICE_NAME", out, KL_VAL_WORD) < 0)
+        return -1;
+    const char *hn[] = {kl_env("KINDLING_HOSTNAME_CMD", "hostname"), out, NULL};
+    if (kl_run(hn, NULL, 0, SV_TIMEOUT_MS) != 0)
+        fprintf(stderr, "kindling-launcher: hostname %s failed\n", out);
+    if (kl_setting_bool("KINDLING_AIRPLANE", 0))
+        return 0; /* udhcpc is down; it sends $(hostname) when it starts again */
+    char svc[PATH_MAX];
+    kl_snprintf(svc, sizeof svc, "%s/udhcpc", kl_env("KINDLING_SV_DIR", "/etc/sv"));
+    const char *argv[] = {kl_env("KINDLING_SV", "sv"), "restart", svc, NULL};
+    if (kl_run(argv, NULL, 0, SV_TIMEOUT_MS) != 0)
+        fprintf(stderr, "kindling-launcher: sv restart udhcpc failed\n");
+    return 0;
 }
 
 int sys_ifaddr(const char *iface, char *buf, size_t n)

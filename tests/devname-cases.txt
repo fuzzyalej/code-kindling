@@ -1,0 +1,27 @@
+# Device name sanitising cases, shared by tests/launcher/test_system.c
+# (kl_devname_sanitise) and tests/scripts/net-services.sh (kindling-devname -s).
+# One case per line: input<TAB>expected. Lines starting with # are comments.
+# An input can't contain a tab or a newline.
+kindling	kindling
+My Kindle	my-kindle
+Sam's Kindle PW2	sams-kindle-pw2
+__Hello__World__	hello-world
+  a  b  	a-b
+a--b	a-b
+a - _ b	a-b
+-a-	a
+a-!-b	a-b
+MiXeD_Case 123	mixed-case-123
+kindle.local	kindlelocal
+$(reboot)	reboot
+a;b|c&d	abcd
+Åse's Kindle	ses-kindle
+	kindling
+---	kindling
+!!!	kindling
+ÆØÅ	kindling
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx y	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-y	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+0123	0123

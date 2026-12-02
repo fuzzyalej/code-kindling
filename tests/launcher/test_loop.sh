@@ -138,6 +138,7 @@ env KINDLING_DEBUG=1 KINDLING_STORAGE="$S" KINDLING_FONT="$HERE/../fonts/DejaVuS
 	KINDLING_EVENTS="$T/events" KINDLING_ACTIVITY="$T/activity" \
 	KINDLING_READER="$T/reader" KINDLING_STATUS="$T/status" KINDLING_FRONTLIGHT="$T/fl" \
 	KINDLING_WPA_CLI="$HERE/stubs/wpa_cli" KINDLING_SV="$HERE/stubs/sv" \
+	KINDLING_HOSTNAME_CMD="$HERE/stubs/hostname" \
 	KINDLING_WPA_CONF="$T/wpa.conf" KINDLING_SYSROOT="$T/sys" KINDLING_BOOTGOOD_MS=1500 \
 	KL_STUB_LOG="$T/stub.log" KINDLING_USBINET="$HERE/stubs/kindling-usbinet" \
 	KINDLING_AIRPLANE_CMD="$HERE/stubs/kindling-airplane" KINDLING_PING="$HERE/stubs/ping" \

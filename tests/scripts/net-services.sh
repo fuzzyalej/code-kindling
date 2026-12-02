@@ -8,7 +8,11 @@
 #                                     KINDLING_AIRPLANE=1 keeps them down
 #   /usr/sbin/kindling-airplane on|off
 #   /usr/sbin/kindling-usbinet apply  default route + DNS over usb0 (WiFi wins)
-#   /etc/sv/usbnet/run                runs kindling-usbinet apply every pass
+#   /etc/sv/usbnet/run                runs kindling-usbinet apply every pass;
+#                                     g_ether gets the device name as iProduct
+#   /usr/sbin/kindling-devname        device name (Settings > Device): the
+#                                     cases in tests/devname-cases.txt
+#   /etc/runit/1 (# --- hostname)     hostname from the device name
 # The settings file is a sandbox file (KINDLING_SETTINGS) read through the
 # real /usr/sbin/kindling-setting; every other command is a stub that logs
 # its call to $LOG. Absolute paths in the scripts are rewritten into the
@@ -52,6 +56,7 @@ prep() {
         -e "s#/etc/dropbear#$SB/etc/dropbear#g" -e "s#/var/run/dropbear#$SB/varrun/dropbear#g" \
         -e "s#/mnt/storage#$SB/storage#g" \
         -e "s#/usr/sbin/kindling-usbinet#$SB/bin/kindling-usbinet#g" \
+        -e "s#/usr/sbin/kindling-devname#$SB/bin/kindling-devname#g" \
         "$OVL/$1" > "$SB/script"
 }
 run() { : > "$LOG"; PATH="$SB/bin:$PATH" $TEST_SH "$SB/script" "$@" > "$SB/out" 2>&1; }
@@ -199,6 +204,89 @@ prep etc/sv/usbnet/run
 run
 called "usbnet: kindling-usbinet apply on each pass" '^kindling-usbinet apply$'
 rm -f "$SB/bin/grep"
+
+echo "kindling-devname"
+# the real helper, run with the shell under test, its paths in the sandbox
+mkdir -p "$SB/etc"
+sed -e "s#/usr/sbin/kindling-setting#$SB/bin/kindling-setting#g" -e "s#/etc/hostname#$SB/etc/hostname#g" \
+    "$OVL/usr/sbin/kindling-devname" > "$SB/devname"
+printf '#!/bin/sh\nexec %s "%s" "$@"\n' "$TEST_SH" "$SB/devname" > "$SB/bin/kindling-devname"
+chmod +x "$SB/bin/kindling-devname"
+devname() { "$SB/bin/kindling-devname" "$@"; }
+TAB=$(printf '\t')
+n=0
+while IFS= read -r line; do
+    case $line in '#'* | '') continue ;; esac
+    in=${line%%"$TAB"*} want=${line#*"$TAB"}
+    got=$(devname -s "$in")
+    n=$((n + 1))
+    if [ "$got" = "$want" ]; then PASS=$((PASS + 1))
+    else bad "devname -s '$in': got '$got', expected '$want'"; fi
+done < "$ROOT/tests/devname-cases.txt"
+check "devname: all $n shared cases ran" '[ "$n" -ge 20 ]'
+rm -f "$SB/etc/hostname"
+settings KINDLING_SSH=1
+check "devname: no setting, no /etc/hostname -> kindling" '[ "$(devname)" = kindling ]'
+echo "Kindling_Image" > "$SB/etc/hostname"
+check "devname: no setting -> /etc/hostname, sanitised" '[ "$(devname)" = kindling-image ]'
+settings KINDLING_DEVICE_NAME=
+check "devname: empty setting -> /etc/hostname" '[ "$(devname)" = kindling-image ]'
+settings KINDLING_DEVICE_NAME=sams-kindle
+check "devname: the setting wins" '[ "$(devname)" = sams-kindle ]'
+settings KINDLING_DEVICE_NAME=Hand_Edited.PW2
+check "devname: a hand-edited setting is sanitised" '[ "$(devname)" = hand-editedpw2 ]'
+settings "KINDLING_DEVICE_NAME='My Kindle'" "KINDLING_X='\$(touch $SB/pwn)'"
+check "devname: a value kindling-setting refuses -> /etc/hostname" \
+    '[ "$(devname)" = kindling-image ] && [ ! -e "$SB/pwn" ]'
+
+echo "usbnet/run: g_ether names"
+settings KINDLING_DEVICE_NAME=sams-kindle
+rm -rf "$SB/sys/class/net/usb0"
+# g_ether not loaded; modprobe "creates" usb0 and logs one line per argument
+stub grep 'exit 1'
+printf '#!/bin/sh\nfor a; do echo "modprobe-arg $a"; done >> "%s"\nmkdir -p "%s"\n' \
+    "$LOG" "$SB/sys/class/net/usb0" > "$SB/bin/modprobe"
+chmod +x "$SB/bin/modprobe"
+stub sleep 'rmdir "'"$SB"'/sys/class/net/usb0" 2>/dev/null; exit 0'
+prep etc/sv/usbnet/run
+run
+called "usbnet: g_ether loaded" '^modprobe-arg g_ether$'
+called "usbnet: iManufacturer is one argument" '^modprobe-arg iManufacturer=Code Kindling$'
+called "usbnet: iProduct is the device name" '^modprobe-arg iProduct=sams-kindle$'
+called "usbnet: host MAC unchanged" '^modprobe-arg host_addr=02:4b:49:4e:44:48$'
+called "usbnet: device MAC unchanged" '^modprobe-arg dev_addr=02:4b:49:4e:44:4c$'
+# modprobe fails: insmod gets the value quoted for the kernel
+printf '#!/bin/sh\nexit 1\n' > "$SB/bin/modprobe"
+stub find 'echo /lib/modules/x/g_ether.ko'
+printf '#!/bin/sh\nfor a; do echo "insmod-arg $a"; done >> "%s"\nmkdir -p "%s"\n' \
+    "$LOG" "$SB/sys/class/net/usb0" > "$SB/bin/insmod"
+run
+called "usbnet: insmod fallback quotes iManufacturer" '^insmod-arg iManufacturer="Code Kindling"$'
+called "usbnet: insmod fallback iProduct" '^insmod-arg iProduct=sams-kindle$'
+rm -f "$SB/bin/grep" "$SB/bin/find"
+stub modprobe
+stub insmod
+
+echo "runit stage 1 (# --- hostname)"
+{
+    echo 'log() { echo "log $*" >> "'"$LOG"'"; }'
+    sed -n '/^# --- hostname/,/^# --- hostname end/p' "$OVL/etc/runit/1"
+} | sed -e "s#/usr/sbin/kindling-devname#$SB/bin/kindling-devname#g" > "$SB/stage1-hostname"
+check "stage 1 has a hostname block" 'grep -q kindling-devname "$SB/stage1-hostname"'
+settings KINDLING_DEVICE_NAME=sams-kindle
+: > "$LOG"; PATH="$SB/bin:$PATH" $TEST_SH "$SB/stage1-hostname" > "$SB/out" 2>&1
+called "stage 1 sets the hostname from the setting" '^hostname sams-kindle$'
+called "stage 1 logs the hostname" '^log hostname sams-kindle$'
+rm -f "$KINDLING_SETTINGS"
+: > "$LOG"; PATH="$SB/bin:$PATH" $TEST_SH "$SB/stage1-hostname" > "$SB/out" 2>&1
+called "stage 1: no setting -> /etc/hostname" '^hostname kindling-image$'
+check "stage 1 hostname block comes after the storage mount" \
+    '[ "$(grep -n "^# --- user storage" "$OVL/etc/runit/1" | cut -d: -f1)" -lt "$(grep -n "^# --- hostname" "$OVL/etc/runit/1" | head -n 1 | cut -d: -f1)" ]'
+check "stage 1 still sets /etc/hostname before storage" 'grep -q "^hostname -F /etc/hostname" "$OVL/etc/runit/1"'
+for f in usr/sbin/kindling-devname etc/runit/1 etc/sv/usbnet/run; do
+    check "sh -n $f" "$TEST_SH -n '$OVL/$f'"
+done
+check "kindling-devname is executable" '[ -x "$OVL/usr/sbin/kindling-devname" ]'
 
 echo "net-services: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

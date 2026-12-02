@@ -78,6 +78,8 @@ splash() {
 	log "splash already drawn by the early boot hook: updating it in place"
 splash &
 
+# The image's name until storage is mounted; the device name replaces it
+# below (# --- hostname).
 hostname -F /etc/hostname 2>/dev/null || hostname kindling
 ifconfig lo 127.0.0.1 netmask 255.0.0.0 up 2>/dev/null
 
@@ -119,6 +121,19 @@ mkdir -p /mnt/us
 if is_mounted "$STORAGE" && ! is_mounted /mnt/us; then
 	mount -o bind "$STORAGE" /mnt/us
 fi
+
+# --- hostname ------------------------------------------------------------------
+# The device name (Settings > Device: KINDLING_DEVICE_NAME in settings.conf, on
+# storage so it survives image updates), sanitised by kindling-devname, which
+# falls back to /etc/hostname and then "kindling". Set here, after the storage
+# mount: on a direct boot storage is not mounted at the first `hostname`.
+# udhcpc sends $(hostname) to the WiFi router; usbnet/run gives the same name
+# to g_ether as the USB product string.
+if [ -x /usr/sbin/kindling-devname ]; then
+	name=$(/usr/sbin/kindling-devname 2>/dev/null)
+	[ -n "$name" ] && hostname "$name" 2>/dev/null && log "hostname $name"
+fi
+# --- hostname end
 
 # --- clock ---------------------------------------------------------------------
 # The RTC (max77696, /dev/rtc0) is kept in UTC (kindling-ntp-sync writes it

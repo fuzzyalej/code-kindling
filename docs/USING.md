@@ -92,12 +92,20 @@ the same thing.
 | **Network** | WiFi; SSH on/off; Internet over USB; Airplane mode |
 | **Display** | Frontlight; Sleep screen (Graffiti / Book cover / Blank) |
 | **Reading** | Default text size and typeface (with a sample); Full refresh every 1, 3, 6, 10, 20 pages or Never. Applies to the next book opened |
-| **Device** | Battery details; Time zone; Network time on/off; Sync now; Sleep after (5, 10, 30 min, Never) |
+| **Device** | Battery details; Time zone; Network time on/off; Sync now; Sleep after (5, 10, 30 min, Never); Device name (below) |
 | **Owner** | Name, phone, email for the sleep screen |
 | **System** | Install update; Run a script; Logs; System information; Credits; USB file transfer |
 
 At the bottom: **Reboot** and **Boot to stock Kindle**. Every choice is saved
 in `kindling/settings.conf` and survives reboots and updates.
+
+**Device name** (Settings → Device) is what the Kindle is called on your
+networks: its hostname, the name your WiFi router lists, and the product name
+your computer shows for the USB connection (made by "Code Kindling"). It is
+kept to lowercase letters, digits and `-` (up to 63; "Sam's Kindle" becomes
+`sams-kindle`; nothing left means `kindling`), and saved that way. WiFi uses
+the new name at once (the DHCP lease is renewed); the USB name changes after
+the next restart.
 
 ### WiFi
 

@@ -1,0 +1,36 @@
+#!/bin/sh
+# kindling-devname [-s RAW] — print the device name (Settings > Device >
+# Device name): the hostname, the name the WiFi router sees (udhcpc sends
+# $(hostname)) and the USB product string (usbnet/run, g_ether iProduct).
+#
+#   kindling-devname         KINDLING_DEVICE_NAME from settings.conf (read with
+#                            /usr/sbin/kindling-setting), else the first line
+#                            of /etc/hostname, else "kindling"; sanitised
+#   kindling-devname -s RAW  RAW sanitised
+#
+# Sanitising (the same rule as kl_devname_sanitise in the launcher's util.c;
+# the shared cases are tests/devname-cases.txt): lowercase; spaces and
+# underscores -> '-'; anything not [a-z0-9-] dropped (bytewise, so UTF-8
+# letters vanish); repeated '-' collapsed; leading/trailing '-' trimmed; at
+# most 63 bytes (trailing '-' trimmed again after the cut); empty -> kindling.
+# Always prints one name and exits 0.
+LC_ALL=C
+export LC_ALL
+
+sanitise() {
+	n=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr ' _' '--' | tr -cd 'a-z0-9-' |
+		sed -e 's/--*/-/g' -e 's/^-//' -e 's/-$//' | cut -c1-63 | sed -e 's/-$//')
+	printf '%s\n' "${n:-kindling}"
+}
+
+if [ "${1-}" = -s ]; then
+	sanitise "${2-}"
+	exit 0
+fi
+
+raw=$(/usr/sbin/kindling-setting KINDLING_DEVICE_NAME "")
+if [ -z "$raw" ] && [ -r /etc/hostname ]; then
+	raw=$(head -n 1 /etc/hostname)
+fi
+sanitise "$raw"
+exit 0

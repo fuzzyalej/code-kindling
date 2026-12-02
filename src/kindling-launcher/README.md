@@ -38,7 +38,7 @@ Tests live in `tests/launcher/`:
 | `test_wpa` | SHA-1, HMAC-SHA1, PBKDF2 (RFC 6070, IEEE 802.11i), SSID/PSK escaping, network blocks, conf de-duplication, wifi.txt parser, wpa_cli output parsers, cross-check against the host's `wpa_passphrase` |
 | `test_wifi` | `kl_run()` (no shell, output capture, timeout, exec failure); wpa_cli command sequences and the full wifi.txt import, using the stubs in `stubs/` |
 | `test_fsops` | path confinement (`..`, symlink escapes, protected `kindling/`), listing, New Folder naming, recursive delete |
-| `test_system` | frontlight sources and priority, settings.conf + powerd restart, `sv` status/up/down, system info, boot flag, frontlight hit testing |
+| `test_system` | frontlight sources and priority, settings.conf + powerd restart, `sv` status/up/down, system info, boot flag, frontlight hit testing, device name (the `tests/devname-cases.txt` table, fallbacks, hostname + udhcpc restart, Airplane mode) |
 | `test_covercache` | the `kindling/covers/index` text format (parse, bad lines, wrong header, atomic save, find/put/rename/remove), PGM parsing and area-average gray scaling |
 | `test_covers` | the cover scheduler with a fake helper: queue and preference, index matching by path+size+mtime, one helper at a time, 60 s timeout, helper exit 1/127 not stored, crash/timeout/exit 2 stored as `n`, pause/resume, prune rules (skipped on a truncated scan, an empty list or an unreadable `documents/`), `covers_forget` and shared keys, `hold_sort`, the read-recency order (`.pos`, `covers_opened`) |
 | `test_setconf` | settings.conf value kinds (quoting, validation), the file helpers, the `kl_setting_*` wrappers |
@@ -187,6 +187,7 @@ there.
 | `KINDLING_RELEASE` | `/etc/kindling-release` | version shown in Settings and `--version` (`git:` line), else the compile-time `KINDLING_VERSION` |
 | `KINDLING_WPA_CLI` / `KINDLING_WPA_CTRL` / `KINDLING_WIFI_IFACE` | `wpa_cli` / `/var/run/wpa_supplicant` / `wlan0` | |
 | `KINDLING_SV` / `KINDLING_SV_DIR` | `sv` / `/etc/sv` | runit control |
+| `KINDLING_HOSTNAME_CMD` | `hostname` | applies a new device name (Settings → Device) |
 | `KINDLING_TOUCH_RANGE` | unset | `minx,maxx,miny,maxy` raw touch range override (calibration aid) |
 | `KINDLING_DEBUG` | unset | log every gesture |
 | `KINDLE_TOUCH_DEV`, `KINDLE_FB_DEV`, `KINDLE_TOUCH_SWAP_XY`/`INVERT_X`/`INVERT_Y` | | libkindle-eink (see its header) |
@@ -341,6 +342,7 @@ a book, so a change applies to the next book opened.
 | Network time | On / Off | writes `KINDLING_NTP=1/0`, then `sv up/down /etc/sv/ntp` |
 | Sync now | `Last synced 14:02` / `3 Dec` / `Never synced` | `$KINDLING_NTP_SYNC` (`/usr/sbin/kindling-ntp-sync`, 40 s) → "Clock set" or "Couldn't reach the time server (needs WiFi or internet over USB)" |
 | Sleep after | `10 min` | cycles 5 min → 10 min → 30 min → Never |
+| Device name | `kindling` › | text entry → sanitised (`kl_devname_sanitise`) → `KINDLING_DEVICE_NAME=<name>`, then `$KINDLING_HOSTNAME_CMD NAME` (`hostname`) and, unless Airplane mode is on, `sv restart /etc/sv/udhcpc`; "Saved as …; the USB name updates after restart" |
 
 Summary: battery, clock and zone, `82% · 14:05 CET`.
 
@@ -351,6 +353,18 @@ Cycles, Health (`charge_full / charge_full_design`, only when 10–120 %), from
 left out. The PW2's max77696 driver does not use the sysfs ABI units: it
 reports mV, mA and °F (and a junk `charge_full_design`, so no Health row);
 `kl_battery_rows` tells the two apart by magnitude.
+
+**Device name.** One name for the hostname, the DHCP hostname udhcpc sends
+to the WiFi router (`-x hostname:$(hostname)`) and the USB product string
+(g_ether `iProduct`, manufacturer `Code Kindling`). The rule, shared with
+`/usr/sbin/kindling-devname -s` (cases in `tests/devname-cases.txt`):
+lowercase; spaces and `_` → `-`; anything not `[a-z0-9-]` dropped; `-` runs
+collapsed and trimmed; at most 63 bytes; empty → `kindling`. The row shows
+`sys_devname_get`: the setting (if `kindling-setting` would accept it), else
+`/etc/hostname`, else `kindling`, the same fallbacks as the helper. runit
+stage 1 sets the hostname from `kindling-devname` after mounting storage;
+g_ether is never reloaded, so the USB name changes after a restart. Log line:
+`settings: device: name <name>`.
 
 **Clock in the image.** Time zones are POSIX TZ rules (no zoneinfo in the
 image); cities that share a zone use equivalent spellings (Paris
@@ -704,6 +718,12 @@ Build with the cross toolchain, deploy, and check each item:
   `/tmp/kindling-frontlight` updates.
 - [ ] **Sleep after.** Cycle it and check that `settings.conf` updates and
   that, unplugged, the device suspends after that time.
+- [ ] **Device name.** Settings → Device → Device name: enter "Sam's Kindle";
+  the row shows `sams-kindle`, `settings.conf` has
+  `KINDLING_DEVICE_NAME=sams-kindle`, `hostname` prints it and the router's
+  client list shows it after the DHCP renewal. After a reboot the hostname
+  is still `sams-kindle` and the computer's USB device list shows product
+  `sams-kindle`, manufacturer `Code Kindling` (`lsusb -v`, `dmesg`).
 - [ ] **SSH.** Toggle off, and new SSH connections are refused. Toggle on,
   and they work again.
 - [ ] **System information.** It shows the correct usb0/wlan0 IPs, free

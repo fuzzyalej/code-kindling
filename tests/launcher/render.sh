@@ -107,6 +107,7 @@ done
 env KINDLING_STORAGE="$S" KINDLING_SYSROOT="$SYS" KINDLING_STATUS="$T/status" \
 	KINDLING_FRONTLIGHT="$T/frontlight" KINDLING_FONT="$FONT" \
 	KINDLING_WPA_CLI="$HERE/stubs/wpa_cli" KINDLING_SV="$HERE/stubs/sv" \
+	KINDLING_HOSTNAME_CMD="$HERE/stubs/hostname" \
 	KINDLING_WPA_CONF="$T/wpa_supplicant.conf" KINDLING_READER="$T/no-reader" \
 	"$BIN" --render-screens "$OUT"
 

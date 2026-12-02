@@ -92,7 +92,7 @@ Enabled in `board/kindle/pw2/post-build.sh`:
 | `kindling-launcher` | the UI: Home, Organize, Settings; starts the reader |
 | `kindling-powerd` | battery, charger, frontlight, sleep and wake |
 | `dropbear` | SSH/SFTP (off if `KINDLING_SSH=0`) |
-| `usbnet` | `g_ether`: `usb0` = 192.168.15.244; internet over USB if enabled |
+| `usbnet` | `g_ether`: `usb0` = 192.168.15.244, USB name = the device name (read at boot); internet over USB if enabled |
 | `wpa_supplicant`, `wpa_actions`, `udhcpc` | WiFi; DHCP only while associated |
 | `ntp` | network time (hourly, if `KINDLING_NTP=1`), then writes the RTC |
 | `syslogd`, `klogd` | system log in a RAM ring buffer (`logread`) |
@@ -184,7 +184,9 @@ positions follow a book when it is renamed or moved.
   `KEY=value` per line, values validated (text values single-quoted).
   Keys: `KINDLING_IDLE_TIMEOUT`, `KINDLING_SSH`, `KINDLING_USB_INET`,
   `KINDLING_AIRPLANE`, `KINDLING_NTP`, `KINDLING_TZ`,
-  `KINDLING_SLEEP_SCREEN`, `KINDLING_OWNER_NAME`, `_PHONE`, `_EMAIL`.
+  `KINDLING_SLEEP_SCREEN`, `KINDLING_OWNER_NAME`, `_PHONE`, `_EMAIL`,
+  `KINDLING_DEVICE_NAME` (sanitised; `/usr/sbin/kindling-devname` prints the
+  effective name for runit stage 1's hostname and usbnet's g_ether `iProduct`).
 - Run scripts never source the file: they read one value with
   `/usr/sbin/kindling-setting NAME [DEFAULT]`, which only prints safe
   characters. A service that is switched off is kept down by its own run

@@ -128,6 +128,14 @@ long kl_sleep_next(long seconds);
 /* "5 min", "10 min", "30 min", "Never", "N s". */
 void kl_sleep_label(long seconds, char *buf, size_t n);
 
+/* Device name (Settings > Device, KINDLING_DEVICE_NAME): the same rule as
+ * /usr/sbin/kindling-devname -s (shared cases: tests/devname-cases.txt).
+ * Lowercase; ' ' and '_' -> '-'; bytes not [a-z0-9-] dropped; '-' runs
+ * collapsed; no leading/trailing '-'; at most 63 bytes (and n - 1); empty ->
+ * "kindling". out must hold KL_DEVNAME_MAX bytes for a full-length name. */
+#define KL_DEVNAME_MAX 64
+void kl_devname_sanitise(const char *raw, char *out, size_t n);
+
 /* ---- book identity, ordering, search, cover metadata --------------------- */
 
 #define KL_COVER_W 150 /* cover PGM written by kindling-reader --cover */

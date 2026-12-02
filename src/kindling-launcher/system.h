@@ -45,6 +45,19 @@ int sys_sleep_timeout_set(long seconds);
 int sys_service_status(const char *name);
 int sys_service_set(const char *name, int up); /* sv up|down; 0 / -1 */
 
+/* ---- device name (Settings > Device) ---- */
+/* The effective name, as /usr/sbin/kindling-devname prints it:
+ * KINDLING_DEVICE_NAME, else the first line of $KINDLING_SYSROOT/etc/hostname,
+ * else "kindling"; always sanitised (kl_devname_sanitise). */
+void sys_devname_get(char *out, size_t n);
+/* Sanitise raw into out and save it as KINDLING_DEVICE_NAME (WORD), then
+ * apply it: `hostname NAME` ($KINDLING_HOSTNAME_CMD) and, unless Airplane
+ * mode is on, `sv restart /etc/sv/udhcpc` so the next DHCP request carries
+ * the new name (udhcpc -x hostname:$(hostname)). The USB product string
+ * (g_ether iProduct) is set at boot only. 0 / -1 (not saved, errno); a
+ * failure to apply is only logged. */
+int sys_devname_set(const char *raw, char *out, size_t n);
+
 /* SSH row label for the dropbear state `ssh` (sys_service_status): when
  * running, the login mode the dropbear run script recorded in
  * $KINDLING_SSH_MODEFILE (/run/kindling/ssh-mode: "key" = key-only, port

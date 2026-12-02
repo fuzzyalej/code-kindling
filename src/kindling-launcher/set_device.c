@@ -6,6 +6,7 @@
  *   Network time                            On        toggle: KINDLING_NTP, sv up|down ntp
  *   Sync now               Last synced 14:02         runs $KINDLING_NTP_SYNC
  *   Sleep after                         10 min        cycles 5/10/30 min/never
+ *   Device name                       kindling   >    text entry: KINDLING_DEVICE_NAME
  *
  * The battery page lists kl_battery_rows() of the max77696 sysfs node
  * ($KINDLING_SYSROOT/sys/class/power_supply/max77696-battery) like System
@@ -15,6 +16,15 @@
  * (setenv + tzset; the reader inherits it); runit stage 2 passes it to every
  * service from the next boot on. The launcher sets nothing at startup: TZ
  * comes from stage 2.
+ *
+ * Device name: the text entry's text is sanitised (kl_devname_sanitise, the
+ * rule of /usr/sbin/kindling-devname: lowercase, [a-z0-9-], <= 63, empty ->
+ * kindling) and saved that way, so the row shows what is used. It is the
+ * hostname, the name udhcpc sends to the WiFi router and the USB product
+ * string. sys_devname_set applies the first two at once (`hostname NAME`,
+ * `sv restart udhcpc` unless Airplane mode is on); runit stage 1 sets the
+ * hostname at boot and usbnet/run passes iProduct to g_ether, which is
+ * never reloaded, so the USB name changes after a restart.
  */
 #define _GNU_SOURCE
 #include "clock.h"
@@ -32,7 +42,7 @@
 
 #define BATT_SYS "/sys/class/power_supply/max77696-battery"
 
-enum { ROW_BATTERY = 0, ROW_TZ, ROW_NTP, ROW_SYNC, ROW_SLEEP, ROW_COUNT };
+enum { ROW_BATTERY = 0, ROW_TZ, ROW_NTP, ROW_SYNC, ROW_SLEEP, ROW_NAME, ROW_COUNT };
 
 #define SYNC_TIMEOUT_MS 40000
 #define SYNC_FAIL_MSG "Couldn't reach the time server (needs WiFi or internet over USB)."
@@ -41,6 +51,7 @@ typedef struct {
     long sleep;     /* seconds, 0 = never */
     int ntp;        /* KINDLING_NTP */
     int in_battery; /* the battery page is open */
+    char name[KL_DEVNAME_MAX]; /* effective device name (sys_devname_get) */
 } dev_t_;
 
 static void dev_summary(void *p, char *buf, size_t n)
@@ -66,6 +77,7 @@ static void dev_enter(void *p)
     s->sleep = sys_sleep_timeout_get();
     s->ntp = kl_setting_bool("KINDLING_NTP", 1);
     s->in_battery = 0;
+    sys_devname_get(s->name, sizeof s->name);
 }
 
 /* ---- battery page ---- */
@@ -160,6 +172,7 @@ static void dev_draw(void *p, kl_ui_t *ui)
     draw_ntp_row(s, ui, kl_list_row(&l, ROW_NTP));
     draw_sync_row(ui, kl_list_row(&l, ROW_SYNC));
     draw_sleep_row(s, ui, kl_list_row(&l, ROW_SLEEP));
+    set_row(ui, kl_list_row(&l, ROW_NAME), "Device name", s->name, 1, 1);
 }
 
 static void save_failed(kl_ui_t *ui, const char *title)
@@ -245,6 +258,31 @@ static kl_action_t tap_sync(kl_ui_t *ui, kindle_rect_t rr)
     return set_act(KL_ACT_REDRAW);
 }
 
+static const char *name_validate(const char *text, void *ctx)
+{
+    (void)ctx;
+    return kl_conf_value_ok(text, KL_VAL_TEXT) ? NULL : "Up to 63 letters, digits or -";
+}
+
+static kl_action_t tap_name(dev_t_ *s, kl_ui_t *ui)
+{
+    fprintf(stderr, "kindling-launcher: settings: device: name\n");
+    char in[256], name[KL_DEVNAME_MAX];
+    if (ui_text_entry(ui, "Device name", s->name, name_validate, NULL, in, sizeof in) != 1)
+        return set_act(KL_ACT_REDRAW);
+    if (sys_devname_set(in, name, sizeof name) < 0) {
+        save_failed(ui, "Device name");
+        return set_act(KL_ACT_REDRAW);
+    }
+    kl_strlcpy(s->name, name, sizeof s->name);
+    fprintf(stderr, "kindling-launcher: settings: device: name %s\n", name);
+    char m[160];
+    snprintf(m, sizeof m, "Saved as \"%s\". WiFi uses it now; the USB name updates after restart.",
+             name);
+    ui_message(ui, "Device name", m, 6000);
+    return set_act(KL_ACT_REDRAW);
+}
+
 static kl_action_t dev_handle(void *p, kl_ui_t *ui, const kindle_event_t *ev)
 {
     dev_t_ *s = p;
@@ -282,6 +320,9 @@ static kl_action_t dev_handle(void *p, kl_ui_t *ui, const kindle_event_t *ev)
         return tap_sync(ui, rr);
     case ROW_SLEEP:
         return tap_sleep(s, ui, rr);
+    case ROW_NAME:
+        ui_flash(ui, rr);
+        return tap_name(s, ui);
     }
     return set_act(KL_ACT_NONE);
 }
@@ -290,6 +331,7 @@ static void dev_render(void *p, kl_ui_t *ui, kl_shot_fn shot, void *ctx)
 {
     dev_t_ *s = p;
     s->in_battery = 0;
+    sys_devname_get(s->name, sizeof s->name);
     dev_draw(s, ui);
     shot(ui, "settings-device", ctx);
     ui_pick(ui, "Time zone", tz_items(), kl_tz_count() > 64 ? 64 : kl_tz_count(),
