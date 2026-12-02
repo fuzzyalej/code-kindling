@@ -14,9 +14,10 @@ contract), and the `README.md` of each program under `src/`.
  ├─ p3  device variables        never touched
  └─ p4  user storage (FAT32)    /mnt/us on stock, /mnt/storage in Code Kindling
         ├─ emergency.sh         the boot switcher (run by the jailbreak at boot)
-        ├─ documents/           your books; each folder in it is a shelf
+        ├─ documents/           mount point of kindling/documents.img (your books; each folder is a shelf)
         └─ kindling/
             ├─ rootfs.ext3      Code Kindling: one ext3 image, loop-mounted
+            ├─ documents.img    the books: FAT32 image, label KINDLING, loop-mounted on documents/
             ├─ boot.flag        present = boot Code Kindling
             └─ ...              settings, logs, caches (see "Storage" below)
 ```
@@ -92,7 +93,7 @@ Enabled in `board/kindle/pw2/post-build.sh`:
 | `kindling-launcher` | the UI: Home, Organize, Settings; starts the reader |
 | `kindling-powerd` | battery, charger, frontlight, sleep and wake |
 | `dropbear` | SSH/SFTP (off if `KINDLING_SSH=0`) |
-| `usbnet` | `g_ether`: `usb0` = 192.168.15.244, USB name = the device name (read at boot); internet over USB if enabled |
+| `usb` | the USB port, after `KINDLING_USB_MODE`: Network = `g_ether` (`usb0` = 192.168.15.244, USB name = the device name; internet over USB if enabled), Files = `g_file_storage` with no medium, Nothing = no gadget |
 | `wpa_supplicant`, `wpa_actions`, `udhcpc` | WiFi; DHCP only while associated |
 | `ntp` | network time (hourly, if `KINDLING_NTP=1`), then writes the RTC |
 | `syslogd`, `klogd` | system log in a RAM ring buffer (`logread`) |
@@ -159,6 +160,8 @@ replaces the whole image. `<storage>` is `/mnt/storage` in Code Kindling
 | `boot.flag`, `boot.flag.disabled` | boot Code Kindling / disabled by the 3-strike guard |
 | `boot.attempts`, `update.trial` | boot-loop guard and update trial markers |
 | `usb-escape.disabled` | boot Code Kindling even with a cable plugged in |
+| `documents.img` | the books: a FAT32 image (label `KINDLING`) loop-mounted over `<storage>/documents` by `kindling-docimg` |
+| `documents.migrated` | marker: the one-time move of `documents/` into the image is done |
 | `stock-backup.img` | the stock p1 backup |
 | `settings.conf` | launcher/powerd/service settings (`KEY=value`) |
 | `reader/` | reader settings (`settings.conf`: `SIZE`, `FACE`, `FULL_EVERY`), positions (`<key>.pos`), page-count caches |
@@ -182,11 +185,12 @@ positions follow a book when it is renamed or moved.
 
 - `kindling/settings.conf` is written only by the launcher, one
   `KEY=value` per line, values validated (text values single-quoted).
-  Keys: `KINDLING_IDLE_TIMEOUT`, `KINDLING_SSH`, `KINDLING_USB_INET`,
+  Keys: `KINDLING_IDLE_TIMEOUT`, `KINDLING_SSH`, `KINDLING_USB_MODE`
+  (`network` default, `files`, `none`), `KINDLING_USB_INET`,
   `KINDLING_AIRPLANE`, `KINDLING_NTP`, `KINDLING_TZ`,
   `KINDLING_SLEEP_SCREEN`, `KINDLING_OWNER_NAME`, `_PHONE`, `_EMAIL`,
   `KINDLING_DEVICE_NAME` (sanitised; `/usr/sbin/kindling-devname` prints the
-  effective name for runit stage 1's hostname and usbnet's g_ether `iProduct`).
+  effective name for runit stage 1's hostname and the usb service's g_ether `iProduct`).
 - Run scripts never source the file: they read one value with
   `/usr/sbin/kindling-setting NAME [DEFAULT]`, which only prints safe
   characters. A service that is switched off is kept down by its own run
@@ -196,6 +200,49 @@ positions follow a book when it is renamed or moved.
 - Not persisted: the root password (it lives in the image; use
   `authorized_keys`) and anything else written under `/etc`, `/root` or
   `/var` in the image.
+
+## Books image and USB drive
+
+`kindling-docimg boot` (run by the launcher's service before the launcher)
+keeps the books in `kindling/documents.img`:
+
+- **First boot after the update:** no `documents.migrated` and no image: it
+  makes the image (free space minus twice `rootfs.ext3` and 64 MB, at most
+  4 GiB), copies `documents/` in, checks every file size, then deletes the
+  originals and writes the marker. Not enough room: the books stay a plain
+  folder.
+- **Every boot:** `fsck.vfat -a`, mount on a staging dir, move in the files
+  left in the real `documents/` (added under stock): identical ones are just
+  deleted, a name clash keeps both as `name (2).ext`; then mount over
+  `documents/`. A broken image leaves the folder in use.
+
+In Files mode the `usb` service loads `g_file_storage` with no medium and
+checks the link every 2 s (computer, charger or none). A computer connecting
+closes the reader (SIGTERM) and the launcher runs `kindling-usbfiles attach`:
+`kindling-docimg umount` (never lazy; busy = refused), then the image path
+goes into the gadget's LUN file. `detach` (launcher Stop, the computer
+ejecting, the cable going) empties the LUN file and runs `kindling-docimg
+mount`. The launcher then rescans the library. A Linux eject empties the LUN
+file itself; macOS leaves it set, so the service also reads the image's FAT32
+clean bit (`kindling-usbfiles hostclean`): dirty (mounted) then clean again
+during one attach counts as an eject. Stop is refused while the bit is dirty
+(macOS doesn't lock the medium, so it would be an unsafe removal); the
+service's own detaches use `detach --force`. Attach, detach (with its
+reason) and refusals are in `logread` (tags `kindling-usbfiles`,
+`kindling-usb`).
+
+Runtime state, all under `/run`:
+
+| File | What |
+|---|---|
+| `/run/kindling-docimg` | `state=mounted\|folder\|unavailable`, `reason=`, `size_mb=`, `free_mb=`, `imported=`, `loop=` (written by `kindling-docimg`) |
+| `/run/kindling-usb` | `mode=`, `link=host\|charger\|none\|unknown`, `medium=none\|attached` (written by the usb service) |
+| `/run/kindling-nosuspend` | exists while the drive is attached; `kindling-powerd` doesn't suspend (a suspend makes the computer lose the drive) |
+
+When `/run/kindling-usb` changes, the usb service writes the line `usb` to
+the events FIFO (`/run/kindling-events`) and the launcher re-reads it.
+Details: [src/kindling-launcher/README.md](../src/kindling-launcher/README.md),
+[src/kindling-powerd/README.md](../src/kindling-powerd/README.md).
 
 ## E-ink refresh
 
@@ -225,7 +272,13 @@ next boot, emergency.sh:
    image fails e2fsck/mount/pre-flight → .bad, .old restored, stock boots once
    boots but never reaches "boot good" → next boot restores .old
    "boot good" → update.trial and boot.attempts deleted: update kept
+                 → rootfs.ext3.old deleted if free space < rootfs.ext3 + 64 MB
 ```
+
+A `rootfs.ext3.old` is only a rollback target while `update.trial` exists.
+After that it is a manual way back, and it goes when the storage (which also
+holds `documents.img`) would be too full for the next update. `deploy.sh`
+deletes it too when the upload would not fit (image + 16 MiB).
 
 The running image is never written. `deploy.sh` and Install update also
 replace `/mnt/us/emergency.sh` when a new one comes with the update, after a

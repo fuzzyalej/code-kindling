@@ -228,14 +228,14 @@ reboot) before installing, and the design does not depend on them blindly:
 | system (udevd), syslog, console, cron, recevent, network (done) | running | running |
 | fsp (FUSE for /mnt/us), g_file_storage module | running / loaded | running / loaded |
 | dbus, lipcd, devcap, demd, perfd, dynconfig, deviced, phd, usbnetd, stackdumpd, testd, ... | **still running** (not in the stop list) | never started |
-| NiLuJe USBNetwork's `usbnet-preinit` / `usbnet` (`starting` / `started volumd`) | ran at boot; stopped with volumd | never started (Code Kindling has its own `usbnet` service); in stock outcomes they run as before |
+| NiLuJe USBNetwork's `usbnet-preinit` / `usbnet` (`starting` / `started volumd`) | ran at boot; stopped with volumd | never started (Code Kindling has its own `usb` service); in stock outcomes they run as before |
 | 18 stopped jobs (framework ... mesquite) | started, then stopped | never started |
 | ath6kl (WiFi) | loaded by wifid | not loaded; Code Kindling's wpa_supplicant service runs `modprobe ath6kl_sdio` itself |
 | cpu0 governor | `ondemand` (home_wait) | stock leaves it at `performance` → **emergency.sh sets `ondemand` 20 s after stage 1** (`early_governor`) |
 
 The firewall (network.conf, `started system`) and the hostname are set before
 the gate, so Code Kindling's SSH-over-WiFi rules (RECOVERY.md) behave the
-same. Code Kindling's `usbnet` service already unloads `g_file_storage`
+same. Code Kindling's `usb` service already unloads `g_file_storage`
 before loading `g_ether`.
 
 ## The p1 file: `board/kindle/pw2/stock-addons/kindling-early.conf`

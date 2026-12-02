@@ -1,4 +1,0 @@
-#!/bin/sh
-# Leave g_ether loaded (unloading it can interrupt charging); just down it.
-ifconfig usb0 down 2>/dev/null
-exit 0

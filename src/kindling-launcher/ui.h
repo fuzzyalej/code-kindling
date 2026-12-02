@@ -29,6 +29,7 @@ typedef enum {
     KL_IN_TICK,      /* minute boundary: update the clock */
     KL_IN_WAKE,      /* resumed from suspend (or display needs a full redraw) */
     KL_IN_COVERS,    /* background covers changed (only while ui->want_covers) */
+    KL_IN_USB,       /* the events FIFO said "usb" (only while ui->want_usb) */
 } kl_in_t;
 
 typedef struct kl_ui kl_ui_t;
@@ -45,6 +46,7 @@ struct kl_ui {
      * Handles suspend (draws the sleep screen) internally. */
     kl_in_t (*wait)(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms);
     int want_covers; /* set by the main loop around its wait: KL_IN_COVERS wanted */
+    int want_usb;    /* the main loop and the Connected screen: KL_IN_USB wanted */
     /* Around sys_reboot (main.c; may be NULL): failed = 0 before it (stop
      * background work), 1 if it returned (undo that). */
     void (*reboot)(kl_ui_t *ui, int failed);
@@ -184,6 +186,7 @@ typedef enum {
     HOME_ACTION_NEXT_PAGE, /* page advanced: redraw */
     HOME_ACTION_PREV_PAGE, /* page went back: redraw */
     HOME_ACTION_REFRESH,   /* tab, tab page or search changed: redraw */
+    HOME_ACTION_USB_CONNECT, /* the "Connect to computer" button: usbfiles_screen */
 } home_action_type_t;
 
 typedef struct {
@@ -205,6 +208,8 @@ typedef struct {
     char query[128];            /* "" = no search */
     kl_view_t view;             /* filtered book indices */
     int page;
+    int usb_button;             /* set by main.c (kl_usb_wants_button): a
+                                 * "Connect to computer" button above the pager */
 } home_t;
 
 void home_init(home_t *h, kl_covers_t *covers);

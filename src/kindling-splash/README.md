@@ -37,7 +37,8 @@ boot gets through its steps.
 | 4 | `e2fsck` | `e2fsck` | emergency.sh | `clean` (rc 0), `fixed` (rc 1-3), `skipped` (no e2fsck) |
 | 5 | `amazon` | `amazon stack` | emergency.sh | `gone`: gate job stopped (early) / services stopped (bridge) |
 | 6 | `runit` | `runit stage 1` | /etc/runit/1 | its last line |
-| 7 | `launcher` | `launcher` | /etc/sv/kindling-launcher/run | just before exec'ing the launcher |
+| 7 | `books` | `books` | /etc/sv/kindling-launcher/run | after `kindling-docimg boot`: its state, `mounted`, `folder` or `unavailable` (`failed`: no state) |
+| 8 | `launcher` | `launcher` | /etc/sv/kindling-launcher/run | just before exec'ing the launcher |
 
 A finished step shows its result, the first unfinished one a cursor `_`,
 the ones after it are not shown yet (it reads like a boot log). A step that
@@ -90,10 +91,10 @@ exiting; `-F FB.pgm` uses a PGM file as the framebuffer (host tests).
 * **QEMU / no framebuffer**: every call exits 1 at once; the boot does not
   notice.
 
-Then `runit ok` (DU of rows 6-7), `launcher ok` (DU of row 7), and the
-launcher's first frame: one GC16 of the home screen, drawn in memory over
-the splash (status bar, content and nav bar tile the whole screen), with no
-blank screen in between.
+Then `runit ok` (DU of rows 6-7), `books mounted` (DU of rows 7-8),
+`launcher ok` (DU of row 8), and the launcher's first frame: one GC16 of
+the home screen, drawn in memory over the splash (status bar, content and
+nav bar tile the whole screen), with no blank screen in between.
 
 ## Verified on the device (2026-11-30)
 

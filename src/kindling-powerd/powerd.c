@@ -77,6 +77,10 @@
  *                           (default 0: no idle suspend while plugged in, so
  *                           USB networking / SSH stays up; power key still
  *                           suspends)
+ *   KINDLING_NOSUSPEND      suspend guard flag   (/run/kindling-nosuspend):
+ *                           while it exists neither the power key nor the
+ *                           idle timeout suspends (the USB drive is
+ *                           attached; a suspend makes the computer lose it)
  *   KINDLING_POLL_INTERVAL  battery refresh secs (60; fractional ok)
  *   KINDLING_SUSPEND_STATE  string written to /sys/power/state ("mem")
  *   KINDLING_SUSPEND_DELAY_MS  settle time between the "suspend" event and
@@ -148,6 +152,7 @@ struct config {
 	char frontlight_ctl[PATH_MAX];
 	char events[PATH_MAX];
 	char activity[PATH_MAX];
+	char nosuspend[PATH_MAX];
 	char input_dir[PATH_MAX];
 	char power_dev[PATH_MAX];
 	char suspend_state[32];
@@ -894,6 +899,8 @@ static void load_config(void)
 		"/run/kindling-events");
 	env_str(cfg.activity, sizeof(cfg.activity), "KINDLING_ACTIVITY",
 		"/run/kindling-activity");
+	env_str(cfg.nosuspend, sizeof(cfg.nosuspend), "KINDLING_NOSUSPEND",
+		"/run/kindling-nosuspend");
 	env_str(cfg.input_dir, sizeof(cfg.input_dir), "KINDLING_INPUT_DIR",
 		"/dev/input");
 	env_str(cfg.power_dev, sizeof(cfg.power_dev), "KINDLING_POWER_DEV",
@@ -1007,6 +1014,23 @@ static int idle_recheck_charger(void)
 	return idle_timeout() >= 0 &&
 	       pd_idle_remaining(now_ms(), last_activity_ms,
 				 idle_timeout()) == 0;
+}
+
+/*
+ * Suspend guard (see pd_suspend_blocked): 1, logged, when the flag file
+ * exists. The request is dropped, not deferred: no "suspend" event, no
+ * frontlight change; the idle timer restarts so an idle deadline does not
+ * fire again on every loop pass.
+ */
+static int suspend_blocked(const char *why)
+{
+	const char *reason = pd_suspend_blocked(access(cfg.nosuspend, F_OK) == 0);
+
+	if (!reason)
+		return 0;
+	logmsg("suspend blocked (%s), %s ignored", reason, why);
+	last_activity_ms = now_ms();
+	return 1;
 }
 
 int main(int argc, char **argv)
@@ -1129,11 +1153,14 @@ int main(int argc, char **argv)
 		}
 
 		if (power) {
+			if (suspend_blocked("power key"))
+				continue;
 			do_suspend("power key");
 			next_refresh = now_ms() + RESUME_REFRESH_MS(cfg.poll_ms);
 		} else if (pd_idle_remaining(now, last_activity_ms,
 					     idle_timeout()) == 0 &&
-			   idle_recheck_charger()) {
+			   idle_recheck_charger() &&
+			   !suspend_blocked("idle timeout")) {
 			do_suspend("idle timeout");
 			next_refresh = now_ms() + RESUME_REFRESH_MS(cfg.poll_ms);
 		}

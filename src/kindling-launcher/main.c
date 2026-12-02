@@ -12,7 +12,10 @@
  * timer that fires at each minute boundary to redraw the status bar clock.
  * Every gesture touches $KINDLING_ACTIVITY (powerd's idle timer). On
  * "suspend" the sleep screen is drawn; on "wake" everything is redrawn with
- * a full GC16 refresh (and a library rescan).
+ * a full GC16 refresh (and a library rescan). On "usb" (the usb service
+ * changed $KINDLING_USB_STATE) the state is re-read (usb_check), also after
+ * a book closes, on wake and every minute: USB usage = Files with a computer
+ * attached shows the Connected screen (usbfiles.h).
  *
  * Background covers (covers.h): while the cover scheduler is busy the poll
  * wait is capped at KL_COVER_TICK_MS and covers_tick() runs after every
@@ -36,6 +39,7 @@
 #include "sleepprefs.h"
 #include "paths.h"
 #include "ui.h"
+#include "usbfiles.h"
 #include "util.h"
 #include "wifi.h"
 
@@ -64,6 +68,8 @@ typedef struct {
     kl_covers_t covers;      /* cover cache + scheduler */
     int covers_pending;      /* KL_COVERS_* bits not handled by the main loop yet */
     int wake_pending;        /* a wake the main loop has not rescanned for yet */
+    int usb_pending;         /* a "usb" FIFO line not handled yet (KL_IN_USB) */
+    kl_usb_edge_t usb_edge;  /* attach on link -> host only (usbfiles.h) */
     home_t home;
     organize_t org;
     settings_t settings;
@@ -273,6 +279,8 @@ static int fifo_read(app_t *a)
                 last = 1;
             else if (!strcmp(a->fifo_buf, "wake"))
                 last = 2;
+            else if (!strcmp(a->fifo_buf, "usb"))
+                a->usb_pending = 1;
             size_t used = (size_t)(nl + 1 - a->fifo_buf);
             memmove(a->fifo_buf, nl + 1, a->fifo_len - used + 1);
             a->fifo_len -= used;
@@ -356,6 +364,10 @@ static kl_in_t app_wait(kl_ui_t *ui, kindle_event_t *ev, int timeout_ms)
             return quit_seen(a);
         if (ui->want_covers && a->wake_pending)
             return KL_IN_WAKE; /* a wake that closed a dialog: the main loop rescans */
+        if (ui->want_usb && a->usb_pending) {
+            a->usb_pending = 0;
+            return KL_IN_USB;
+        }
         if (!a->touch && mono_ms() >= a->touch_retry)
             touch_open(a);
         if (a->touch && a->touch_buffered && touch_poll_once(a, ev) == 1) {
@@ -608,6 +620,38 @@ static void open_file(app_t *a, const char *path)
         show_open_error(a, path, rc);
 }
 
+/* ---- USB file transfer ------------------------------------------------------ */
+
+/* Re-read the usb service's state: the Connected screen (attach first, then
+ * a rescan and Home) when a computer just came (kl_usb_edge_update), or
+ * connect (the Home button); then the Home button up to date. After an eject
+ * or Stop with the cable still in, nothing attaches on its own: the button
+ * does. */
+static void usb_check(app_t *a, int connect)
+{
+    kl_usb_state_t st;
+    kl_usb_state_read(&st);
+    if (kl_usb_edge_update(&a->usb_edge, &st) || connect) {
+        covers_pause(&a->covers); /* nothing may hold documents/ open */
+        usbfiles_screen(&a->ui);
+        covers_resume(&a->covers);
+        kl_usb_edge_used(&a->usb_edge);
+        library_rescan(a); /* books may have been added or deleted on the computer */
+        a->screen = SCREEN_HOME;
+        connect = 1;
+        kl_usb_state_read(&st);
+        kl_usb_edge_update(&a->usb_edge, &st); /* unplugged meanwhile: connection over */
+    }
+    int b = kl_usb_wants_button(&st, kl_usb_charger_online(), &a->usb_edge);
+    int changed = b != a->home.usb_button;
+    if (changed) {
+        a->home.usb_button = b;
+        log_msg("usbfiles: connect button %s", b ? "shown" : "hidden");
+    }
+    if (connect || (changed && a->screen == SCREEN_HOME))
+        redraw(a);
+}
+
 static void handle_event(app_t *a, const kindle_event_t *ev)
 {
     kl_ui_t *ui = &a->ui;
@@ -639,6 +683,11 @@ static void handle_event(app_t *a, const kindle_event_t *ev)
         case HOME_ACTION_OPEN_FILE:
             open_file(a, act.filepath);
             redraw(a);
+            usb_check(a, 0); /* a computer may have closed the book */
+            break;
+        case HOME_ACTION_USB_CONNECT:
+            log_msg("usbfiles: connect tapped");
+            usb_check(a, 1);
             break;
         case HOME_ACTION_NEXT_PAGE:
         case HOME_ACTION_PREV_PAGE:
@@ -833,6 +882,24 @@ static int render_screens(app_t *a, const char *dir)
     }
     a->home.query[0] = '\0';
     home_refilter(&a->home);
+    /* USB file transfer: the manual Connect button, the Connected screen and
+     * a busy attach */
+    a->home.usb_button = 1;
+    draw_screen(a);
+    SHOT("home-usb-connect");
+    a->home.usb_button = 0;
+    usbfiles_draw(ui);
+    SHOT("usb-connected");
+    {
+        char m[256];
+        usbfiles_busy_msg("812 kindling-reader", m, sizeof m);
+        draw_screen(a);
+        ui_dialog_draw(ui, "Can't connect", m, "OK", NULL);
+        SHOT("usb-connect-busy");
+    }
+    usbfiles_draw(ui);
+    ui_dialog_draw(ui, KL_USB_STOP_BUSY_TITLE, KL_USB_STOP_BUSY_MSG, "OK", NULL);
+    SHOT("usb-stop-busy");
     draw_screen(a);
     show_unsupported(a, "/mnt/storage/documents/Example.mobi");
     SHOT("unsupported-format");
@@ -971,6 +1038,7 @@ int main(int argc, char **argv)
     memset(a, 0, sizeof *a);
     a->fifo_fd = -1;
     a->ui.app = a;
+    kl_usb_edge_init(&a->usb_edge);
     covers_init(&a->covers, kl_storage_root(), reader_bin(), render_dir == NULL);
     home_init(&a->home, &a->covers);
     organize_init(&a->org, &a->home.books, &a->covers);
@@ -1026,14 +1094,17 @@ int main(int argc, char **argv)
     a->screen = SCREEN_HOME;
     redraw(a);
     startup_wifi_import(a);
+    usb_check(a, 0); /* restarted while a computer had the drive */
 
     for (;;) {
         kindle_event_t ev;
         long long bg = kl_bootgood_wait_ms(&a->boot, mono_ms());
         int timeout = bg < 0 ? -1 : (int)(bg > 3600000 ? 3600000 : bg);
         a->ui.want_covers = 1;
+        a->ui.want_usb = 1;
         kl_in_t in = a->ui.wait(&a->ui, &ev, timeout);
         a->ui.want_covers = 0;
+        a->ui.want_usb = 0;
         if (kl_quit_requested)
             app_quit(a);
         kl_bootgood_check(&a->boot, mono_ms());
@@ -1043,11 +1114,17 @@ int main(int argc, char **argv)
             break;
         case KL_IN_TICK:
             statusbar_update(&a->ui);
+            usb_check(a, 0); /* the charger may have come or gone (the button) */
             break;
         case KL_IN_WAKE:
             a->wake_pending = 0;
             library_rescan(a); /* books may have come in over USB/scp */
             redraw(a);
+            usb_check(a, 0);
+            break;
+        case KL_IN_USB:
+            log_msg("usbfiles: state changed");
+            usb_check(a, 0);
             break;
         case KL_IN_COVERS: {
             int bits = a->covers_pending;

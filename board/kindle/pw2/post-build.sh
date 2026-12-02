@@ -15,8 +15,8 @@ KVER=3.0.35-lab126
 
 # Services linked into /etc/service (started by runsvdir in stage 2).
 # Extra names can be passed via BR2_ROOTFS_POST_SCRIPT_ARGS; a name prefixed
-# with '-' disables a default (used by the QEMU config to drop usbnet).
-SERVICES="syslogd klogd kindling-logkeeper usbnet dropbear wpa_supplicant wpa_actions udhcpc ntp"
+# with '-' disables a default (used by the QEMU config to drop usb).
+SERVICES="syslogd klogd kindling-logkeeper usb dropbear wpa_supplicant wpa_actions udhcpc ntp"
 # Enabled automatically only once their binary is in the image (built by
 # later tasks' packages): "<service>:<binary>".
 AUTO_SERVICES="kindling-powerd:/usr/bin/kindling-powerd kindling-launcher:/usr/bin/kindling-launcher"

@@ -1,7 +1,7 @@
 #!/bin/sh
 # kindling-devname [-s RAW] — print the device name (Settings > Device >
 # Device name): the hostname, the name the WiFi router sees (udhcpc sends
-# $(hostname)) and the USB product string (usbnet/run, g_ether iProduct).
+# $(hostname)) and the USB product string (usb/run, g_ether iProduct).
 #
 #   kindling-devname         KINDLING_DEVICE_NAME from settings.conf (read with
 #                            /usr/sbin/kindling-setting), else the first line

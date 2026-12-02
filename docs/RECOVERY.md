@@ -8,6 +8,11 @@ fails safe, how to get back to stock, and the on-device checks still needed.
 **To get back to stock: plug in USB, hold power 20 s; the Kindle boots stock
 in USB drive mode; delete `kindling/boot.flag`.**
 
+**Before deleting `kindling/` (or reformatting the drive), copy your books out.**
+They are in `kindling/documents.img`, not in `documents/`: deleting
+`kindling/` deletes them. Copy the image to your computer and open or mount
+it there, or use USB usage: Files and copy the drive's contents.
+
 | Situation | What to do |
 |---|---|
 | Anything (no SSH, frozen, blank screen, no touch) | **Plug in the USB cable, hold power ~20 s.** With a cable or charger connected at boot the switcher always stays on stock (USB escape hatch), so the Kindle comes up in stock USB drive mode. Delete `kindling/boot.flag` from the drive, eject. |
@@ -422,7 +427,7 @@ ssh root@192.168.15.244 reboot                 # then UNPLUG USB during boot
 
 Expected timeline: stock UI appears, then within a few seconds it is
 replaced by Code Kindling, while the Amazon jobs are stopped. Re-plug USB:
-the Code Kindling usbnet service brings up `usb0` at 192.168.15.244.
+the Code Kindling usb service (USB usage: Network) brings up `usb0` at 192.168.15.244.
 
 ```sh
 ssh root@192.168.15.244 'cat /proc/1/comm; ls /mnt/storage/kindling; tail -n 30 /mnt/storage/kindling/boot.log'

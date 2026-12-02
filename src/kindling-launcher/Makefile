@@ -38,7 +38,7 @@ LDLIBS   += $(LIB) $(FREETYPE_LIBS) -lm
 
 PREFIX ?= /usr
 BIN    := kindling-launcher
-SRCS   := main.c bootgood.c ui.c layout.c statusbar.c home.c organize.c fsops.c reader.c settings.c system.c wifiscreen.c wifi.c wpa_conf.c sha1.c exec.c util.c setconf.c textwrap.c setgroup.c textview.c set_network.c set_display.c set_reading.c set_device.c set_owner.c set_system.c netcfg.c clock.c sysupd.c sleepprefs.c sleepscreen.c paths.c library.c covercache.c covers.c tiles.c entry.c search.c
+SRCS   := main.c bootgood.c ui.c layout.c statusbar.c home.c organize.c fsops.c reader.c settings.c system.c wifiscreen.c wifi.c wpa_conf.c sha1.c exec.c util.c setconf.c textwrap.c setgroup.c textview.c set_network.c set_display.c set_reading.c set_device.c set_owner.c set_system.c netcfg.c clock.c sysupd.c sleepprefs.c sleepscreen.c paths.c library.c covercache.c covers.c tiles.c entry.c search.c usbfiles.c
 # Shared with kindling-reader: its style table (sizes, faces) for the
 # Reading defaults.
 RDDIR  := ../kindling-reader

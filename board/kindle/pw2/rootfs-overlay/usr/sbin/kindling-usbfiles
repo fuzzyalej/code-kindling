@@ -1,0 +1,183 @@
+#!/bin/sh
+# kindling-usbfiles attach|detach [--force]|status|hostclean — hand the books
+# image to the USB drive (g_file_storage, loaded with no medium by
+# /etc/sv/usb in Files mode) and take it back.
+#
+#   attach   `kindling-docimg umount` (takes the image off <storage>/documents,
+#            never lazily, and frees its loop device); write the image path
+#            to the gadget's LUN file; create the suspend guard flag
+#            (kindling-powerd does not suspend while it exists: a suspend
+#            makes the computer lose the drive). Busy folder: nothing is
+#            exported, the books stay mounted, exit 1 with docimg's
+#            "busy: <pid> <comm>, ..." line on stderr.
+#   detach   clear the LUN file if set; remove the flag; `kindling-docimg
+#            mount` (fsck.vfat -a, loop device, p4's vfat options, state
+#            file renewed); exit 1 if that fails. Without --force it is
+#            refused (exit 1, stderr "busy: the computer is using the drive;
+#            eject it there", LUN untouched) while the image is attached and
+#            hostclean says dirty: macOS neither locks the medium nor clears
+#            the LUN file on eject, so clearing it under a mounted volume
+#            would be an unsafe removal. --force skips that check.
+#   status   prints "attached" (LUN file set) or "idle".
+#   hostclean  prints "dirty" (a computer has the volume mounted) or "clean":
+#            the FAT32 clean-shutdown bit (0x08000000 of FAT[1], at byte
+#            bytes/sector * reserved sectors + 4 of the image, both read from
+#            the boot sector). Exit 1 with one line on stderr when the image
+#            cannot be read or is not FAT32.
+#
+# The launcher calls attach (when a computer connects in Files mode) and
+# detach (its Stop button); the usb service calls detach --force when the
+# computer ejects the drive (it empties the LUN file, Linux; or the clean bit
+# comes back after being dirty, macOS), the cable goes, or the service stops.
+# KINDLING_USBFILES_REASON names the detach in the log (host-eject,
+# host-clean, unplug, service-stop; default "stop", the launcher's button).
+# attach and detach remove the service's "seen dirty" marker
+# (KINDLING_USBFILES_DIRTY, /run/kindling-usbfiles.dirty).
+# Idempotent; a lock directory keeps attach and detach from interleaving.
+# Exit 0 ok, 1 failed with one line on stderr. Progress, refusals and
+# failures go to syslog (logger -t kindling-usbfiles; `logread`).
+#
+# Environment (tests): KINDLING_SYSROOT (prefix for /sys and /proc),
+# KINDLING_STORAGE (/mnt/storage), KINDLING_DOCIMG (/usr/sbin/kindling-docimg),
+# KINDLING_NOSUSPEND (/run/kindling-nosuspend),
+# KINDLING_USBFILES_LOCK (/run/kindling-usbfiles.lock).
+SYS=${KINDLING_SYSROOT:-}
+STORAGE=${KINDLING_STORAGE:-/mnt/storage}
+IMG=$STORAGE/kindling/documents.img
+MARKER=$STORAGE/kindling/documents.migrated
+DOCIMG=${KINDLING_DOCIMG:-/usr/sbin/kindling-docimg}
+LUN=$SYS/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file
+NOSUSPEND=${KINDLING_NOSUSPEND:-/run/kindling-nosuspend}
+LOCK=${KINDLING_USBFILES_LOCK:-/run/kindling-usbfiles.lock}
+DIRTY=${KINDLING_USBFILES_DIRTY:-/run/kindling-usbfiles.dirty}
+REASON=${KINDLING_USBFILES_REASON:-stop}
+
+# syslog; to stderr only if logger itself is missing or fails
+log() {
+	logger -t kindling-usbfiles -p user.notice -- "$*" 2>/dev/null ||
+		echo "kindling-usbfiles: $*" >&2
+}
+fail() { log "$*"; echo "$*" >&2; exit 1; }
+
+lun_set() { [ -n "$(cat "$LUN" 2>/dev/null)" ]; }
+
+# u8 <offset>: the byte at <offset> of the image, decimal ("" if unreadable)
+u8() { od -A n -t u1 -j "$1" -N 1 "$IMG" 2>/dev/null | tr -d ' \n'; }
+
+# hostclean: "dirty" or "clean" on stdout; 1 with $why when unreadable
+hostclean() {
+	why=
+	[ -r "$IMG" ] || { why="no books image ($IMG)"; return 1; }
+	b0=$(u8 11) b1=$(u8 12) r0=$(u8 14) r1=$(u8 15)
+	[ "$(dd if="$IMG" bs=1 skip=82 count=5 2>/dev/null)" = FAT32 ] &&
+		[ -n "$b0" ] && [ -n "$b1" ] && [ -n "$r0" ] && [ -n "$r1" ] || {
+		why="books image is not FAT32"
+		return 1
+	}
+	bps=$((b0 + b1 * 256)) rsv=$((r0 + r1 * 256))
+	case $bps in 512 | 1024 | 2048 | 4096) ;; *) why="books image: bad sector size $bps"; return 1 ;; esac
+	[ "$rsv" -gt 0 ] || { why="books image: no reserved sectors"; return 1; }
+	# the top byte of the little-endian FAT[1] entry holds 0x08
+	hi=$(u8 $((bps * rsv + 7)))
+	[ -n "$hi" ] || { why="books image: FAT unreadable"; return 1; }
+	if [ $((hi & 8)) -ne 0 ]; then echo clean; else echo dirty; fi
+}
+
+# docimg <mount|umount>: run kindling-docimg; its log lines go to syslog, the
+# reason of a failure (its "busy: ..." line, else its last line) to $why
+docimg() {
+	err=$("$DOCIMG" "$1" 2>&1 >/dev/null)
+	rc=$?
+	[ -n "$err" ] && printf '%s\n' "$err" | while IFS= read -r l; do log "$l"; done
+	why=$(printf '%s\n' "$err" | grep '^busy: ' | tail -n 1)
+	[ -n "$why" ] || why=$(printf '%s\n' "$err" | tail -n 1)
+	[ -n "$why" ] || why="kindling-docimg $1 failed (rc $rc)"
+	return $rc
+}
+
+lock() {
+	n=0
+	while ! mkdir "$LOCK" 2>/dev/null; do
+		pid=$(cat "$LOCK/pid" 2>/dev/null)
+		if [ -n "$pid" ] && [ ! -d "$SYS/proc/$pid" ]; then
+			rm -rf "$LOCK" # left by a process that died
+			continue
+		fi
+		n=$((n + 1))
+		[ $n -lt 60 ] || fail "busy: another attach/detach is running${pid:+ (pid $pid)}"
+		sleep 1
+	done
+	trap 'rm -rf "$LOCK"' EXIT
+	trap 'exit 1' INT TERM HUP
+	echo $$ > "$LOCK/pid"
+}
+
+attach() {
+	if lun_set; then
+		: > "$NOSUSPEND"
+		return 0
+	fi
+	[ -f "$IMG" ] && [ -e "$MARKER" ] || fail "no books image ($IMG)"
+	[ -e "$LUN" ] || fail "no USB drive gadget (USB usage is not Files?)"
+	docimg umount || fail "$why"
+	if ! { printf '%s\n' "$IMG" > "$LUN"; } 2>/dev/null; then
+		docimg mount
+		fail "cannot hand the books image to the USB drive"
+	fi
+	rm -f "$DIRTY"
+	# the flag after the LUN file: the usb service reads "flag set and LUN
+	# file empty" as an eject
+	: > "$NOSUSPEND"
+	log "attached $IMG"
+}
+
+detach() {
+	if lun_set; then
+		if [ "$force" != 1 ] && [ "$(hostclean 2>/dev/null)" = dirty ]; then
+			log "detach ($REASON) refused: the computer has the drive mounted"
+			fail "busy: the computer is using the drive; eject it there"
+		fi
+		# the computer can refuse while it holds the drive (medium removal
+		# prevented): then the books stay on the computer
+		{ printf '\n' > "$LUN"; } 2>/dev/null && ! lun_set ||
+			fail "busy: the computer is using the drive; eject it there"
+		log "detached ($REASON${force:+, forced}): medium removed from the USB drive"
+	elif [ -e "$NOSUSPEND" ]; then
+		log "detached ($REASON${force:+, forced}): the computer had already ejected the drive"
+	fi
+	rm -f "$NOSUSPEND" "$DIRTY"
+	docimg mount || fail "$why"
+	log "books mounted again"
+}
+
+case ${1-} in
+status)
+	if lun_set; then echo attached; else echo idle; fi
+	exit 0
+	;;
+hostclean)
+	hostclean || { echo "$why" >&2; exit 1; }
+	exit 0
+	;;
+attach)
+	[ $# = 1 ] || { echo "usage: kindling-usbfiles attach|detach [--force]|status|hostclean" >&2; exit 2; }
+	lock
+	attach
+	exit 0
+	;;
+detach)
+	force=
+	case ${2-} in
+	--force) force=1 ;;
+	"") ;;
+	*) echo "usage: kindling-usbfiles attach|detach [--force]|status|hostclean" >&2; exit 2 ;;
+	esac
+	lock
+	detach
+	exit 0
+	;;
+*)
+	echo "usage: kindling-usbfiles attach|detach [--force]|status|hostclean" >&2
+	exit 2
+	;;
+esac

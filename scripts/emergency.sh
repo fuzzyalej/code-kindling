@@ -514,8 +514,12 @@ SERVICES_STOPPED=0
 track_mount() { NEWROOT_MOUNTS="$1
 $NEWROOT_MOUNTS"; }
 
-umount_one() {
-    umount "$1" 2>/dev/null && return 0
+umount_one() {  # <mountpoint> [-d: also free its loop device]
+    if [ "${2:-}" = -d ]; then
+        umount -d "$1" 2>/dev/null && return 0
+    else
+        umount "$1" 2>/dev/null && return 0
+    fi
     log "umount $1 failed, trying lazy"
     umount -l "$1" 2>/dev/null && return 0
     log "WARN: could not unmount $1"
@@ -524,12 +528,20 @@ umount_one() {
 
 # Unmount everything below $MNT (ours and whatever stage 1 or services added:
 # /run, /tmp, /dev/shm, /mnt/us, ...), newest first, then the image itself.
+# The books image (kindling-docimg: an explicit losetup, mounted at
+# <root>/mnt/storage/documents) is unmounted with -d so its loop device is
+# freed. Only that mount: /mnt/storage and /mnt/us inside the root are
+# stock's p4 loop (/dev/loop/0), which must stay attached.
 unmount_root() {
     _list=""
     if [ -r "$PROC_MOUNTS" ]; then
         while read -r _dev _mp _rest; do
             case "$_mp" in
-                "$MNT"/*|"$MNT_REAL"/*) _list="$_mp
+                "$MNT"/mnt/storage/documents|"$MNT_REAL"/mnt/storage/documents) _f=-d ;;
+                *) _f=- ;;
+            esac
+            case "$_mp" in
+                "$MNT"/*|"$MNT_REAL"/*) _list="$_f $_mp
 $_list" ;;
             esac
         done <"$PROC_MOUNTS"
@@ -540,7 +552,11 @@ $_list" ;;
     IFS='
 '
     for _m in $_list; do
-        [ -n "$_m" ] && umount_one "$_m"
+        case "$_m" in
+            "-d "*) umount_one "${_m#-d }" -d ;;
+            "- "*) umount_one "${_m#- }" ;;
+            ?*) umount_one "$_m" ;;
+        esac
     done
     IFS="$_old_ifs"
     NEWROOT_MOUNTS=""

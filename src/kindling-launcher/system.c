@@ -1,6 +1,7 @@
 /* system.c — see system.h. */
 #define _GNU_SOURCE
 #include "system.h"
+#include "usbfiles.h"
 #include "exec.h"
 #include "paths.h"
 #include "setconf.h"
@@ -259,6 +260,10 @@ int sys_info(sys_info_row_t *rows, int max)
         kl_strlcpy(v, "unknown", sizeof v);
     add(rows, &n, max, "Uptime", v);
     add(rows, &n, max, "SSH", sys_ssh_label(sys_service_status("dropbear")));
+    kl_docimg_state_t di;
+    kl_docimg_state_read(&di);
+    kl_docimg_label(&di, v, sizeof v);
+    add(rows, &n, max, "Books image", v);
     add(rows, &n, max, "Storage path", kl_storage_root());
     return n;
 }

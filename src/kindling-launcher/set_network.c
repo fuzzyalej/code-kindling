@@ -3,6 +3,7 @@
  *
  *   WiFi                    Home Network  >   nested WiFi screen (wifiscreen.c)
  *   SSH              On · key-only, WiFi+USB      KINDLING_SSH, sv up/down dropbear
+ *   USB usage                         Network >   KINDLING_USB_MODE, sv restart usb
  *   Internet over USB  Off · cable not connected  KINDLING_USB_INET, kindling-usbinet
  *   (how to share the computer's connection: one text block)
  *   Airplane mode                         Off     KINDLING_AIRPLANE, kindling-airplane
@@ -10,8 +11,13 @@
  * Every toggle shows the saved choice and writes settings.conf before it
  * applies it; the run scripts read the same keys at boot (kindling-setting),
  * so the choices survive a reboot (docs/plans/2026-12-01-settings.md, N1-N4).
- * Commands: $KINDLING_AIRPLANE_CMD, $KINDLING_USBINET, $KINDLING_PING;
- * $KINDLING_USB_IFACE (usb0) for tests.
+ * USB usage (network | files | none, default network) picks what the cable
+ * does: USB networking (g_ether), the books drive (Files, usbfiles.h) or
+ * nothing. Files needs the books image (kindling-docimg state "mounted").
+ * Internet over USB is greyed out and the SSH detail drops "+USB" unless the
+ * usage is Network.
+ * Commands: $KINDLING_AIRPLANE_CMD, $KINDLING_USBINET, $KINDLING_PING, $KINDLING_SV
+ * (+ $KINDLING_SV_DIR); $KINDLING_USB_IFACE (usb0) for tests.
  */
 #define _GNU_SOURCE
 #include "exec.h"
@@ -19,6 +25,7 @@
 #include "setconf.h"
 #include "setgroup.h"
 #include "system.h"
+#include "usbfiles.h"
 #include "util.h"
 #include "wifi.h"
 #include "wifiscreen.h"
@@ -26,7 +33,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { ROW_WIFI = 0, ROW_SSH, ROW_USB, ROW_HOSTCMD, ROW_AIRPLANE, ROW_COUNT };
+enum { ROW_WIFI = 0, ROW_SSH, ROW_USBMODE, ROW_USB, ROW_HOSTCMD, ROW_AIRPLANE, ROW_COUNT };
 
 #define CMD_TIMEOUT_MS 20000
 #define PING_TIMEOUT_MS 3000
@@ -35,6 +42,23 @@ enum { ROW_WIFI = 0, ROW_SSH, ROW_USB, ROW_HOSTCMD, ROW_AIRPLANE, ROW_COUNT };
                  "net.ipv4.ip_forward=1; sudo iptables -t nat -A POSTROUTING -s " \
                  "192.168.15.0/24 -j MASQUERADE"
 
+enum { USB_NET = 0, USB_FILES, USB_NONE, USB_MODES };
+static const char *const USB_MODE_KEY[USB_MODES] = {"network", "files", "none"};
+static const char *const USB_MODE_LABEL[USB_MODES] = {"Network", "Files", "Nothing"};
+#define NO_IMAGE_MSG "Your books aren't in the books image yet; restart the Kindle to move them."
+#define SV_TIMEOUT_MS 20000
+
+/* KINDLING_USB_MODE as an index (anything unknown: Network). */
+static int usb_mode_get(void)
+{
+    char v[16];
+    if (kl_setting_get("KINDLING_USB_MODE", v, sizeof v) == 0)
+        for (int i = 0; i < USB_MODES; i++)
+            if (!strcmp(v, USB_MODE_KEY[i]))
+                return i;
+    return USB_NET;
+}
+
 typedef struct {
     int in_wifi;          /* the nested WiFi screen is open */
     wifiscreen_t wifi;
@@ -42,6 +66,7 @@ typedef struct {
     int ssh;              /* dropbear: 1 running, 0 down, -1 unknown */
     int airplane;         /* KINDLING_AIRPLANE (default 0) */
     int usb_on;           /* KINDLING_USB_INET (default 0) */
+    int usb_mode;         /* KINDLING_USB_MODE: USB_NET, USB_FILES, USB_NONE */
     char usb_ip[48];      /* usb0's address, "" = none (cable not connected) */
     int usb_host;         /* ping of the host: 1 answers, 0 silent */
     char wifi_summary[96];
@@ -84,6 +109,9 @@ static void ssh_detail(const net_t *s, char *buf, size_t n)
             buf[k - 1] = '\0';
         if (!s->ssh_on)
             snprintf(buf, n, "still running");
+        char *plus = strstr(buf, "+USB");
+        if (plus && s->usb_mode != USB_NET) /* no USB networking: WiFi only */
+            memmove(plus, plus + 4, strlen(plus + 4) + 1);
     } else if (s->ssh == 0) {
         if (s->ssh_on)
             kl_strlcpy(buf, "not running", n);
@@ -96,6 +124,7 @@ static void ssh_detail(const net_t *s, char *buf, size_t n)
 static void usb_reload(net_t *s)
 {
     s->usb_on = kl_setting_bool("KINDLING_USB_INET", 0);
+    s->usb_mode = usb_mode_get();
     s->usb_host = 0;
     if (sys_ifaddr(kl_env("KINDLING_USB_IFACE", "usb0"), s->usb_ip, sizeof s->usb_ip) < 0) {
         s->usb_ip[0] = '\0';
@@ -107,7 +136,9 @@ static void usb_reload(net_t *s)
 
 static void usb_detail(const net_t *s, char *buf, size_t n)
 {
-    if (!s->usb_ip[0])
+    if (s->usb_mode != USB_NET)
+        snprintf(buf, n, "USB usage is %s", USB_MODE_LABEL[s->usb_mode]);
+    else if (!s->usb_ip[0])
         kl_strlcpy(buf, "cable not connected", n);
     else
         snprintf(buf, n, "%s \xc2\xb7 %s", s->usb_ip, s->usb_host ? "host answers" : "host silent");
@@ -155,8 +186,10 @@ static void net_draw(void *p, kl_ui_t *ui)
     char d[96];
     ssh_detail(s, d, sizeof d);
     set_row_toggle(ui, kl_list_row(&l, ROW_SSH), "SSH", s->ssh_on, d, 1);
+    set_row(ui, kl_list_row(&l, ROW_USBMODE), "USB usage", USB_MODE_LABEL[s->usb_mode], 1, 1);
     usb_detail(s, d, sizeof d);
-    set_row_toggle(ui, kl_list_row(&l, ROW_USB), "Internet over USB", s->usb_on, d, 1);
+    set_row_toggle(ui, kl_list_row(&l, ROW_USB), "Internet over USB", s->usb_on, d,
+                   s->usb_mode == USB_NET);
     host_cmd_block(ui, kl_list_row(&l, ROW_HOSTCMD));
     set_row_toggle(ui, kl_list_row(&l, ROW_AIRPLANE), "Airplane mode", s->airplane,
                    s->airplane ? "WiFi off" : NULL, 1);
@@ -176,7 +209,41 @@ static kl_action_t toggle_usb(net_t *s, kl_ui_t *ui)
     const char *argv[] = {kl_env("KINDLING_USBINET", "/usr/sbin/kindling-usbinet"), "apply", NULL};
     if (kl_run(argv, NULL, 0, CMD_TIMEOUT_MS) != 0)
         ui_message(ui, "Internet over USB", "kindling-usbinet failed; the setting is saved and "
-                                            "is applied within 30 s by the usbnet service.", 8000);
+                                            "is applied within 30 s by the usb service.", 8000);
+    usb_reload(s);
+    return set_act(KL_ACT_REDRAW);
+}
+
+/* Pick Network / Files / Nothing; save KINDLING_USB_MODE, then
+ * `sv restart usb` (its run script reads the mode once at start). Files
+ * needs the books image mounted (kindling-docimg). */
+static kl_action_t pick_usb_mode(net_t *s, kl_ui_t *ui)
+{
+    int m = ui_pick(ui, "USB usage", USB_MODE_LABEL, USB_MODES, s->usb_mode);
+    if (m < 0 || m == s->usb_mode)
+        return set_act(KL_ACT_REDRAW); /* ui_pick drew over the screen */
+    if (m == USB_FILES) {
+        kl_docimg_state_t di;
+        kl_docimg_state_read(&di);
+        if (strcmp(di.state, "mounted")) {
+            fprintf(stderr, "kindling-launcher: settings: network: usb mode files refused (%s)\n",
+                    di.state);
+            ui_message(ui, "Files not available", di.reason[0] ? di.reason : NO_IMAGE_MSG, 15000);
+            return set_act(KL_ACT_REDRAW);
+        }
+    }
+    if (kl_setting_set("KINDLING_USB_MODE", USB_MODE_KEY[m], KL_VAL_WORD) < 0) {
+        ui_message(ui, "USB usage", "Could not save the setting (is the storage writable?). "
+                                    "Nothing was changed.", 8000);
+        return set_act(KL_ACT_REDRAW);
+    }
+    fprintf(stderr, "kindling-launcher: settings: network: usb mode %s\n", USB_MODE_KEY[m]);
+    char svc[PATH_MAX];
+    kl_snprintf(svc, sizeof svc, "%s/usb", kl_env("KINDLING_SV_DIR", "/etc/sv"));
+    const char *argv[] = {kl_env("KINDLING_SV", "sv"), "restart", svc, NULL};
+    if (kl_run(argv, NULL, 0, SV_TIMEOUT_MS) != 0)
+        ui_message(ui, "USB usage", "The usb service could not be restarted; the setting is "
+                                    "saved and is applied at the next boot.", 8000);
     usb_reload(s);
     return set_act(KL_ACT_REDRAW);
 }
@@ -243,7 +310,8 @@ static kl_action_t net_handle(void *p, kl_ui_t *ui, const kindle_event_t *ev)
     if (ev->type != KINDLE_EVENT_TAP)
         return set_act(KL_ACT_NONE);
     int row = kl_list_row_hit(&l, ev->tap.x, ev->tap.y);
-    if (row < 0 || row >= ROW_COUNT || row == ROW_HOSTCMD || (row == ROW_WIFI && s->airplane))
+    if (row < 0 || row >= ROW_COUNT || row == ROW_HOSTCMD || (row == ROW_WIFI && s->airplane) ||
+        (row == ROW_USB && s->usb_mode != USB_NET))
         return set_act(KL_ACT_NONE);
     kindle_rect_t rr = kl_list_row(&l, row);
     ui_flash(ui, rr);
@@ -258,6 +326,8 @@ static kl_action_t net_handle(void *p, kl_ui_t *ui, const kindle_event_t *ev)
         return toggle_airplane(s, ui, rr);
     if (row == ROW_USB)
         return toggle_usb(s, ui);
+    if (row == ROW_USBMODE)
+        return pick_usb_mode(s, ui);
     return toggle_ssh(s, ui);
 }
 
@@ -293,6 +363,23 @@ static void net_render(void *p, kl_ui_t *ui, kl_shot_fn shot, void *ctx)
     shot(ui, "settings-network-airplane", ctx);
     s->airplane = 0;
     statusbar_draw(ui);
+
+    /* USB usage: the picker, then Files (Internet over USB greyed out) */
+    ui_pick(ui, "USB usage", USB_MODE_LABEL, USB_MODES, s->usb_mode);
+    shot(ui, "settings-network-usb-pick", ctx);
+    kindle_fb_clear(ui->fb, KINDLE_WHITE);
+    statusbar_draw(ui);
+    ui_nav(ui, SCREEN_SETTINGS);
+    int mode = s->usb_mode;
+    s->usb_mode = USB_FILES;
+    net_draw(s, ui);
+    shot(ui, "settings-network-files", ctx);
+    s->usb_mode = mode;
+    net_draw(s, ui);
+    ui_dialog_draw(ui, "Files not available", NO_IMAGE_MSG, "OK", NULL);
+    shot(ui, "settings-network-files-refused", ctx);
+    statusbar_draw(ui);
+    ui_nav(ui, SCREEN_SETTINGS);
 }
 
 const set_group_t set_group_network = {

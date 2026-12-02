@@ -14,11 +14,17 @@
  * is kept) and syncs. Crash loops, a dead display or dead touch input
  * therefore count as failed boots. The storage root comes from
  * KINDLING_STORAGE (paths.h).
+ *
+ * After that (the update is kept), a leftover kindling/rootfs.ext3.old is
+ * deleted if the storage has less free space than rootfs.ext3 + 64 MB, so
+ * the next update can be uploaded. It is never touched while update.trial
+ * exists (then it is the rollback target) or when there is room.
  */
 #ifndef KL_BOOTGOOD_H
 #define KL_BOOTGOOD_H
 
 #define KL_BOOTGOOD_MIN_MS 60000LL
+#define KL_BOOTGOOD_ROOM_KB (64LL * 1024) /* slack beyond one image */
 
 typedef struct {
     long long start_ms; /* monotonic ms at launcher start */
@@ -41,5 +47,13 @@ long long kl_bootgood_wait_ms(const kl_bootgood_t *b, long long now_ms);
  * in this call, 0 otherwise. Failed deletions (other than ENOENT) are
  * retried on the next call. */
 int kl_bootgood_check(kl_bootgood_t *b, long long now_ms);
+
+/* Delete <kindling>/rootfs.ext3.old when space is short (see above). Called
+ * by kl_bootgood_check after the markers are cleared. */
+void kl_bootgood_trim_old(void);
+
+/* Free KiB on the filesystem holding a path (-1 = unknown). statvfs by
+ * default; tests replace it. */
+extern long long (*kl_bootgood_free_kb)(const char *path);
 
 #endif

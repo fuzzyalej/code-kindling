@@ -17,7 +17,8 @@
 # corrupt the live system. At the next boot, emergency.sh renames
 # rootfs.ext3.new -> rootfs.ext3 BEFORE mounting it, and keeps the previous
 # image as rootfs.ext3.old. If the new image fails to mount, it rolls back
-# automatically and stock boots once. The same flow works whether the device
+# automatically and stock boots once. When the storage lacks room for the
+# upload (image + 16 MiB), an older rootfs.ext3.old is deleted first. The same flow works whether the device
 # currently runs Code Kindling or stock (USBNetwork/SSH).
 #
 # Usage: scripts/deploy.sh [--no-build] [--no-reboot] [--no-switcher] [--dry-run]
@@ -34,11 +35,11 @@ ROOTFS="${ROOTFS:-$ROOT/output/images/rootfs.ext3}"
 BUILD=1
 REBOOT=1
 UPDATE_SWITCHER=1
-KDIR=/mnt/us/kindling
+KDIR="${DEPLOY_KDIR:-/mnt/us/kindling}"   # DEPLOY_KDIR: tests only
 PART="$KDIR/rootfs.ext3.new.part"
 NEW="$KDIR/rootfs.ext3.new"
 
-usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -72,13 +73,37 @@ say "target: $(target):$NEW"
 
 # The device must be reachable and have room for a second image.
 remote "mkdir -p $KDIR" || die "cannot reach $(target) (USB networking up? see docs/INSTALL.md)"
-# Inside the Code Kindling chroot /proc/mounts carries stock paths, so busybox
-# df can resolve $KDIR to the rootfs ("/") instead of p4: treat that as unknown.
-AVAIL_KB="$(remote_capture "df -k $KDIR | tail -n 1 | awk '{ if (\$NF == \"/\") print \"unknown\"; else print \$4 }'" 999999999)"
+NEED_KB=$((SIZE / 1024 + 16384))
+
+# free_kb: free KiB in $KDIR on the device, or "unknown". stat -f works on
+# stock and inside the Code Kindling chroot; busybox df there resolves $KDIR
+# through /proc/mounts, which lists stock paths (it can report "/" instead of
+# p4), so it is only the fallback and "/" counts as unknown.
+free_kb() {
+    _f="$(remote_capture "stat -f -c '%a %S' $KDIR 2>/dev/null || df -k $KDIR | tail -n 1 | awk '{ if (\$NF == \"/\") print \"unknown\"; else print \$4, 1024 }'" "$1")"
+    # shellcheck disable=SC2086
+    set -- $_f
+    case "${1:-}${2:-}" in
+        ''|*[!0-9]*) echo unknown ;;
+        *) echo $(($1 * $2 / 1024)) ;;
+    esac
+}
+
+AVAIL_KB="$(free_kb "999999999 1024")"
+if [ "$AVAIL_KB" != unknown ] && [ "$AVAIL_KB" -lt "$NEED_KB" ]; then
+    # A rootfs.ext3.old from an earlier update is never the rollback target of
+    # this one (applying it renames the current image to .old), so it can go.
+    OLD="$(remote_capture "[ -f $KDIR/rootfs.ext3.old ] && echo yes" no)"
+    if [ "$OLD" = yes ]; then
+        say "removing the previous image rootfs.ext3.old to make room"
+        remote "rm -f $KDIR/rootfs.ext3.old && sync" || die "could not remove $KDIR/rootfs.ext3.old"
+        AVAIL_KB="$(free_kb "999999999 1024")"
+    fi
+fi
 case "$AVAIL_KB" in
-    ''|*[!0-9]*) warn "could not read free space on the device; continuing" ;;
-    *) [ "$AVAIL_KB" -gt $((SIZE / 1024 + 4096)) ] ||
-           die "not enough space in $KDIR: ${AVAIL_KB} KiB free, need $((SIZE / 1024 + 4096)) KiB" ;;
+    unknown) warn "could not read free space on the device; continuing" ;;
+    *) [ "$AVAIL_KB" -ge "$NEED_KB" ] ||
+           die "not enough space in $KDIR: ${AVAIL_KB} KiB free, need ${NEED_KB} KiB (image + 16 MiB); nothing uploaded" ;;
 esac
 
 say "uploading (to $PART)"

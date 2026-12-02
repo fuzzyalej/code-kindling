@@ -49,6 +49,11 @@ BR2_PACKAGE_KINDLING_SPLASH=y
 BR2_PACKAGE_KINDLING_MUPDF=y
 BR2_PACKAGE_KINDLING_READER=y
 BR2_PACKAGE_KINDLING_READER_FONTS=y
+# FAT tools for the books image (kindling-docimg: mkfs.vfat, fsck.vfat);
+# busybox only has mkdosfs, without a checker.
+BR2_PACKAGE_DOSFSTOOLS=y
+BR2_PACKAGE_DOSFSTOOLS_MKFS_FAT=y
+BR2_PACKAGE_DOSFSTOOLS_FSCK_FAT=y
 BR2_PACKAGE_DROPBEAR=y
 # SFTP for dropbear (modern scp uses SFTP): installs /usr/libexec/sftp-server,
 # dropbear's SFTPSERVER_PATH. Much smaller than openssh (no OpenSSL).

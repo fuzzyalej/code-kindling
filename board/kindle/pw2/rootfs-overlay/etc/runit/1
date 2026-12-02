@@ -127,7 +127,7 @@ fi
 # storage so it survives image updates), sanitised by kindling-devname, which
 # falls back to /etc/hostname and then "kindling". Set here, after the storage
 # mount: on a direct boot storage is not mounted at the first `hostname`.
-# udhcpc sends $(hostname) to the WiFi router; usbnet/run gives the same name
+# udhcpc sends $(hostname) to the WiFi router; usb/run gives the same name
 # to g_ether as the USB product string.
 if [ -x /usr/sbin/kindling-devname ]; then
 	name=$(/usr/sbin/kindling-devname 2>/dev/null)

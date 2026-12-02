@@ -130,6 +130,100 @@ static void test_retry_on_error(void)
     CHECK(!exists(P("boot.attempts")));
 }
 
+/* ---- rootfs.ext3.old trimming after "boot good" -------------------------- */
+
+static long long fake_free_kb = -1;
+static long long fake_free(const char *path)
+{
+    (void)path;
+    return fake_free_kb;
+}
+
+static void put(const char *rel, long size)
+{
+    FILE *f = fopen(P(rel), "w");
+    if (!f)
+        return;
+    if (size > 0) {
+        fseek(f, size - 1, SEEK_SET);
+        fputc(0, f);
+    }
+    fclose(f);
+}
+
+/* An image of 200 MiB is running; .old present unless told otherwise. */
+static void images(int with_old)
+{
+    put("rootfs.ext3", 200L * 1024 * 1024);
+    if (with_old)
+        put("rootfs.ext3.old", 4096);
+    else
+        unlink(P("rootfs.ext3.old"));
+}
+
+static int good_boot(void)
+{
+    kl_bootgood_t b;
+    kl_bootgood_init(&b, 0);
+    kl_bootgood_touched(&b);
+    kl_bootgood_refreshed(&b);
+    return kl_bootgood_check(&b, 60000);
+}
+
+static void test_old_removed_when_short(void)
+{
+    images(1);
+    markers();
+    fake_free_kb = 64L * 1024; /* 64 MiB free, needs 264 */
+    CHECK_EQ_INT(good_boot(), 1);
+    CHECK(!exists(P("update.trial")));
+    CHECK(!exists(P("rootfs.ext3.old")));
+    CHECK(exists(P("rootfs.ext3")));
+}
+
+static void test_old_kept_when_room(void)
+{
+    images(1);
+    markers();
+    fake_free_kb = 264L * 1024; /* exactly image + 64 MiB */
+    CHECK_EQ_INT(good_boot(), 1);
+    CHECK(exists(P("rootfs.ext3.old")));
+    fake_free_kb = -1; /* unknown: keep */
+    kl_bootgood_trim_old();
+    CHECK(exists(P("rootfs.ext3.old")));
+}
+
+static void test_old_kept_during_trial(void)
+{
+    images(1);
+    markers();
+    fake_free_kb = 1024;
+    /* conditions not met yet: the trial is running, nothing is deleted */
+    kl_bootgood_t b;
+    kl_bootgood_init(&b, 0);
+    kl_bootgood_touched(&b);
+    CHECK_EQ_INT(kl_bootgood_check(&b, 120000), 0);
+    CHECK(exists(P("rootfs.ext3.old")));
+    /* called directly while update.trial exists: still kept */
+    kl_bootgood_trim_old();
+    CHECK(exists(P("rootfs.ext3.old")));
+    CHECK(exists(P("update.trial")));
+}
+
+static void test_no_old_nothing_happens(void)
+{
+    images(0);
+    markers();
+    put("rootfs.ext3.bad", 10);
+    fake_free_kb = 1024;
+    CHECK_EQ_INT(good_boot(), 1);
+    CHECK(exists(P("rootfs.ext3")));
+    CHECK(exists(P("rootfs.ext3.bad")));
+    CHECK(!exists(P("rootfs.ext3.old")));
+    unlink(P("rootfs.ext3.bad"));
+    unlink(P("rootfs.ext3"));
+}
+
 int main(void)
 {
     snprintf(tmp, sizeof tmp, "%s/kl-bg-XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
@@ -146,6 +240,11 @@ int main(void)
     RUN(test_wait_ms);
     RUN(test_missing_markers_ok);
     RUN(test_retry_on_error);
+    kl_bootgood_free_kb = fake_free;
+    RUN(test_old_removed_when_short);
+    RUN(test_old_kept_when_room);
+    RUN(test_old_kept_during_trial);
+    RUN(test_no_old_nothing_happens);
     nftw(tmp, rm_cb, 16, FTW_DEPTH | FTW_PHYS);
     return TEST_SUMMARY("test_bootgood");
 }

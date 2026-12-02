@@ -1,0 +1,377 @@
+#!/bin/sh
+# kindling-docimg boot|mount|umount: the books live in a FAT32 image.
+#
+# <storage>/kindling/documents.img (label KINDLING) is loop-mounted over
+# <storage>/documents, so Files mode (kindling-usbfiles) can hand exactly the
+# books to a computer while Code Kindling keeps running. Run by
+# /etc/sv/kindling-launcher/run before the launcher; idempotent.
+#
+#   1. Already mounted (a launcher restart): only the state file is renewed.
+#      Exported over USB (kindling-usbfiles status = attached): nothing done.
+#   2. No marker kindling/documents.migrated and no image: one-time migration.
+#      Image size = p4 free space - (2 x rootfs.ext3 + 64 MB) (room for an
+#      update's rootfs.ext3.new/.old), capped at 4 GiB - 1 KiB; below 256 MB,
+#      or too small for the books, nothing moves (state unavailable). The
+#      books are copied into documents.img.new (sizes of every file
+#      checked), the file renamed to documents.img, the originals deleted.
+#      A documents.img.new left by an interrupted copy is deleted first.
+#   3. fsck.vfat -a; a failure leaves the image alone and the p4 folder in
+#      use (state folder).
+#   4. The image is mounted at a staging dir; every file still in the p4
+#      documents/ folder (a stray: added while running stock, or left by an
+#      interrupted delete) is moved in: deleted if the image has an
+#      identical copy, renamed "name (2).ext", "(3)"... on a name clash.
+#   5. Unmounted from staging, mounted over documents/; the marker written.
+#
+# `mount` (kindling-usbfiles detach): steps 3 and 5 only (no migration, no
+# strays), exit 0 mounted (or already), 1 not (reason in the state and on
+# stderr; also when exported over USB). `umount` (kindling-usbfiles attach):
+# unmount documents/ and free its loop device; never lazy: busy -> exit 1,
+# stderr "busy: <pid> <comm>, ..." (fuser -m).
+#
+# State in $KINDLING_DOCIMG_STATE (default /run/kindling-docimg), KEY=value:
+#   state=mounted|folder|unavailable, reason= (folder/unavailable),
+#   size_mb= free_mb= imported= loop= (mounted), left= (strays that didn't fit).
+# Logs "kindling-docimg: ..." to stderr. Never `umount -l` the image.
+#
+# Overrides (tests): KINDLING_STORAGE, KINDLING_DOCIMG_STATE,
+# KINDLING_DOCIMG_WORK (staging dirs), KINDLING_LOOPDIR, KINDLING_USBFILES,
+# KINDLING_SYSROOT (prefix for /proc).
+
+STORAGE=${KINDLING_STORAGE:-/mnt/storage}
+DOCS=$STORAGE/documents
+KDIR=$STORAGE/kindling
+IMG=$KDIR/documents.img
+NEW=$IMG.new
+MARK=$KDIR/documents.migrated
+ROOTFS=$KDIR/rootfs.ext3
+STATE=${KINDLING_DOCIMG_STATE:-/run/kindling-docimg}
+WORK=${KINDLING_DOCIMG_WORK:-/run/kindling/docimg}
+LOOPDIR=${KINDLING_LOOPDIR:-/dev/loop}
+USBFILES=${KINDLING_USBFILES:-/usr/sbin/kindling-usbfiles}
+# p4's own options (/etc/runit/1)
+VFAT_OPTS=rw,noatime,utf8,shortname=mixed,flush,umask=0022
+# sizes in KiB
+MIN_KB=262144          # 256 MB
+MARGIN_KB=65536        # 64 MB on top of 1 x rootfs.ext3 (room for an update)
+CAP_KB=4194303         # FAT32 file limit is 4294967295 bytes
+
+LOOP=""
+IMPORTED=0
+LEFT=0
+
+log() { echo "kindling-docimg: $*" >&2; }
+
+put_state() { # KEY=value...
+	mkdir -p "${STATE%/*}" 2>/dev/null
+	printf '%s\n' "$@" >"$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"
+}
+
+# Books stay a plain folder on p4: the image is missing, broken, or never made.
+give_up() { # <state> <reason>
+	log "$2 (books stay in the folder on storage)"
+	put_state "state=$1" "reason=$2"
+	exit "${FAIL_RC:-0}"
+}
+
+# <dir>: free KiB of its filesystem. statfs(2) via stat -f, not df: inside
+# the chroot busybox df walks /proc/mounts, which lists the stock root's
+# paths (/mnt/base-us ...), and fails without printing the line we need.
+avail_kb() {
+	${KINDLING_STATFS:-stat} -f -c '%a %S' "$1" 2>/dev/null |
+		awk 'NF == 2 { print int($1 * $2 / 1024); ok = 1 } END { if (!ok) print 0 }'
+}
+
+file_bytes() { stat -c %s "$1" 2>/dev/null || echo 0; }
+
+tree_kb() { # <dir>: sum of the file sizes, rounded up to KiB each
+	(cd "$1" 2>/dev/null && find . -type f -exec stat -c %s {} +) |
+		awk '{ k += int(($1 + 1023) / 1024) } END { print k + 0 }'
+}
+
+tree_list() { # <dir>: "size path" per file, sorted (copy verification)
+	(cd "$1" && find . -type f -exec stat -c '%s %n' {} +) | LC_ALL=C sort
+}
+
+attach_loop() { # <file>: first free of loop/8..15 (stock holds 0-7)
+	for _n in 8 9 10 11 12 13 14 15; do
+		if losetup "$LOOPDIR/$_n" "$1" 2>/dev/null; then
+			LOOP=$LOOPDIR/$_n
+			return 0
+		fi
+	done
+	return 1
+}
+
+release_loop() {
+	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null
+	LOOP=""
+}
+
+mount_loop() { # <dir>
+	mkdir -p "$1" 2>/dev/null
+	mount -t vfat -o "$VFAT_OPTS" "$LOOP" "$1"
+}
+
+image_size_mb() { awk -v b="$(file_bytes "$IMG")" 'BEGIN { print int(b / 1048576) }'; }
+
+# "dir/name (N).ext" for the first N >= 2 that is free
+free_name() { # <path>
+	_dir=${1%/*} _name=${1##*/}
+	case $_name in
+	?*.*) _base=${_name%.*} _ext=.${_name##*.} ;;
+	*) _base=$_name _ext="" ;;
+	esac
+	_i=2
+	while [ -e "$_dir/$_base ($_i)$_ext" ] || [ -L "$_dir/$_base ($_i)$_ext" ]; do
+		_i=$((_i + 1))
+	done
+	echo "$_dir/$_base ($_i)$_ext"
+}
+
+# Move every file under <src> into <dst> (both directories); IMPORTED and
+# LEFT count. A file whose image copy is identical is only deleted.
+import_tree() { # <src> <dst>
+	_list=$WORK/strays
+	(cd "$1" 2>/dev/null && find . -type f) >"$_list" 2>/dev/null || return 0
+	while IFS= read -r _rel; do
+		_rel=${_rel#./}
+		_s=$1/$_rel _d=$2/$_rel
+		if [ -e "$_d" ] || [ -L "$_d" ]; then
+			if [ -f "$_d" ] && cmp -s "$_s" "$_d"; then
+				rm -f "$_s" && log "already in the image: $_rel (storage copy deleted)"
+				continue
+			fi
+			_d=$(free_name "$_d")
+		fi
+		if mkdir -p "${_d%/*}" 2>/dev/null && cp -p "$_s" "$_d" 2>/dev/null &&
+		   [ "$(file_bytes "$_s")" = "$(file_bytes "$_d")" ]; then
+			rm -f "$_s"
+			IMPORTED=$((IMPORTED + 1))
+			log "imported $_rel${_d#"$2/$_rel"}"
+			[ "$_d" != "$2/$_rel" ] && log "  (name taken: saved as ${_d#"$2"/})"
+		else
+			rm -f "$_d"
+			LEFT=$((LEFT + 1))
+			log "could not import $_rel (image full?): left on storage"
+		fi
+	done <"$_list"
+	rm -f "$_list"
+	# empty folders left behind (documents/ itself stays: the mount point)
+	find "$1" -depth -type d ! -path "$1" -exec rmdir {} \; 2>/dev/null
+	return 0
+}
+
+# One-time copy of documents/ into a new image. Returns 1 (state written)
+# when it can't run.
+migrate() {
+	_books_kb=$(tree_kb "$DOCS")
+	_free_kb=$(avail_kb "$STORAGE")
+	_rootfs_kb=$(( ($(file_bytes "$ROOTFS") + 1023) / 1024 ))
+	# An update needs room for one more image (rootfs.ext3.new); applying it
+	# only renames (current -> .old, replacing the previous .old).
+	_size_kb=$((_free_kb - _rootfs_kb - MARGIN_KB))
+	[ "$_size_kb" -gt "$CAP_KB" ] && _size_kb=$CAP_KB
+	log "migration: books $((_books_kb / 1024)) MB, free $((_free_kb / 1024)) MB, rootfs $((_rootfs_kb / 1024)) MB -> image $((_size_kb / 1024)) MB"
+	if [ "$_size_kb" -lt "$MIN_KB" ]; then
+		put_state state=unavailable "reason=not enough free space for the books image ($((_free_kb / 1024)) MB free, needs $(( (MIN_KB + _rootfs_kb + MARGIN_KB) / 1024 )) MB)"
+		log "not enough free space for the books image: books stay in the folder"
+		return 1
+	fi
+	# FAT tables and slack: about 1/64 of the image at worst, plus 1 MB
+	if [ "$_size_kb" -lt $((_books_kb + _size_kb / 64 + 1024)) ]; then
+		put_state state=unavailable "reason=not enough free space: the books ($((_books_kb / 1024)) MB) don't fit in a $((_size_kb / 1024)) MB image"
+		log "books don't fit in a $((_size_kb / 1024)) MB image: books stay in the folder"
+		return 1
+	fi
+	if ! mkfs.vfat -F 32 -n KINDLING -C "$NEW" "$_size_kb" >/dev/null 2>&1; then
+		rm -f "$NEW"
+		put_state state=unavailable "reason=could not create the books image (mkfs.vfat failed)"
+		log "mkfs.vfat failed"
+		return 1
+	fi
+	if ! attach_loop "$NEW"; then
+		rm -f "$NEW"
+		put_state state=unavailable "reason=no free loop device for the books image"
+		log "no free loop device ($LOOPDIR/8-15)"
+		return 1
+	fi
+	if ! mount_loop "$WORK/new"; then
+		release_loop
+		rm -f "$NEW"
+		put_state state=unavailable "reason=could not mount the new books image"
+		log "mount of the new image failed"
+		return 1
+	fi
+	log "copying the books into the image..."
+	cp -pR "$DOCS/." "$WORK/new/" 2>/dev/null
+	_ok=0
+	tree_list "$DOCS" >"$WORK/list.p4" 2>/dev/null
+	tree_list "$WORK/new" >"$WORK/list.img" 2>/dev/null
+	cmp -s "$WORK/list.p4" "$WORK/list.img" && _ok=1
+	_count=$(grep -c . "$WORK/list.p4")
+	rm -f "$WORK/list.p4" "$WORK/list.img"
+	sync
+	if ! umount "$WORK/new"; then
+		# never lazy: an image still in use must not be renamed or deleted
+		log "cannot unmount the new image: migration abandoned for this boot"
+		put_state state=unavailable "reason=could not unmount the new books image"
+		return 1
+	fi
+	release_loop
+	if [ "$_ok" != 1 ]; then
+		rm -f "$NEW"
+		put_state state=unavailable "reason=copying the books into the image failed (nothing deleted)"
+		log "copy verification failed: image deleted, books untouched"
+		return 1
+	fi
+	if ! mv -f "$NEW" "$IMG"; then
+		rm -f "$NEW"
+		put_state state=unavailable "reason=could not rename the books image"
+		return 1
+	fi
+	sync
+	log "copied $_count files; deleting the originals"
+	# Verified just now: every file has its copy with the same size.
+	find "$DOCS" -depth ! -path "$DOCS" -exec rm -rf {} + 2>/dev/null
+	sync
+	return 0
+}
+
+# The loop device under the mounted image: the state file's loop=, else the
+# first of loop/8..15 whose status names documents.img.
+image_loop() {
+	_l=$(sed -n 's/^loop=//p' "$STATE" 2>/dev/null)
+	if [ -n "$_l" ]; then echo "$_l"; return 0; fi
+	for _n in 8 9 10 11 12 13 14 15; do
+		case $(losetup "$LOOPDIR/$_n" 2>/dev/null) in
+		*"$IMG"*) echo "$LOOPDIR/$_n"; return 0 ;;
+		esac
+	done
+	return 1
+}
+
+# umount: take the image off documents/ (kindling-usbfiles attach). Never
+# lazy: when busy, stderr gets "busy: <pid> <comm>, ..." and exit 1. The
+# state file is left as it is (kindling-usbfiles owns the exported state).
+cmd_umount() {
+	if ! mountpoint -q "$DOCS" 2>/dev/null; then
+		log "$DOCS is not mounted: nothing to do"
+		return 0
+	fi
+	_loop=$(image_loop)
+	sync
+	if ! umount "$DOCS" 2>/dev/null; then
+		_who=""
+		for _pid in $(fuser -m "$DOCS" 2>/dev/null); do
+			_pid=${_pid%%[!0-9]*}
+			[ -n "$_pid" ] || continue
+			_comm=$(cat "${KINDLING_SYSROOT:-}/proc/$_pid/comm" 2>/dev/null)
+			_who="${_who:+$_who, }$_pid ${_comm:-?}"
+		done
+		echo "busy: ${_who:-unknown}" >&2
+		return 1
+	fi
+	if [ -n "$_loop" ]; then
+		losetup -d "$_loop" 2>/dev/null || log "WARNING: could not free $_loop"
+	else
+		log "WARNING: loop device of the image not found: not freed"
+	fi
+	log "unmounted $DOCS"
+	return 0
+}
+
+CMD=${1:-}
+case $CMD in
+boot) FAIL_RC=0 ;;
+mount | umount) FAIL_RC=1 ;;
+*) echo "usage: kindling-docimg boot|mount|umount" >&2; exit 2 ;;
+esac
+
+if [ "$CMD" = umount ]; then
+	cmd_umount
+	exit $?
+fi
+
+if ! mountpoint -q "$STORAGE" 2>/dev/null || [ ! -d "$KDIR" ]; then
+	give_up unavailable "storage not mounted"
+fi
+
+if [ -x "$USBFILES" ] && [ "$("$USBFILES" status 2>/dev/null)" = attached ]; then
+	if [ "$CMD" = mount ]; then
+		echo "kindling-docimg: the books image is exported over USB: not mounted" >&2
+		exit 1
+	fi
+	log "image exported over USB: left alone"
+	exit 0
+fi
+
+if mountpoint -q "$DOCS" 2>/dev/null; then
+	_prev=$(sed -n 's/^imported=//p' "$STATE" 2>/dev/null)
+	_loop=$(sed -n 's/^loop=//p' "$STATE" 2>/dev/null)
+	set -- state=mounted "size_mb=$(image_size_mb)" "free_mb=$(( $(avail_kb "$DOCS") / 1024 ))" \
+		"imported=${_prev:-0}"
+	[ -n "$_loop" ] && set -- "$@" "loop=$_loop"
+	put_state "$@"
+	exit 0
+fi
+
+mkdir -p "$DOCS" "$WORK" 2>/dev/null
+
+if [ "$CMD" = boot ]; then
+	if [ -e "$NEW" ]; then
+		rm -f "$NEW"
+		log "removed an unfinished $NEW (interrupted copy): starting over"
+	fi
+	if [ ! -e "$MARK" ] && [ ! -e "$IMG" ]; then
+		migrate || exit 0
+	fi
+fi
+
+[ -f "$IMG" ] || give_up folder "kindling/documents.img is missing"
+
+fsck.vfat -a "$IMG" >/dev/null 2>&1
+rc=$?
+case $rc in
+0) ;;
+1) log "fsck.vfat fixed errors in the image" ;;
+*) give_up folder "the books image failed its check (fsck.vfat exit $rc)" ;;
+esac
+
+attach_loop "$IMG" || give_up folder "no free loop device for the books image"
+
+# boot: strays first, while the p4 folder is still visible.
+if [ "$CMD" = boot ]; then
+	if mount_loop "$WORK/img"; then
+		import_tree "$DOCS" "$WORK/img"
+		sync
+		if ! umount "$WORK/img"; then
+			# the loop stays attached: it is still mounted at the staging dir
+			give_up folder "could not unmount the books image from $WORK/img"
+		fi
+	else
+		release_loop
+		give_up folder "could not mount the books image"
+	fi
+	[ "$IMPORTED" -gt 0 ] && log "moved $IMPORTED file(s) from storage into the image"
+	[ "$LEFT" -gt 0 ] && log "$LEFT file(s) did not fit in the image: still in the storage folder, hidden while the image is mounted"
+else
+	IMPORTED=$(sed -n 's/^imported=//p' "$STATE" 2>/dev/null)
+	IMPORTED=${IMPORTED:-0}
+fi
+
+if ! mount_loop "$DOCS"; then
+	release_loop
+	give_up folder "could not mount the books image on $DOCS"
+fi
+if [ "$CMD" = boot ] && [ ! -e "$MARK" ]; then
+	: >"$MARK" && sync
+	log "migration done: books are in kindling/documents.img"
+fi
+
+set -- state=mounted "size_mb=$(image_size_mb)" "free_mb=$(( $(avail_kb "$DOCS") / 1024 ))" "imported=$IMPORTED"
+[ "$LEFT" -gt 0 ] && set -- "$@" "left=$LEFT"
+set -- "$@" "loop=$LOOP"
+put_state "$@"
+log "mounted $IMG ($LOOP) on $DOCS"
+exit 0

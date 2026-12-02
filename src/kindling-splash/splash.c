@@ -24,7 +24,7 @@
  *
  * Steps, in screen order: kernel (always "ok"; label from uname -r),
  * storage, rootfs (label: the image version, the "git:" line of
- * /etc/kindling-release), e2fsck, amazon, runit, launcher. A finished step
+ * /etc/kindling-release), e2fsck, amazon, runit, books, launcher. A finished step
  * shows its result, the first unfinished one a cursor "_", the ones after it
  * nothing yet. An unfinished step with a finished one after it shows "--"
  * (never reported, e.g. by an older emergency.sh).
@@ -84,7 +84,7 @@
 /* ---- boot steps ---------------------------------------------------------- */
 
 enum { STEP_KERNEL, STEP_STORAGE, STEP_ROOTFS, STEP_E2FSCK, STEP_AMAZON, STEP_RUNIT,
-       STEP_LAUNCHER, NSTEPS };
+       STEP_BOOKS, STEP_LAUNCHER, NSTEPS };
 
 static const struct {
     const char *id;
@@ -96,6 +96,7 @@ static const struct {
     [STEP_E2FSCK] = {"e2fsck", "e2fsck"},
     [STEP_AMAZON] = {"amazon", "amazon stack"},
     [STEP_RUNIT] = {"runit", "runit stage 1"},
+    [STEP_BOOKS] = {"books", "books"},
     [STEP_LAUNCHER] = {"launcher", "launcher"},
 };
 
@@ -574,7 +575,7 @@ static int usage(const char *argv0)
             "       %s --step ID RESULT [-w] [-F FB.pgm]\n"
             "       %s -o OUT.pgm|OUT.png             initial splash into a file\n"
             "       %s -t                             current splash as text\n"
-            "steps: kernel storage rootfs e2fsck amazon runit launcher\n",
+            "steps: kernel storage rootfs e2fsck amazon runit books launcher\n",
             argv0, argv0, argv0, argv0);
     return 2;
 }

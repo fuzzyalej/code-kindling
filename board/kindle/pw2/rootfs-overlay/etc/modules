@@ -6,4 +6,4 @@
 # if a cold boot straight into Code Kindling needs them:
 #mxc_epdc_eink
 #mxc_epdc_fb
-# g_ether is loaded by the usbnet service; the WiFi driver by the wifi task.
+# g_ether is loaded by the usb service; the WiFi driver by the wifi task.

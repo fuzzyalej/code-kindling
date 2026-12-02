@@ -87,4 +87,13 @@ int pd_min_timeout(long long a, long long b);
  */
 int pd_parse_seconds_ms(const char *s, long long *out_ms);
 
+/*
+ * Suspend guard. nosuspend_present: the flag file $KINDLING_NOSUSPEND
+ * (default /run/kindling-nosuspend, created by `kindling-usbfiles attach`,
+ * removed by `detach`) exists. Returns the reason to log ("usb drive
+ * attached") when neither the power key nor the idle timeout may suspend,
+ * NULL when suspend may go ahead.
+ */
+const char *pd_suspend_blocked(int nosuspend_present);
+
 #endif

@@ -7,6 +7,9 @@
  *   search  "Search…", or the query with a ✕ clear; tapping it opens the
  *           search (search.c)
  *   grid    3 x 3 tiles: cover (image or typographic) + name under it
+ *   connect "Connect to computer", only when home_t.usb_button (USB usage =
+ *           Files without host detection, charger plugged in); the grid
+ *           gives up KL_ROW_H for it
  *   pager   Prev / Page x / y / Next
  *
  * Input: tap a tile = open the book; tap a tab = show that shelf; swipe
@@ -262,6 +265,22 @@ void home_draw_search_field(kl_ui_t *ui, kindle_rect_t s, const char *text, int 
     ui_text_in(ui, ui->font_m, t, 16, KL_ALIGN_LEFT, p, KINDLE_BLACK);
 }
 
+/* ---- layout ---------------------------------------------------------------------- */
+
+/* kl_home_layout, minus the connect row when the button is shown. */
+static kl_home_layout_t layout(const home_t *h, const kl_ui_t *ui, kindle_rect_t *connect)
+{
+    kl_home_layout_t l = kl_home_layout(ui->w, ui->h);
+    kindle_rect_t c = {0, 0, 0, 0};
+    if (h->usb_button && l.grid.h > 3 * KL_ROW_H) {
+        l.grid.h -= KL_ROW_H;
+        c = (kindle_rect_t){KL_MARGIN, l.grid.y + l.grid.h, ui->w - 2 * KL_MARGIN, KL_ROW_H};
+    }
+    if (connect)
+        *connect = c;
+    return l;
+}
+
 /* ---- grid ------------------------------------------------------------------------ */
 
 static kl_book_t *tile_book(home_t *h, int i)
@@ -295,8 +314,11 @@ void home_draw(home_t *h, kl_ui_t *ui)
 {
     if (!h->scanned)
         home_rescan(h);
-    kl_home_layout_t l = kl_home_layout(ui->w, ui->h);
+    kindle_rect_t connect;
+    kl_home_layout_t l = layout(h, ui, &connect);
     ui_clear(ui, kl_content_rect(ui->w, ui->h));
+    if (connect.w > 0)
+        ui_button(ui, connect, "Connect to computer", 0);
 
     h->page = kl_page_clamp(h->page, h->view.n, TILES);
     int pages = kl_page_count(h->view.n, TILES);
@@ -336,7 +358,7 @@ void home_draw(home_t *h, kl_ui_t *ui)
 
 void home_covers_changed(home_t *h, kl_ui_t *ui)
 {
-    kl_home_layout_t l = kl_home_layout(ui->w, ui->h);
+    kl_home_layout_t l = layout(h, ui, NULL);
     for (int i = 0; i < TILES; i++) {
         const kl_book_t *b = tile_book(h, i);
         if (!b)
@@ -372,7 +394,8 @@ static home_action_t page_by(home_t *h, int delta)
 
 home_action_t home_handle_event(home_t *h, kl_ui_t *ui, const kindle_event_t *ev)
 {
-    kl_home_layout_t l = kl_home_layout(ui->w, ui->h);
+    kindle_rect_t connect;
+    kl_home_layout_t l = layout(h, ui, &connect);
     if (ev->type == KINDLE_EVENT_SWIPE) {
         switch (ev->swipe.dir) {
         case KINDLE_SWIPE_LEFT:
@@ -405,6 +428,11 @@ home_action_t home_handle_event(home_t *h, kl_ui_t *ui, const kindle_event_t *ev
             return act(HOME_ACTION_REFRESH);
         }
         return home_search(h, ui);
+    }
+
+    if (connect.w > 0 && kindle_rect_contains(connect, x, y)) {
+        ui_press(ui, connect);
+        return act(HOME_ACTION_USB_CONNECT);
     }
 
     kl_pager_hit_t ph = kl_pager_hit(l.pager, x, y);

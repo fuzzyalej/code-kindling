@@ -1,0 +1,40 @@
+#!/bin/sh
+# Stub kindling-usbfiles (attach|detach|status) for host tests. Logs
+# "kindling-usbfiles|<args joined by |>" to $KL_STUB_LOG. With
+# $KL_STUB_USBFILES (a directory) set:
+#   state      "idle" or "attached": written by attach/detach, printed by status
+#   attach.rc  exit code of attach (default 0); nonzero: attach.err on stderr
+#              (default "busy: 123 kindling-cover") and the state is unchanged
+#   detach.rc  the same for detach (detach.err, default "busy: the computer is
+#              using the drive; eject it there")
+if [ -n "${KL_STUB_LOG:-}" ]; then
+	( IFS='|'; printf 'kindling-usbfiles|%s\n' "$*" ) >> "$KL_STUB_LOG"
+fi
+D=${KL_STUB_USBFILES:-}
+case "$1" in
+attach)
+	rc=0
+	[ -n "$D" ] && [ -s "$D/attach.rc" ] && rc=$(cat "$D/attach.rc")
+	if [ "$rc" -ne 0 ]; then
+		if [ -n "$D" ] && [ -s "$D/attach.err" ]; then cat "$D/attach.err" >&2
+		else echo "busy: 123 kindling-cover" >&2; fi
+		exit "$rc"
+	fi
+	[ -n "$D" ] && echo attached > "$D/state"
+	exit 0 ;;
+detach)
+	rc=0
+	[ -n "$D" ] && [ -s "$D/detach.rc" ] && rc=$(cat "$D/detach.rc")
+	if [ "$rc" -ne 0 ]; then
+		if [ -n "$D" ] && [ -s "$D/detach.err" ]; then cat "$D/detach.err" >&2
+		else echo "busy: the computer is using the drive; eject it there" >&2; fi
+		exit "$rc"
+	fi
+	[ -n "$D" ] && echo idle > "$D/state"
+	exit 0 ;;
+status)
+	if [ -n "$D" ] && [ -s "$D/state" ]; then cat "$D/state"; else echo idle; fi
+	exit 0 ;;
+esac
+echo "usage: kindling-usbfiles attach|detach|status" >&2
+exit 2

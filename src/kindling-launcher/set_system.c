@@ -6,7 +6,7 @@
  *   Logs                                      >    boot, services, system, previous boot
  *   System information                        >    nested screen
  *   Credits                                   >    /usr/share/kindling/CREDITS.txt
- *   USB file transfer                         >    explains; offers boot to stock
+ *   USB file transfer                         >    explains USB usage = Files
  *
  * The file logic (update checks and staging, the scripts list, log tails) is
  * in sysupd.c; scripts run as background jobs (exec.h kl_job_*) so the screen
@@ -34,12 +34,11 @@ typedef struct {
     kl_update_t upd;  /* update/ as of the last enter or redraw */
 } sys_t;
 
-#define USB_MSG                                                                         \
-    "USB mass storage can't be used while Code Kindling runs: its own system image "   \
-    "lives on the storage partition, and a computer writing to it at the same time "  \
-    "would corrupt it.\n"                                                              \
-    "Use scp/SFTP over WiFi or USB networking, or reboot into the stock Kindle "       \
-    "software for USB transfer."
+/* No "Open USB usage" button: Settings has no jumps between groups. */
+#define USB_MSG                                                                           \
+    "Set Settings \xe2\x86\x92 Network \xe2\x86\x92 USB usage to Files, then connect the " \
+    "Kindle to a computer: your books appear as a drive named KINDLING. The stock Kindle " \
+    "software can't see these books; they live in kindling/documents.img."
 
 #define UPDATE_NONE "Put rootfs.ext3 in kindling/update/"
 #define UPDATE_NONE_MSG                                                                \
@@ -421,8 +420,8 @@ static kl_action_t sys_handle(void *p, kl_ui_t *ui, const kindle_event_t *ev)
         log_sys("information");
         break;
     case ROW_USB:
-        if (ui_confirm(ui, "USB file transfer", USB_MSG, "Cancel", "Reboot to stock") == 1)
-            settings_boot_to_stock(ui);
+        log_sys("usb file transfer");
+        ui_message(ui, "USB file transfer", USB_MSG, 60000);
         break;
     default:
         break;
@@ -477,7 +476,7 @@ static void sys_render(void *p, kl_ui_t *ui, kl_shot_fn shot, void *ctx)
     statusbar_draw(ui);
     ui_nav(ui, SCREEN_SETTINGS);
     sys_draw(s, ui);
-    ui_dialog_draw(ui, "USB file transfer", USB_MSG, "Cancel", "Reboot to stock");
+    ui_dialog_draw(ui, "USB file transfer", USB_MSG, "OK", NULL);
     shot(ui, "settings-usb", ctx);
     statusbar_draw(ui);
     ui_nav(ui, SCREEN_SETTINGS);

@@ -145,7 +145,7 @@ from a computer: put `kindling/wifi.txt` on the storage
 (`ssid=`/`psk=` lines, see [USING.md](USING.md#wifi)); it is imported at
 the next launcher start.
 
-**Books:** copy them into `documents/` (a folder in it = a shelf):
+**Books:** copy them into `documents/` (a folder in it = a shelf), or set Settings → Network → USB usage → Files and drag them onto the KINDLING drive ([USING.md](USING.md#usb-drive-files-mode)):
 
 ```sh
 scp -r "Science Fiction" root@192.168.15.244:/mnt/storage/documents/
@@ -223,6 +223,12 @@ change made under `/etc`, `/root` or `/var` on the device.
 
 ## 9. Uninstalling
 
+**Before deleting `kindling/`, copy your books out.** They live in
+`kindling/documents.img`, so deleting `kindling/` deletes them. Either use
+Files mode (Settings → Network → USB usage) and copy the drive's contents to
+your computer, or copy `kindling/documents.img` to your computer and open or
+mount it there (it is a plain FAT image).
+
 1. Boot stock (cable in at boot), USBNetwork on.
 2. If you installed them: `scripts/uninstall-early-boot.sh` and
    `scripts/uninstall-boot-splash.sh`. These are the only changes ever made
@@ -232,4 +238,4 @@ change made under `/etc`, `/root` or `/var` on the device.
    `kindling/emergency.sh.orig` exists (the jailbreak's own script), move it
    back to `/mnt/us/emergency.sh` first.
 
-Your books in `documents/` stay where they are.
+Your books do not stay: they are in `kindling/documents.img` (see the warning above), and stock doesn't see them in `documents/`.

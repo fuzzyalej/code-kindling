@@ -167,3 +167,39 @@ Checked by the owner on the panel, with `KINDLING_DEBUG=1` logs from the device:
 | Sleep/wake | sleep screen from the reader; wake redraws a clean page. Power-key sleep used to wake at once (all UIs): the PMIC onkey-release IRQ fired inside the kernel's suspend, stretched to ~0.45 s by the sleep screen's GC16 still in flight. Fixed in kindling-powerd: suspend on release, 1 s settle (`KINDLING_SUSPEND_DELAY_MS`), key-up check. After the fix: `irq pending` count 0, `onkey_press`/`onkey_rel` 3/3 |
 | Formats | EPUB, PDF, CBZ, FB2, XPS open in the reader; `broken.epub` shows "Cannot open book" (exit 2, "cannot find end of central directory") |
 | Refresh | GL16 turns + GC16 every 6th kept; the owner accepted the turn effect (REAGL not needed) |
+
+## USB files spike (2026-12-02)
+
+Code Kindling running (image 2026-12-02 10:49 UTC), SSH over WiFi, the cable
+to a computer through a hub, then a wall charger. `g_ether` unloaded by hand
+(`sv down /etc/service/usbnet; rmmod g_ether`).
+
+| Item | Value | Used by |
+|------|-------|---------|
+| Gadget modules | `g_ether`, `g_file_storage`, `g_serial` (+ `arcotg_udc`) in `/lib/modules/3.0.35-lab126/kernel/drivers/usb/gadget/`; no `g_multi`, no `g_ffs` | usb service |
+| `g_file_storage file=<img> removable=1` | loads (rc 0), the computer sees the FAT image as a drive and its files | usb service |
+| LUN backing file | `/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file`; writing a path attaches (drive reappears on the computer without replugging), the computer's eject empties it (`send_offline_uevent … unsafe 0`) | kindling-usbfiles |
+| Host vs charger | `/sys/devices/platform/fsl-usb2-udc/gadget/connected` = 1 with a computer (also with no medium loaded), 0 on a wall charger; `max77696-charger/online` = 1 for both. No `suspended` attribute | usb service (link detection) |
+| macOS eject (2026-12-02) | the LUN file is **not** emptied, and the medium is not locked while mounted (clearing the LUN from the Kindle succeeds under a mounted volume). The FAT32 clean bit works: FAT[1] (byte `bytes/sector * reserved + 4` of the image, BPB offsets 11 and 14) reads `07ffffff` while mounted, `0fffffff` after the eject; `dd` of the image on the Kindle sees it live | usb service (`kindling-usbfiles hostclean`) |
+| `ifconfig usb0` with no usb0 | the kernel autoloads g_ether (`Loading kernel module for a network device with CAP_SYS_MODULE (deprecated)…`): nothing may name usb0 unless `/sys/class/net/usb0` exists | usb service, kindling-usbinet |
+| Unplug without eject | `connected` → 0, the LUN file **stays set** (`unsafe 1`): the service must detach + fsck itself | usb service |
+| Suspend while attached | power-key suspend: the gadget suspends, the computer loses the drive, the Kindle wakes again within ~1 s by itself and the drive re-attaches (`fsg_resume`, `fsg_disconnect … unsafe 1`). Suspend is not usable while the drive is attached | powerd guard |
+| Unloading the gadget while on a computer | charging continues (`max77696-charger/online` 1, battery current unchanged) | usb service (none mode, mode switches) |
+| Loop devices | `/dev/loop/0`–`7` are taken by stock (p4, rootfs.ext3, squashfs); busybox `mount -o loop` picks `/dev/loop8`, which doesn't exist (nodes are `/dev/loop/N`): use `losetup /dev/loop/8 <img>` explicitly | kindling-docimg |
+| FAT tools | our image: busybox `mkdosfs` only (no fsck); stock root has `mkfs.vfat`, `fsck.vfat`, `dosfsck`, `mkdosfs` (dosfstools) | kindling-docimg |
+
+### USB files on the device (2026-12-02, image 6c86614)
+
+| Check | Result |
+|-------|--------|
+| First migration | 160 books (62 MB) into a 762 MB image in ~277 s (mkfs.fat zero-fills on vfat); all 160 md5-identical to a host backup |
+| Files mode on macOS | drive KINDLING with the shelves; a copied EPUB arrives intact (`unzip -t` rc 0); macOS adds `._*`, `.Spotlight-V100`, `.fseventsd`, `.Trashes` (dot files: the library skips them) |
+| Stop while the Mac has it mounted | refused ("Can't stop yet"), logged by kindling-usbfiles |
+| Mac eject | back to Home within ~2 s with the change in the library (clean bit dirty → clean) |
+| Power key while attached | no sleep |
+| usb service restart in files mode | no g_ether autoload any more |
+| `max77696-charger/online` after unplug | stayed 1 while the kernel logged `charger disconnected` (seen once): don't rely on it for "cable out" |
+| Book open when the cable goes in | reader closes at the same page, then the Connected screen (owner-checked) |
+| Wall charger in Files mode | nothing shown, reading continues (owner-checked) |
+| Cable pulled without eject | back to Home, books checked and remounted (owner-checked) |
+| USB usage → Network / Nothing | SSH over the cable works again / no USB device (owner-checked) |

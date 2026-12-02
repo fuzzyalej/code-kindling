@@ -96,6 +96,12 @@ t_stage1_hooks() {
     a="$(grep -n '^splash --step runit ok$' "$r1" | cut -d: -f1)"
     b="$(grep -n '^log "stage 1 done"$' "$r1" | cut -d: -f1)"
     [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok || bad "stage 1 does not report 'runit ok' at its end"
+    # the books row: kindling-docimg's state, after it ran, before 'launcher ok'
+    a="$(grep -n '/usr/sbin/kindling-docimg boot' "$run" | head -n 1 | cut -d: -f1)"
+    b="$(grep -n 'kindling-splash --step books ' "$run" | head -n 1 | cut -d: -f1)"
+    c="$(grep -n 'kindling-splash --step launcher ok' "$run" | cut -d: -f1)"
+    [ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && ok ||
+        bad "run script does not report 'books' after kindling-docimg and before 'launcher ok'"
     a="$(grep -n 'kindling-splash --step launcher ok' "$run" | cut -d: -f1)"
     b="$(grep -n '^exec /usr/bin/kindling-launcher' "$run" | cut -d: -f1)"
     [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && ok || bad "run script does not report 'launcher ok' before the launcher"

@@ -23,8 +23,8 @@ Buildroot tree, services and the boot contract. To install on a Kindle see
 
 The host scripts (`deploy.sh`, `setup-first-time.sh`, the early-boot and
 splash installers, ...) talk to the Kindle as root over SSH at
-`KINDLE_IP` (default `192.168.15.244`): USBNetwork on stock, the `usbnet`
-service in Code Kindling. Give the host side of the cable
+`KINDLE_IP` (default `192.168.15.244`): USBNetwork on stock, the `usb`
+service in Code Kindling (USB usage: Network). Give the host side of the cable
 `192.168.15.201/24` (`sudo ip addr add 192.168.15.201/24 dev usb0`; the
 interface name may differ). If a script says it "cannot reach" the device,
 check that, then `ssh root@192.168.15.244`. Details:
@@ -157,7 +157,7 @@ at the next update.
 
 * runit service directories live in `rootfs-overlay/etc/sv/<name>/`.
 * `post-build.sh` enables services in `/etc/service`. The list is:
-  syslogd, klogd, kindling-logkeeper, usbnet, dropbear, wpa_supplicant,
+  syslogd, klogd, kindling-logkeeper, usb, dropbear, wpa_supplicant,
   wpa_actions, udhcpc, ntp. kindling-powerd
   and kindling-launcher are added automatically once their binaries exist.
 * WiFi DHCP: `udhcpc` only runs while wpa_supplicant reports
@@ -185,7 +185,7 @@ at the next update.
   `scp` (SFTP mode, the OpenSSH ≥ 9 default) and `sftp` work.
 * To change the list, edit `SERVICES` in `post-build.sh`, or pass `name` /
   `-name` through `BR2_ROOTFS_POST_SCRIPT_ARGS` (the QEMU config drops the
-  wifi and usbnet services this way).
+  wifi and usb services this way).
 
 ## Boot contract (with `scripts/emergency.sh`)
 
@@ -202,7 +202,10 @@ at the next update.
 * **Stage 2** sends service output to `/run/kindling/runsvdir.log` (tmpfs,
   capped by kindling-logkeeper) and execs `runsvdir`. It does **not** touch
   `boot.attempts`: only kindling-launcher's "boot good" (60 s up + full
-  refresh + touch) deletes it, together with `update.trial`.
+  refresh + touch) deletes it, together with `update.trial`. Then, if less
+  than `rootfs.ext3` + 64 MB is free on the storage, it also deletes
+  `rootfs.ext3.old` so the next update fits (`deploy.sh` does the same
+  before uploading when the image + 16 MiB doesn't fit).
 * **`reboot` / `poweroff`** (kindling-shutdown) record the request in
   `/run/runit/` and end stage 2. Avoid `reboot -f` (skips the clean unmount
   of the FAT partition).

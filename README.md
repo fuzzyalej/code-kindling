@@ -13,13 +13,14 @@ always boot back into it.
   and delete shelves and move, rename or delete books.
 - **Reader** (MuPDF): EPUB, PDF, CBZ, FB2 and XPS. Literata or Inter, text
   sizes, contents, in-book links, and it reopens where you left off.
-- **Settings**: WiFi with password entry, SSH on/off, internet over USB,
+- **Settings**: WiFi with password entry, SSH on/off, USB usage, internet over USB,
   airplane mode, frontlight, sleep screen (graffiti, book cover or blank),
   reading defaults, battery, time zone and network time, owner details,
   install an update, run a script, logs.
 - **SSH and SFTP** (dropbear) over the USB cable, and over WiFi once you add a
-  key. Books go in with `scp`; what you see on the device is the folders you
-  see over SSH.
+  key. Books go in with `scp`, or over USB: set USB usage to Files and the
+  Kindle shows up as a drive with just your books. What you see on the
+  device is the folders you see over SSH.
 - **No cloud, no store, no ads, no telemetry.**
 
 ## Status

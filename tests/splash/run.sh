@@ -59,20 +59,25 @@ LC_ALL=C grep -q '[^ -~]' "$ROOT/assets/splash.txt" && fail "splash.txt has non-
 
 # ---- text layout -----------------------------------------------------------------
 fresh
-KINDLING_SPLASH_STEPS="$EARLY_STEPS runit=ok" "$BIN" -t >"$D/final.txt"
+KINDLING_SPLASH_STEPS="$EARLY_STEPS runit=ok books=mounted" "$BIN" -t >"$D/final.txt"
 sed 's/{GIT}/1234abcd/' "$ROOT/assets/splash.txt" | diff - "$D/final.txt" >"$D/diff" &&
     ok "all steps but the launcher done == assets/splash.txt" ||
     { fail "layout differs from assets/splash.txt:"; cat "$D/diff"; }
 "$BIN" -t >"$D/initial.txt"
 grep -q '^  \[\*\] kernel 3.0.35-lab126 \.* ok$' "$D/initial.txt" &&
     grep -q '^  \[\*\] user storage \.* _$' "$D/initial.txt" &&
-    ! grep -q 'rootfs\|launcher' "$D/initial.txt" &&
+    ! grep -q 'rootfs\|books\|launcher' "$D/initial.txt" &&
     ok "initial: kernel ok, storage pending, the rest not shown yet" ||
     { fail "initial state text"; grep -n '\[\*\]' "$D/initial.txt"; }
 KINDLING_SPLASH_STEPS="runit=ok" "$BIN" -t | grep -c ' --$' | grep -qx 4 &&
     ok "steps never reported show '--'" || fail "unreported steps"
 (unset KINDLING_SPLASH_KERNEL; "$BIN" -t) | grep -q "kernel $(uname -r) " &&
     ok "kernel label is uname -r" || fail "kernel label"
+# kindling-docimg's states fit on the books row, uncut
+for r in mounted folder unavailable; do
+    KINDLING_SPLASH_STEPS="$EARLY_STEPS runit=ok books=$r" "$BIN" -t |
+        grep -q "^  \[\*\] books \.* $r\$" && ok "books row shows '$r' whole" || fail "books row cuts '$r'"
+done
 echo "git: 0123456789abcdef0123456789abcdef-dirty" >"$D/release"
 KINDLING_SPLASH_STEPS="$EARLY_STEPS" "$BIN" -t | grep '\[\*\] rootfs' >"$D/long"
 awk '{ exit !(length($0) <= '"$COLS"' && $0 ~ /\.\.\. ok$/) }' "$D/long" &&
@@ -129,11 +134,11 @@ grep -qx 'kindling-splash: splash already up, 5 step row(s) updated (DU)' "$D/dr
 log=$(cat "$D/fb.pgm.log")
 grep -q GC16 "$D/fb.pgm.log" && fail "stage 1 flashed (GC16) over the early splash: $log" ||
     ok "stage 1 over the early splash: no GC16 ($log)"
-# Steps storage..runit are art rows 22..26 (0-based): y = 92 + 24*row.
-[ "$log" = "DU 0 620 758 120" ] && ok "one DU of exactly the rows that changed (storage..runit)" ||
-    fail "expected 'DU 0 620 758 120', got '$log'"
-rows_within "$PNG" "$D/fb.pgm" 620 739 && ok "pixels changed only inside those rows" ||
-    fail "changed rows $(py rows "$PNG" "$D/fb.pgm") not within 620..739"
+# Steps storage..runit are art rows 22..26 (0-based): y = 80 + 24*row.
+[ "$log" = "DU 0 608 758 120" ] && ok "one DU of exactly the rows that changed (storage..runit)" ||
+    fail "expected 'DU 0 608 758 120', got '$log'"
+rows_within "$PNG" "$D/fb.pgm" 608 727 && ok "pixels changed only inside those rows" ||
+    fail "changed rows $(py rows "$PNG" "$D/fb.pgm") not within 608..727"
 fresh
 py fill "$D/ref.pgm" white
 KINDLING_SPLASH_STEPS="$EARLY_STEPS" "$BIN" -F "$D/ref.pgm"
@@ -148,19 +153,27 @@ py fill "$D/fb.pgm" "$PNG"
 : >"$D/fb.pgm.log"
 cp "$D/fb.pgm" "$D/before.pgm"
 "$BIN" --step runit ok -F "$D/fb.pgm"; rc=$?
-[ $rc -eq 0 ] && [ "$(cat "$D/fb.pgm.log")" = "DU 0 716 758 48" ] &&
-    ok "--step runit: DU of the runit + launcher rows only" ||
+[ $rc -eq 0 ] && [ "$(cat "$D/fb.pgm.log")" = "DU 0 704 758 48" ] &&
+    ok "--step runit: DU of the runit + books rows only" ||
     fail "--step runit rc=$rc refreshes '$(cat "$D/fb.pgm.log")'"
-rows_within "$D/before.pgm" "$D/fb.pgm" 716 763 && ok "pixels changed only in rows 716..763" ||
+rows_within "$D/before.pgm" "$D/fb.pgm" 704 751 && ok "pixels changed only in rows 704..751" ||
     fail "--step runit changed rows $(py rows "$D/before.pgm" "$D/fb.pgm")"
 py ocr "$D/fb.pgm" $FH "$COLS" "$ROWS" >"$D/ocr.txt"
-grep -q '^  \[\*\] runit stage 1 \.* ok$' "$D/ocr.txt" && grep -q '^  \[\*\] launcher \.* _$' "$D/ocr.txt" &&
-    ok "OCR after --step runit: 'runit stage 1 ... ok', 'launcher ... _'" || fail "OCR after --step runit"
+grep -q '^  \[\*\] runit stage 1 \.* ok$' "$D/ocr.txt" && grep -q '^  \[\*\] books \.* _$' "$D/ocr.txt" &&
+    ! grep -q launcher "$D/ocr.txt" &&
+    ok "OCR after --step runit: 'runit stage 1 ... ok', 'books ... _'" || fail "OCR after --step runit"
 : >"$D/fb.pgm.log"
 "$BIN" --step runit ok -F "$D/fb.pgm"
 [ ! -s "$D/fb.pgm.log" ] && ok "same step again: no refresh" || fail "repeated step refreshed"
+"$BIN" --step books mounted -F "$D/fb.pgm"
+[ "$(cat "$D/fb.pgm.log")" = "DU 0 728 758 48" ] && ok "--step books: DU of the books + launcher rows" ||
+    fail "--step books refreshes '$(cat "$D/fb.pgm.log")'"
+py ocr "$D/fb.pgm" $FH "$COLS" "$ROWS" >"$D/ocr.txt"
+grep -q '^  \[\*\] books \.* mounted$' "$D/ocr.txt" && grep -q '^  \[\*\] launcher \.* _$' "$D/ocr.txt" &&
+    ok "OCR after --step books: 'books ... mounted', 'launcher ... _'" || fail "OCR after --step books"
+: >"$D/fb.pgm.log"
 "$BIN" --step launcher ok -F "$D/fb.pgm"
-[ "$(cat "$D/fb.pgm.log")" = "DU 0 740 758 24" ] && ok "--step launcher: DU of its row" ||
+[ "$(cat "$D/fb.pgm.log")" = "DU 0 752 758 24" ] && ok "--step launcher: DU of its row" ||
     fail "--step launcher refreshes '$(cat "$D/fb.pgm.log")'"
 sed 's/{GIT}/1234abcd/; s/launcher \(\.*\) _$/launcher \1 ok/' "$ROOT/assets/splash.txt" >"$D/done.txt"
 py ocr "$D/fb.pgm" $FH "$COLS" "$ROWS" | diff "$D/done.txt" - >"$D/diff" &&
@@ -185,11 +198,11 @@ py ocr "$D/fb.pgm" $FH "$COLS" "$ROWS" | grep -q '^  \[\*\] user storage \.* ok$
 # Concurrent steps (stage 1's background draw racing the next step): none lost.
 fresh
 py fill "$D/fb.pgm" white
-for s in storage rootfs e2fsck amazon runit launcher; do
+for s in storage rootfs e2fsck amazon runit books launcher; do
     "$BIN" --step "$s" ok -F "$D/fb.pgm" &
 done
 wait
-[ "$(wc -l <"$D/state")" -eq 7 ] && ok "6 concurrent --step calls: all recorded" ||
+[ "$(wc -l <"$D/state")" -eq 8 ] && ok "7 concurrent --step calls: all recorded" ||
     fail "concurrent steps lost: $(cat "$D/state")"
 
 # ---- never in the way -------------------------------------------------------------
@@ -233,6 +246,7 @@ if [ -n "${SPLASH_PREVIEW_DIR:-}" ]; then
     "$BIN" -F "$D/p.pgm" --step runit ok
     python3 -I -c "
 from PIL import Image; Image.open('$D/p.pgm').save('$SPLASH_PREVIEW_DIR/2-stage1-runit-done.png')"
+    "$BIN" -F "$D/p.pgm" --step books mounted
     "$BIN" -F "$D/p.pgm" --step launcher ok
     python3 -I -c "
 from PIL import Image; Image.open('$D/p.pgm').save('$SPLASH_PREVIEW_DIR/3-launcher-ok.png')"

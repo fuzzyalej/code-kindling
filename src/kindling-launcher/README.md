@@ -188,6 +188,9 @@ there.
 | `KINDLING_WPA_CLI` / `KINDLING_WPA_CTRL` / `KINDLING_WIFI_IFACE` | `wpa_cli` / `/var/run/wpa_supplicant` / `wlan0` | |
 | `KINDLING_SV` / `KINDLING_SV_DIR` | `sv` / `/etc/sv` | runit control |
 | `KINDLING_HOSTNAME_CMD` | `hostname` | applies a new device name (Settings → Device) |
+| `KINDLING_USB_STATE` | `/run/kindling-usb` | the usb service's state (`mode=`, `link=`, `medium=`); missing = Network, no link |
+| `KINDLING_DOCIMG_STATE` | `/run/kindling-docimg` | kindling-docimg's state (`state=`, `reason=`, `size_mb=`, `free_mb=`); missing = `folder` |
+| `KINDLING_USBFILES` | `/usr/sbin/kindling-usbfiles` | `attach` / `detach` / `status` of the books drive |
 | `KINDLING_TOUCH_RANGE` | unset | `minx,maxx,miny,maxy` raw touch range override (calibration aid) |
 | `KINDLING_DEBUG` | unset | log every gesture |
 | `KINDLE_TOUCH_DEV`, `KINDLE_FB_DEV`, `KINDLE_TOUCH_SWAP_XY`/`INVERT_X`/`INVERT_Y` | | libkindle-eink (see its header) |
@@ -202,8 +205,10 @@ there.
     screen").
   - `wake` drops the touches that woke the device and redraws everything with
     GC16.
+  - `usb` (written by the usb service after every change of
+    `/run/kindling-usb`): the state is re-read, see "USB file transfer".
   - While a book is open in the reader, the FIFO isn't read. Queued lines
-    are discarded once the reader exits.
+    are discarded once the reader exits (the USB state is re-read anyway).
 - **Activity file.** Touched (`utimensat`, created if missing) on every
   gesture.
 - **Frontlight.** Settings writes `0..100` to the control file with an atomic
@@ -247,8 +252,9 @@ Every toggle shows the **saved** choice and writes `settings.conf` (`kl_setting_
 | row | key (default) | action |
 |---|---|---|
 | WiFi | | sub-screen (see WiFi below). Greyed, value "Airplane mode" and inert while Airplane mode is on. |
-| SSH | `KINDLING_SSH` (1) | detail = what dropbear is doing (`key-only, WiFi+USB`, `USB only, password`, `not running`, `still running`). Off (after a confirmation): save, then `sv down /etc/sv/dropbear`; on: save, `sv up`. `etc/sv/dropbear/run`: `0` → `sv down .` + `sleep 600`. |
-| Internet over USB | `KINDLING_USB_INET` (0) | detail = usb0's address · `host answers` / `host silent` (one `$KINDLING_PING -c 1 -W 1 192.168.15.201` when the group opens, only if usb0 has an address), or `cable not connected`. Save, then `$KINDLING_USBINET apply`. |
+| SSH | `KINDLING_SSH` (1) | detail = what dropbear is doing (`key-only, WiFi+USB`, `USB only, password`, `not running`, `still running`; `+USB` dropped unless USB usage is Network). Off (after a confirmation): save, then `sv down /etc/sv/dropbear`; on: save, `sv up`. `etc/sv/dropbear/run`: `0` → `sv down .` + `sleep 600`. |
+| USB usage | `KINDLING_USB_MODE` (`network`) | `ui_pick` of Network / Files / Nothing (`network\|files\|none`): save, then `sv restart /etc/sv/usb`. Files is refused (message with kindling-docimg's `reason=`, or "Your books aren't in the books image yet; restart the Kindle to move them.") unless the docimg state is `mounted`; nothing is saved then. |
+| Internet over USB | `KINDLING_USB_INET` (0) | detail = usb0's address · `host answers` / `host silent` (one `$KINDLING_PING -c 1 -W 1 192.168.15.201` when the group opens, only if usb0 has an address), or `cable not connected`. Save, then `$KINDLING_USBINET apply`. Greyed out and inert (detail `USB usage is Files` / `… Nothing`) unless USB usage is Network. |
 | (text) | | the host command, below |
 | Airplane mode | `KINDLING_AIRPLANE` (0) | save, then `$KINDLING_AIRPLANE_CMD on\|off`. The status bar shows ✈ instead of the WiFi bars. |
 
@@ -260,7 +266,7 @@ Scripts (rootfs overlay):
   and **none on wlan0** (WiFi wins): `route add default gw 192.168.15.201 dev usb0` (unless
   `route -n` has it) and `${KINDLING_RESOLV:-/etc/resolv.conf}` = `# kindling-usbinet`,
   `nameserver 192.168.15.201`, `nameserver 1.1.1.1`. Otherwise that route is deleted and the
-  resolver file removed only if it is ours. Run by the launcher, by `etc/sv/usbnet/run` every
+  resolver file removed only if it is ours. Run by the launcher, by `etc/sv/usb/run` (Network mode) every
   30 s, and by `etc/wpa_supplicant/action.sh` on CONNECTED/DISCONNECTED (the 30 s pass also
   covers a WiFi lease that arrives after CONNECTED).
 - `/usr/sbin/kindling-airplane on|off`: on = `sv down` udhcpc, wpa_actions, wpa_supplicant,
@@ -269,7 +275,7 @@ Scripts (rootfs overlay):
   (`sv down .` + `sleep 600`) while `KINDLING_AIRPLANE=1`, also at boot.
 
 Host command to share a Linux computer's connection (also shown on the screen); the computer's
-usb0 side must have 192.168.15.201/24 (see `usbnet`):
+usb0 side must have 192.168.15.201/24 (see the `usb` service):
 
     sudo sysctl -w net.ipv4.ip_forward=1
     sudo iptables -t nat -A POSTROUTING -s 192.168.15.0/24 -j MASQUERADE
@@ -282,7 +288,8 @@ for that SSID within 20 s. Otherwise `remove_network` + `reconfigure` (re-enable
 networks `select_network` disabled), and "Couldn't connect — check the password" offers Retype.
 Tapping the connected network offers Forget / Close; long-press Forget stays.
 
-Log lines: `settings: network: ssh on|off`, `usb internet on|off`, `airplane on|off`,
+Log lines: `settings: network: ssh on|off`, `usb internet on|off`, `usb mode <m>`,
+`usb mode files refused (<docimg state>)`, `airplane on|off`,
 `wifi add|saved|failed|forget <ssid>`. Test hooks: `KINDLING_PING`, `KINDLING_USBINET`,
 `KINDLING_AIRPLANE_CMD`, `KINDLING_USB_IFACE` (render uses `lo`).
 
@@ -399,9 +406,9 @@ band, black rule, the line centred in `font_s`; the reader uses Inter 22 px).
 | Install update | Value `Put rootfs.ext3 in kindling/update/`, or the file's `<size> · <date>`. Tap: confirm, then `kl_update_stage` (`sysupd.c`) and a reboot. See below. |
 | Run a script | `ui_pick` of `kindling/scripts/*.sh` (regular files, natural order), confirm, run with `sh` as a background job (`kl_job_*`, `exec.h`): own process group, cwd `kindling/scripts/`, 60 s timeout, output kept up to 64 KB. A full-screen "Running…" page; a tap stops it (SIGKILL to the whole group). Then the output in the text view (from the start), subtitle `exit N` / `stopped` / `timed out after 60 s` (+ `· output cut at 64 KB`). |
 | Logs | `ui_pick` of Boot log (`$KINDLING_BOOTLOG`, `/run/kindling/boot.log`), Services log (`$KINDLING_SVLOG`, `/run/kindling/runsvdir.log`), System log (`$KINDLING_LOGREAD`, `logread`, 5 s) and Previous boot (`kindling/last-boot.log`); the newest 256 KB of each (cut at a line start) in the text view, opened on the last page. |
-| System information | version, kernel, hostname, usb0/wlan0 IPv4, free space on storage, uptime, SSH state |
+| System information | version, kernel, hostname, usb0/wlan0 IPv4, free space on storage, uptime, SSH state, `Books image: <size> MB, <free> MB free` (or `not in use — <reason>`) |
 | Credits | `/usr/share/kindling/CREDITS.txt` (`$KINDLING_CREDITS`; source `board/kindle/pw2/rootfs-overlay/usr/share/kindling/CREDITS.txt`) in the text view: the author and every open-source project in the image with its license. Update it when a package is added. |
-| USB file transfer | Explains why live USB mass storage of p4 is unsafe and offers **Reboot to stock** instead. See below. |
+| USB file transfer | A message: set Network → USB usage to Files, the drive is named KINDLING, stock can't see the books (`kindling/documents.img`). No jump to Network (Settings has no cross-group jumps). See "USB file transfer" below. |
 
 Summary: `Update · Scripts · Logs`, or `Update ready` when `kindling/update/rootfs.ext3` exists.
 
@@ -429,11 +436,11 @@ where it was; the running image is never written.
 | Reboot | confirm, then a clean reboot (see below) |
 | Boot to stock Kindle | confirm, remove `kindling/boot.flag`, sync, reboot |
 
-**Why there is no live USB mass storage.** p4 is mounted at `/mnt/storage`,
-and the running rootfs image `kindling/rootfs.ext3` is loop-mounted from it. If
-a PC were given `g_mass_storage file=/dev/mmcblk0p4` at the same time, it
-would write to the FAT behind Linux's back and corrupt both the filesystem and
-the rootfs image. Use scp/SFTP, or boot to stock for USB.
+**Why p4 itself is never exported.** p4 is mounted at `/mnt/storage`, and the
+running rootfs image `kindling/rootfs.ext3` is loop-mounted from it. A PC
+writing to p4 at the same time would corrupt both. Only the books image
+`kindling/documents.img` is exported, and only while it is unmounted (see "USB
+file transfer").
 
 **Reboot.** Code Kindling runs chrooted under the stock upstart, which stays
 PID 1, so a plain `reboot` only signals upstart.
@@ -443,6 +450,49 @@ PID 1, so a plain `reboot` only signals upstart.
   3 runs `reboot -f`.
 - Otherwise, or if the launcher is still alive 30 s later, it runs `sync`
   followed by `reboot -f`, and finally calls `reboot(2)`.
+
+## USB file transfer
+
+With Settings → Network → USB usage = Files, the usb service loads
+`g_file_storage` with no medium and publishes `/run/kindling-usb`
+(`$KINDLING_USB_STATE`: `mode=`, `link=none|host|charger|unknown`,
+`medium=none|attached`), writing `usb` to the events FIFO after every change.
+`usbfiles.c` parses it (`kl_usb_state_read`) and `/run/kindling-docimg`
+(`kl_docimg_state_read`).
+
+`usb_check` (main.c) re-reads the state on the `usb` line, after a book
+closes (the service SIGTERMs the reader when a host comes), on wake, every
+minute and at startup:
+
+- Attach on the edge, not the level (`kl_usb_edge_update`): when `link` goes
+  to `host` from anything else (the first read after start counts), or the
+  medium is already attached (a launcher restart), the cover helper is paused and `usbfiles_screen` runs `$KINDLING_USBFILES attach`
+  (skipped when the state already says attached, e.g. after a launcher
+  restart). A failure shows "Can't connect" — for a busy folder (`busy: <pid>
+  <comm>, …` on stderr) "Something is still using your books (<list>). Try
+  again in a moment." — and stays on Home.
+- The **Connected to computer** screen: status bar, "Your books are on the
+  computer as a drive named KINDLING." / "Eject it there to read again.", a
+  220 x 80 **Stop** button; no nav bar, other taps do nothing. powerd does not
+  suspend while the drive is attached (kindling-usbfiles makes
+  `/run/kindling-nosuspend`), so there is no sleep here. It leaves when the
+  state says the medium is gone (eject or unplug: the service detaches), when
+  the host leaves before the medium showed up, or on Stop (`detach`, under a
+  "Checking your books…" notice; a failed detach is shown and the screen
+  stays; a busy one — the computer has locked the drive — shows "Can't stop
+  yet" / "The computer is still using the drive. Eject it there first.").
+  On leaving, `status` is asked and a still-attached medium is
+  detached. Then the library is rescanned and Home is shown.
+- After the screen (eject, Stop, failed attach) with the cable still in
+  (`link=host medium=none`), nothing attaches on its own until the link
+  leaves `host` (`kl_usb_edge_used`); Home shows **Connect to computer** (a
+  64 px row above the pager) meanwhile (`kl_usb_wants_button`). The same button is the manual fallback when the service can't
+  detect a host (`link=unknown`): shown while a charger is online (powerd's
+  `charger_online=`) and nothing is attached.
+
+Log lines: `usbfiles: attach`, `attach failed (<rc>): <reason>`, `connected`,
+`stop`, `detach failed …`, `detached`, `state changed`, `connect tapped`,
+`connect button shown|hidden`.
 
 ## Robustness
 
@@ -731,8 +781,12 @@ Build with the cross toolchain, deploy, and check each item:
 - [ ] **Reboot.** It goes through stage 3, and Code Kindling comes back.
 - [ ] **Boot to stock.** The stock Kindle UI starts. Re-create
   `kindling/boot.flag` over USB, reboot, and Code Kindling is back.
-- [ ] **USB file transfer.** The row shows the warning and only offers a
-  reboot to stock.
+- [ ] **USB file transfer.** The System row explains Files mode. With USB
+  usage = Files: plugging into a computer shows Connected to computer and the
+  KINDLING drive; eject → Home with the changes; Stop → the drive goes from
+  the computer, Home shows Connect to computer until the cable is pulled; a
+  wall charger shows nothing; a book open when the cable goes in closes and
+  the Connected screen follows.
 - [ ] **Memory.** Launcher RSS with 500 books stays under 30 MB (well under the
   userspace budget); the helper's VmHWM (`grep VmHWM /proc/<pid>/status` while
   it runs) on the owner's largest PDF is noted and stays below the 96 MB cap

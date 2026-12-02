@@ -8,7 +8,7 @@
 #                                     KINDLING_AIRPLANE=1 keeps them down
 #   /usr/sbin/kindling-airplane on|off
 #   /usr/sbin/kindling-usbinet apply  default route + DNS over usb0 (WiFi wins)
-#   /etc/sv/usbnet/run                runs kindling-usbinet apply every pass;
+#   /etc/sv/usb/run (network mode)    runs kindling-usbinet apply every pass;
 #                                     g_ether gets the device name as iProduct
 #   /usr/sbin/kindling-devname        device name (Settings > Device): the
 #                                     cases in tests/devname-cases.txt
@@ -36,6 +36,8 @@ SB="$(mktemp -d "${TMPDIR:-/tmp}/kindling-net.XXXXXX")" || exit 1
 trap 'rm -rf "$SB"' EXIT
 LOG="$SB/calls"
 export KINDLING_SETTINGS="$SB/settings.conf"
+# the usb service's state file and events FIFO stay in the sandbox
+export KINDLING_USB_STATE="$SB/usb-state" KINDLING_EVENTS="$SB/events"
 
 mkdir -p "$SB/bin" "$SB/sys/class/net" "$SB/storage/kindling" "$SB/etc/dropbear" "$SB/varrun"
 stub() { # stub <name> [body]
@@ -191,18 +193,36 @@ rmdir "$SB/sys/class/net/usb0"
 run apply
 not_called "usbinet on, usb0 missing: no route add" '^route add'
 check "usbinet on, usb0 missing: no DNS written" '[ ! -e "$KINDLING_RESOLV" ]'
+echo "kindling-usbinet: USB usage other than network"
+mkdir -p "$SB/sys/class/net/usb0"
+for m in files none; do
+    settings KINDLING_USB_INET=1 KINDLING_USB_MODE=$m
+    rm -f "$KINDLING_RESOLV"
+    HAVE_ROUTE=1 run apply
+    not_called "usbinet off outside network ($m): no route add" '^route add'
+    called "usbinet off outside network ($m): route removed" '^route del default gw 192.168.15.201 dev usb0$'
+    check "usbinet off outside network ($m): no DNS written" '[ ! -e "$KINDLING_RESOLV" ]'
+done
+settings KINDLING_USB_INET=1 KINDLING_USB_MODE=network
+run apply
+called "usbinet on, USB usage network: route + DNS" '^route add default gw 192.168.15.201 dev usb0$'
+rmdir "$SB/sys/class/net/usb0"
+settings KINDLING_USB_INET=1 KINDLING_USB_MODE=files
+run apply
+not_called "usbinet, Files mode, usb0 missing: nothing names usb0" 'usb0'
+settings KINDLING_USB_INET=1
 run bogus
 check "bad argument: usage" 'grep -q usage "$SB/out"'
 
-echo "usbnet/run"
+echo "usb/run (network mode)"
 # usb0 is there; the sleep stub ends the loop by removing it.
 stub kindling-usbinet
 stub grep 'exit 0'
 stub sleep 'rmdir "'"$SB"'/sys/class/net/usb0" 2>/dev/null; exit 0'
 mkdir -p "$SB/sys/class/net/usb0"
-prep etc/sv/usbnet/run
+prep etc/sv/usb/run
 run
-called "usbnet: kindling-usbinet apply on each pass" '^kindling-usbinet apply$'
+called "usb network: kindling-usbinet apply on each pass" '^kindling-usbinet apply$'
 rm -f "$SB/bin/grep"
 
 echo "kindling-devname"
@@ -239,7 +259,7 @@ settings "KINDLING_DEVICE_NAME='My Kindle'" "KINDLING_X='\$(touch $SB/pwn)'"
 check "devname: a value kindling-setting refuses -> /etc/hostname" \
     '[ "$(devname)" = kindling-image ] && [ ! -e "$SB/pwn" ]'
 
-echo "usbnet/run: g_ether names"
+echo "usb/run (network mode): g_ether names"
 settings KINDLING_DEVICE_NAME=sams-kindle
 rm -rf "$SB/sys/class/net/usb0"
 # g_ether not loaded; modprobe "creates" usb0 and logs one line per argument
@@ -248,21 +268,21 @@ printf '#!/bin/sh\nfor a; do echo "modprobe-arg $a"; done >> "%s"\nmkdir -p "%s"
     "$LOG" "$SB/sys/class/net/usb0" > "$SB/bin/modprobe"
 chmod +x "$SB/bin/modprobe"
 stub sleep 'rmdir "'"$SB"'/sys/class/net/usb0" 2>/dev/null; exit 0'
-prep etc/sv/usbnet/run
+prep etc/sv/usb/run
 run
-called "usbnet: g_ether loaded" '^modprobe-arg g_ether$'
-called "usbnet: iManufacturer is one argument" '^modprobe-arg iManufacturer=Code Kindling$'
-called "usbnet: iProduct is the device name" '^modprobe-arg iProduct=sams-kindle$'
-called "usbnet: host MAC unchanged" '^modprobe-arg host_addr=02:4b:49:4e:44:48$'
-called "usbnet: device MAC unchanged" '^modprobe-arg dev_addr=02:4b:49:4e:44:4c$'
+called "usb network: g_ether loaded" '^modprobe-arg g_ether$'
+called "usb network: iManufacturer is one argument" '^modprobe-arg iManufacturer=Code Kindling$'
+called "usb network: iProduct is the device name" '^modprobe-arg iProduct=sams-kindle$'
+called "usb network: host MAC unchanged" '^modprobe-arg host_addr=02:4b:49:4e:44:48$'
+called "usb network: device MAC unchanged" '^modprobe-arg dev_addr=02:4b:49:4e:44:4c$'
 # modprobe fails: insmod gets the value quoted for the kernel
 printf '#!/bin/sh\nexit 1\n' > "$SB/bin/modprobe"
 stub find 'echo /lib/modules/x/g_ether.ko'
 printf '#!/bin/sh\nfor a; do echo "insmod-arg $a"; done >> "%s"\nmkdir -p "%s"\n' \
     "$LOG" "$SB/sys/class/net/usb0" > "$SB/bin/insmod"
 run
-called "usbnet: insmod fallback quotes iManufacturer" '^insmod-arg iManufacturer="Code Kindling"$'
-called "usbnet: insmod fallback iProduct" '^insmod-arg iProduct=sams-kindle$'
+called "usb network: insmod fallback quotes iManufacturer" '^insmod-arg iManufacturer="Code Kindling"$'
+called "usb network: insmod fallback iProduct" '^insmod-arg iProduct=sams-kindle$'
 rm -f "$SB/bin/grep" "$SB/bin/find"
 stub modprobe
 stub insmod
@@ -283,7 +303,7 @@ called "stage 1: no setting -> /etc/hostname" '^hostname kindling-image$'
 check "stage 1 hostname block comes after the storage mount" \
     '[ "$(grep -n "^# --- user storage" "$OVL/etc/runit/1" | cut -d: -f1)" -lt "$(grep -n "^# --- hostname" "$OVL/etc/runit/1" | head -n 1 | cut -d: -f1)" ]'
 check "stage 1 still sets /etc/hostname before storage" 'grep -q "^hostname -F /etc/hostname" "$OVL/etc/runit/1"'
-for f in usr/sbin/kindling-devname etc/runit/1 etc/sv/usbnet/run; do
+for f in usr/sbin/kindling-devname etc/runit/1 etc/sv/usb/run etc/sv/usb/finish usr/sbin/kindling-usbinet; do
     check "sh -n $f" "$TEST_SH -n '$OVL/$f'"
 done
 check "kindling-devname is executable" '[ -x "$OVL/usr/sbin/kindling-devname" ]'

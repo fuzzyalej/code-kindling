@@ -23,8 +23,8 @@ make install DESTDIR=$TARGET_DIR      # -> $DESTDIR/usr/bin/kindling-powerd
 
 The tests live in `tests/powerd/`:
 
-- `test_core.c` unit-tests the pure helpers: parsing, brightness scaling, status formatting, idle maths.
-- `test_integration.sh` builds a fake sysfs tree (phases: power key, idle + activity file, no idle suspend while plugged in, `KINDLING_IDLE_WHEN_PLUGGED=1`) in a temp dir and runs the daemon against it with `KINDLING_*` overrides. It needs `python3`, which it uses to emit a binary `struct input_event`.
+- `test_core.c` unit-tests the pure helpers: parsing, brightness scaling, status formatting, idle maths, the suspend guard (`test_suspend_blocked_by_flag`).
+- `test_integration.sh` builds a fake sysfs tree (phases: power key, idle + activity file, no idle suspend while plugged in, `KINDLING_IDLE_WHEN_PLUGGED=1`, the suspend guard flag) in a temp dir and runs the daemon against it with `KINDLING_*` overrides. It needs `python3`, which it uses to emit a binary `struct input_event`.
 
 ## Interfaces
 
@@ -88,6 +88,7 @@ The launcher just runs `touch` on it (or calls `utimensat`). The contents are ig
 | `KINDLING_ACTIVITY` | `/run/kindling-activity` | activity file |
 | `KINDLING_IDLE_TIMEOUT` | `600` | idle-suspend seconds (fractional allowed; `0` disables) |
 | `KINDLING_IDLE_WHEN_PLUGGED` | `0` | `1` = idle-suspend even while `charger_online=1` (the old behaviour). By default there is no idle suspend while plugged in. |
+| `KINDLING_NOSUSPEND` | `/run/kindling-nosuspend` | suspend guard flag file; while it exists nothing suspends (see Behaviour) |
 | `KINDLING_POLL_INTERVAL` | `60` | battery refresh seconds (fractional allowed) |
 | `KINDLING_SUSPEND_STATE` | `mem` | string written to `/sys/power/state` |
 | `KINDLING_SUSPEND_DELAY_MS` | `1000` | milliseconds between sending `suspend` and writing `/sys/power/state` (clamped to 0..5000), so the UI's sleep screen refresh finishes first. The tests set `0`. |
@@ -101,6 +102,7 @@ The launcher just runs `touch` on it (or calls `utimensat`). The contents are ig
   - If no device is found, the daemon carries on and rescans every poll interval.
   - It rescans when a device errors out, and on `SIGHUP`.
 - **Plugged in.** While `charger_online=1` the idle timer is off (unless `KINDLING_IDLE_WHEN_PLUGGED=1`). The charger state is re-read before every idle suspend, so a cable plugged in since the last poll still prevents it. Unplugging counts as activity: the full idle timeout starts again from the moment the daemon notices (within one poll interval).
+- **Suspend guard.** While `$KINDLING_NOSUSPEND` exists, neither the power key nor the idle timeout suspends: the request is dropped (no `suspend` event, frontlight untouched), the idle timer restarts, and the daemon logs `suspend blocked (usb drive attached), power key ignored` (or `idle timeout ignored`). `kindling-usbfiles attach` creates the file and `detach` removes it: on the device a suspend makes the computer lose the USB drive and the Kindle wakes again by itself (`docs/DEVICE-FACTS.md`, "USB files spike").
 - **Power key.** A suspend starts on the power key's **release**, not its press. This works plugged in or not.
   - A `KEY_POWER` press (value 1) outside the debounce window arms the key; the release (value 0) while armed starts the suspend. Repeats (value 2) are ignored.
   - Why: on the PW2 the MAX77696 onkey-release interrupt is a wake source. Suspending on the press let the release land inside the kernel's device-suspend phase, which aborted the suspend (`wakeup irq pending`) or woke the device at once (diagnosed on the device 2026-11-30: the wake source decoded to the PMIC onkey interrupt).

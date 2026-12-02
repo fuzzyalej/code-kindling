@@ -166,7 +166,9 @@ test-scripts:
 	sh $(TOPDIR)/tests/scripts/ssh-firewall.sh
 	sh $(TOPDIR)/tests/scripts/settings-helper.sh
 	sh $(TOPDIR)/tests/scripts/net-services.sh
+	sh $(TOPDIR)/tests/scripts/usb-files.sh
 	sh $(TOPDIR)/tests/scripts/clock-services.sh
+	sh $(TOPDIR)/tests/scripts/docimg.sh
 
 # ---- MuPDF for the reader ---------------------------------------------------
 # Same version and compile options as the target package kindling-mupdf

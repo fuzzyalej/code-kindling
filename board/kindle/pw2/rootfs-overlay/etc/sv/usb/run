@@ -1,0 +1,278 @@
+#!/bin/sh
+# The USB port, after Settings > Network > USB usage (KINDLING_USB_MODE,
+# read once at start; the launcher runs `sv restart usb` when it changes):
+#
+#   network (default)  CDC ethernet gadget (g_ether) so the Kindle is
+#                      reachable over the cable: device 192.168.15.244/24.
+#                      On the host:
+#                        ip addr add 192.168.15.201/24 dev usb0 && ssh root@192.168.15.244
+#                      Internet over USB: /usr/sbin/kindling-usbinet apply on
+#                      every 30 s pass keeps the default route / DNS over usb0
+#                      in step with the setting and with WiFi (WiFi wins).
+#                      USB descriptor strings: manufacturer "Code Kindling",
+#                      product = the device name (/usr/sbin/kindling-devname,
+#                      Settings > Device); a new name shows after a restart of
+#                      this service. The MACs are fixed.
+#   files              mass storage gadget (g_file_storage removable=1) with
+#                      no medium; every 2 s the link (computer / charger /
+#                      none) and the medium are checked. A computer connecting
+#                      closes the reader (SIGTERM); the launcher then runs
+#                      `kindling-usbfiles attach`. The computer ejecting the
+#                      drive or the link going away runs `kindling-usbfiles
+#                      detach --force`. An eject shows as the LUN file
+#                      emptied (Linux) or, as macOS leaves the LUN file
+#                      alone, as the image's FAT clean bit (`kindling-usbfiles
+#                      hostclean`) going dirty (mounted) and then clean
+#                      again (unmounted) during one attach. Clean alone is
+#                      no eject: a computer that has not mounted yet is
+#                      clean too.
+#   none               no gadget driver (unloading does not stop charging).
+#
+# Every mode writes ${KINDLING_USB_STATE:-/run/kindling-usb} (mode=, link=,
+# medium=; link is only tracked in files mode) and the line "usb" to the
+# events FIFO (${KINDLING_EVENTS:-/run/kindling-events}) when it changes.
+# Only one gadget driver can own the UDC (fsl-usb2-udc).
+#
+# Files mode decisions (attach seen, detach and why) also go to syslog
+# (logger -t kindling-usb); kindling-usbfiles logs its own steps.
+#
+# Tests: KINDLING_SYSROOT prefixes /sys and /proc; KINDLING_USB_ONCE=1 makes
+# the files loop run one pass; KINDLING_USBFILES replaces the helper,
+# KINDLING_KILL the kill builtin.
+exec 2>&1
+
+SYS=${KINDLING_SYSROOT:-}
+STATE=${KINDLING_USB_STATE:-/run/kindling-usb}
+EVENTS=${KINDLING_EVENTS:-/run/kindling-events}
+USBFILES=${KINDLING_USBFILES:-/usr/sbin/kindling-usbfiles}
+NOSUSPEND=${KINDLING_NOSUSPEND:-/run/kindling-nosuspend}
+LOCK=${KINDLING_USBFILES_LOCK:-/run/kindling-usbfiles.lock}
+# "the computer had the volume mounted (dirty) during this attach"
+DIRTY=${KINDLING_USBFILES_DIRTY:-/run/kindling-usbfiles.dirty}
+ONCE=${KINDLING_USB_ONCE:-0}
+KILL=${KINDLING_KILL:-kill}
+
+UDC=$SYS/sys/devices/platform/fsl-usb2-udc/gadget
+CONNECTED=$UDC/connected
+LUN=$UDC/gadget-lun0/file
+CHARGER=$SYS/sys/class/power_supply/max77696-charger/online
+
+IFACE=usb0
+ADDR=192.168.15.244
+MASK=255.255.255.0
+DEV_MAC=02:4b:49:4e:44:4c
+HOST_MAC=02:4b:49:4e:44:48
+
+loaded() { grep -q "^$1 " $SYS/proc/modules; }
+
+# say <msg>: runsv's log (stdout) and syslog
+say() {
+	echo "usb: $*"
+	logger -t kindling-usb -- "$*" 2>/dev/null
+}
+
+# usbfiles_detach <reason>: kindling-usbfiles detach --force, the reason in
+# its log line
+usbfiles_detach() {
+	KINDLING_USBFILES_REASON=$1 "$USBFILES" detach --force
+}
+
+# state <mode> <link> <medium>: write the state file and poke the launcher,
+# only when something changed
+state() {
+	new=$(printf 'mode=%s\nlink=%s\nmedium=%s' "$1" "$2" "$3")
+	[ "$(cat "$STATE" 2>/dev/null)" = "$new" ] && return 0
+	printf '%s\n' "$new" > "$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"
+	# read-write open: never blocks; delivered if the launcher has it open
+	[ -p "$EVENTS" ] && printf 'usb\n' 1<>"$EVENTS"
+	echo "usb: mode=$1 link=$2 medium=$3"
+}
+
+# the value of KEY in the state file (as left by the previous pass or run)
+state_get() { sed -n "s/^$1=//p" "$STATE" 2>/dev/null | head -n 1; }
+
+# Before a gadget goes: give the books back if they are on the drive.
+detach_if_attached() {
+	[ -n "$(cat "$LUN" 2>/dev/null)" ] || [ -e "$NOSUSPEND" ] || return 0
+	say "leaving Files mode, taking the books back"
+	usbfiles_detach service-stop
+}
+
+# load_module <name> <args...>: modprobe, else insmod of the stock .ko
+load_module() {
+	m=$1
+	shift
+	modprobe "$m" "$@" 2>/dev/null && return 0
+	ko=$(find /lib/modules/$(uname -r) -name "$m.ko" 2>/dev/null | head -n 1)
+	[ -n "$ko" ] && insmod "$ko" "$@"
+}
+
+# Never touch usb0 unless it exists: an ifconfig on a missing interface
+# makes the kernel load g_ether for it (netdev-usb0 / usb0 module alias).
+unload_ether() {
+	loaded g_ether || return 0
+	[ -d /sys/class/net/$IFACE ] && ifconfig $IFACE down 2>/dev/null
+	rmmod g_ether
+}
+
+unload_storage() {
+	for g in g_file_storage g_mass_storage; do
+		if loaded $g; then
+			[ $g = g_file_storage ] && detach_if_attached
+			rmmod $g
+		fi
+	done
+}
+
+mode=$(/usr/sbin/kindling-setting KINDLING_USB_MODE network)
+case $mode in
+network | files | none) ;;
+*) mode=network ;;
+esac
+
+# --- none --------------------------------------------------------------------
+if [ $mode = none ]; then
+	unload_ether
+	unload_storage
+	/usr/sbin/kindling-usbinet apply
+	state none none none
+	echo "usb: no USB gadget (USB usage: Nothing)"
+	[ "$ONCE" = 1 ] && exit 0
+	while :; do sleep 86400; done
+fi
+
+# --- files -------------------------------------------------------------------
+if [ $mode = files ]; then
+	unload_ether
+	loaded g_mass_storage && rmmod g_mass_storage
+	/usr/sbin/kindling-usbinet apply
+	if ! loaded g_file_storage; then
+		if ! load_module g_file_storage removable=1; then
+			echo "usb: cannot load g_file_storage (no stock modules?); retrying in 10 min"
+			exec sleep 600
+		fi
+	fi
+	i=0
+	while [ ! -e "$LUN" ] && [ $i -lt 50 ]; do
+		usleep 100000
+		i=$((i + 1))
+	done
+	if [ ! -e "$LUN" ]; then
+		echo "usb: no LUN file ($LUN)"
+		exec sleep 60
+	fi
+	echo "usb: USB drive ready (no medium until the launcher attaches the books)"
+
+	# the previous run's link (a restart must not close the reader again)
+	link_was=none
+	[ "$(state_get mode)" = files ] && link_was=$(state_get link)
+
+	while :; do
+		# link: computer (UDC connected) > charger > none; without the
+		# connected attribute there is no telling: unknown (the launcher
+		# then offers a Connect button)
+		if [ -r "$CONNECTED" ]; then
+			if [ "$(cat "$CONNECTED" 2>/dev/null)" = 1 ]; then link=host
+			elif [ "$(cat "$CHARGER" 2>/dev/null)" = 1 ]; then link=charger
+			else link=none; fi
+		else
+			link=unknown
+		fi
+
+		if [ $link = host ] && [ "$link_was" != host ]; then
+			# the reader saves its position and exits on SIGTERM
+			pids=$(pidof kindling-reader 2>/dev/null)
+			if [ -n "$pids" ]; then
+				echo "usb: computer connected, closing the reader ($pids)"
+				$KILL -TERM $pids
+			fi
+		fi
+
+		# Attached = the flag kindling-usbfiles attach creates after it
+		# filled the LUN file. Flag + empty LUN file = the computer ejected
+		# the drive; flag + no computer = the cable went without an eject
+		# (the LUN file stays set). Not while attach/detach hold the lock.
+		# Clean bit dirty then clean during this attach (DIRTY marker,
+		# removed by attach/detach and whenever nothing is attached) = an
+		# eject that left the LUN file set (macOS).
+		if [ -e "$NOSUSPEND" ] && [ ! -d "$LOCK" ]; then
+			why= reason=
+			if [ -z "$(cat "$LUN" 2>/dev/null)" ]; then
+				why="drive ejected" reason=host-eject
+			elif [ $link = unknown ]; then
+				[ "$(cat "$CHARGER" 2>/dev/null)" = 1 ] ||
+					why="cable unplugged" reason=unplug
+			elif [ $link != host ]; then
+				why="computer gone ($link)" reason=unplug
+			else
+				case $("$USBFILES" hostclean 2>/dev/null) in
+				dirty)
+					[ -e "$DIRTY" ] || say "the computer mounted the drive"
+					: > "$DIRTY"
+					;;
+				clean)
+					[ -e "$DIRTY" ] && why="drive ejected (clean unmount)" reason=host-clean
+					;;
+				esac
+			fi
+			if [ -n "$why" ]; then
+				say "$why, taking the books back"
+				usbfiles_detach $reason || say "detach failed"
+			fi
+		elif [ ! -e "$NOSUSPEND" ]; then
+			rm -f "$DIRTY"
+		fi
+
+		medium=none
+		[ -n "$(cat "$LUN" 2>/dev/null)" ] && medium=attached
+		state files $link $medium
+		link_was=$link
+		[ "$ONCE" = 1 ] && exit 0
+		sleep 2
+	done
+fi
+
+# --- network -----------------------------------------------------------------
+state network none none
+if [ ! -d /sys/class/net/$IFACE ] && ! loaded g_ether; then
+	# Only one gadget driver can own the UDC; Files mode or the stock
+	# system may have left a mass-storage gadget loaded.
+	unload_storage
+	name=$(/usr/sbin/kindling-devname 2>/dev/null)
+	[ -n "$name" ] || name=kindling
+	# modprobe quotes a value with spaces itself (var="a b"); insmod passes
+	# the arguments as they are, so the quotes are written out for it.
+	if ! modprobe g_ether host_addr=$HOST_MAC dev_addr=$DEV_MAC \
+		"iManufacturer=Code Kindling" "iProduct=$name" 2>/dev/null; then
+		ko=$(find /lib/modules/$(uname -r) -name g_ether.ko 2>/dev/null | head -n 1)
+		if [ -z "$ko" ] || ! insmod "$ko" host_addr=$HOST_MAC dev_addr=$DEV_MAC \
+			'iManufacturer="Code Kindling"' "iProduct=$name"; then
+			echo "usb: cannot load g_ether (no stock modules?); retrying in 10 min"
+			exec sleep 600
+		fi
+	fi
+fi
+
+i=0
+while [ ! -d /sys/class/net/$IFACE ] && [ $i -lt 50 ]; do
+	usleep 100000
+	i=$((i + 1))
+done
+if [ ! -d /sys/class/net/$IFACE ]; then
+	echo "usb: $IFACE did not appear"
+	exec sleep 60
+fi
+
+ifconfig $IFACE $ADDR netmask $MASK up
+echo "usb: $IFACE up at $ADDR"
+
+# Stay in the foreground so runsv supervises us; re-assert the address if it
+# is lost (e.g. cable replug) and exit (-> restart) if the interface vanishes.
+while [ -d /sys/class/net/$IFACE ]; do
+	ifconfig $IFACE | grep -q "inet addr:$ADDR " ||
+		ifconfig $IFACE $ADDR netmask $MASK up
+	/usr/sbin/kindling-usbinet apply
+	sleep 30
+done
+echo "usb: $IFACE disappeared"
+exit 1

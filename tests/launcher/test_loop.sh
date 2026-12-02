@@ -28,7 +28,8 @@
 #      the EPUB only and the index is written; a hung helper is killed before
 #      a book opens; a wake and a closed book rescan the library
 #   9. Settings: the fragments in loop.d/*.sh (sorted), one per group stream
-#      (10-groups: the main screen opens and leaves each group)
+#      (10-groups: the main screen opens and leaves each group); 25-usbfiles: USB
+#      usage and the Connected to computer screen
 #  10. Home order: a book just read (its .pos written) comes first on return
 #
 # Book order (library.h): read books first, then newest file first. The fake
@@ -103,6 +104,7 @@ chmod +x "$T/reader"
 echo 0 > "$T/reader.rc"
 echo none > "$T/cover.mode"
 mkfifo "$T/touch" "$T/events"
+mkdir "$T/usbfiles" # the kindling-usbfiles stub's state (loop.d/25-usbfiles.sh)
 
 # Writer: keeps the touch FIFO open and turns commands from $T/cmd into
 # input_event structs ("tap X Y" / "long X Y").
@@ -144,6 +146,8 @@ env KINDLING_DEBUG=1 KINDLING_STORAGE="$S" KINDLING_FONT="$HERE/../fonts/DejaVuS
 	KINDLING_AIRPLANE_CMD="$HERE/stubs/kindling-airplane" KINDLING_PING="$HERE/stubs/ping" \
 	KINDLING_NTP_SYNC="$HERE/stubs/kindling-ntp-sync" KINDLING_LOGREAD="$HERE/stubs/logread" \
 	KINDLING_MD5SUM=md5sum KINDLING_BOOTLOG="$T/boot.log" KINDLING_SVLOG="$T/svlog" \
+	KINDLING_USB_STATE="$T/usb" KINDLING_DOCIMG_STATE="$T/docimg" \
+	KINDLING_USBFILES="$HERE/stubs/kindling-usbfiles" KL_STUB_USBFILES="$T/usbfiles" \
 	"$BIN" > "$1" 2>&1 &
 LPID=$!
 wait_for 5 grep -q "touch: " "$1"

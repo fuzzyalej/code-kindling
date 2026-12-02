@@ -248,6 +248,16 @@ static void test_info(void)
     }
     CHECK(saw_uptime);
     CHECK(saw_version);
+    /* the books image (kindling-docimg's state file) */
+    put(P("docimg"), "state=mounted\nsize_mb=2536\nfree_mb=1200\n");
+    setenv("KINDLING_DOCIMG_STATE", P("docimg"), 1);
+    n = sys_info(rows, 16);
+    int saw_img = 0;
+    for (int i = 0; i < n; i++)
+        if (!strcmp(rows[i].key, "Books image"))
+            saw_img = !strcmp(rows[i].value, "2536 MB, 1200 MB free");
+    CHECK(saw_img);
+    unsetenv("KINDLING_DOCIMG_STATE");
     CHECK_EQ_INT(sys_info(rows, 2), 2);
 }
 

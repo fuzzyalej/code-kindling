@@ -25,6 +25,7 @@
   [*] e2fsck ............................... clean
   [*] amazon stack ......................... gone
   [*] runit stage 1 ........................ ok
+  [*] books ................................ mounted
   [*] launcher ............................. _
 
   greetz -> NiLuJe (bridge, mkk, usbnet, mrpi, fbink)

@@ -496,6 +496,62 @@ t_deploy_dry_run() {
     teardown
 }
 
+# deploy.sh free space: stub ssh runs the "device" commands locally on a
+# sandbox kindling dir; a stub stat -f reports STUB_FREE_KB, plus STUB_OLD_KB
+# once rootfs.ext3.old is gone. Image 20 MiB -> needs 36864 KiB.
+deploy_space() {  # FREE_KB OLD_KB [with_old]
+    K="$SB/dkindling"; mkdir -p "$K" "$SB/dbin"
+    [ "${3:-1}" = 1 ] && echo old >"$K/rootfs.ext3.old"
+    head -c $((20 * 1024 * 1024)) /dev/zero >"$SB/img"
+    cat >"$SB/dbin/stat" <<'STUB'
+#!/bin/sh
+if [ "$1" = -f ]; then
+    kb=$STUB_FREE_KB
+    [ -f "$DEPLOY_KDIR/rootfs.ext3.old" ] || kb=$((kb + STUB_OLD_KB))
+    echo "$((kb / 4)) 4096"; exit 0
+fi
+for s in /usr/bin/stat /bin/stat; do [ -x "$s" ] && exec "$s" "$@"; done
+exit 1
+STUB
+    chmod 755 "$SB/dbin/stat"
+    PATH="$SB/dbin:$STUBS:$PATH" DEPLOY_KDIR="$K" STUB_FREE_KB="$1" STUB_OLD_KB="$2" KINDLE_IP=10.9.9.9 \
+        sh "$ROOT/scripts/deploy.sh" --no-build --no-switcher --no-reboot --rootfs "$SB/img" >"$SB/out" 2>&1
+    RC=$?
+}
+
+t_deploy_space() {
+    setup "deploy.sh: short on space -> rootfs.ext3.old removed, upload goes ahead"
+    deploy_space 30000 10000
+    [ "$RC" = 0 ] && ok || bad "rc=$RC: $(tail -n 3 "$SB/out")"
+    grep -q 'removing the previous image rootfs.ext3.old to make room' "$SB/out" && ok || bad "no removal message: $(cat "$SB/out")"
+    assert_missing "$K/rootfs.ext3.old"
+    assert_exists "$K/rootfs.ext3.new"
+    grep -q 'could not read free space' "$SB/out" && bad "free space reported unknown" || ok
+    teardown
+
+    setup "deploy.sh: still short after removing .old -> abort, nothing uploaded"
+    deploy_space 20000 10000
+    [ "$RC" != 0 ] && ok || bad "expected failure: $(tail -n 3 "$SB/out")"
+    grep -q 'not enough space' "$SB/out" && ok || bad "no space error: $(cat "$SB/out")"
+    assert_missing "$K/rootfs.ext3.new"
+    assert_missing "$K/rootfs.ext3.new.part"
+    teardown
+
+    setup "deploy.sh: room enough -> rootfs.ext3.old kept"
+    deploy_space 100000 10000
+    [ "$RC" = 0 ] && ok || bad "rc=$RC: $(tail -n 3 "$SB/out")"
+    assert_exists "$K/rootfs.ext3.old"
+    assert_exists "$K/rootfs.ext3.new"
+    grep -q 'removing the previous image' "$SB/out" && bad "removed .old with room to spare" || ok
+    teardown
+
+    setup "deploy.sh: short, no .old -> abort"
+    deploy_space 20000 0 0
+    [ "$RC" != 0 ] && ok || bad "expected failure: $(tail -n 3 "$SB/out")"
+    assert_missing "$K/rootfs.ext3.new"
+    teardown
+}
+
 # ---- safety review fixes ---------------------------------------------------------
 
 
@@ -744,6 +800,25 @@ t_cleanup_leaks() {
     assert_called '^hostname kindle$'
     assert_called '^start framework'
     teardown
+    setup "loop submount (books image): umount -d frees the loop device"
+    with_flag; with_rootfs
+    STUB_STAGE1_FAIL=1; export STUB_STAGE1_FAIL
+    # inside the root, storage and /mnt/us are stock's p4 loop (/dev/loop/0)
+    printf '%s\n' "/dev/loop/0 $SB/run/root/mnt/storage vfat rw,noatime 0 0" \
+        "/dev/loop/0 $SB/run/root/mnt/us vfat rw,noatime 0 0" \
+        "/dev/loop/8 $SB/run/root/mnt/storage/documents vfat rw,noatime 0 0" >"$SB/mounts"
+    run_script
+    assert_rc0
+    assert_called "^umount -d $SB/run/root/mnt/storage/documents\$"
+    assert_not_called "^umount -l $SB/run/root/mnt/storage/documents"
+    assert_called "^umount $SB/run/root/mnt/storage\$"
+    assert_called "^umount $SB/run/root/mnt/us\$"
+    assert_not_called "^umount -d $SB/run/root/mnt/storage\$"
+    assert_not_called "^umount -d $SB/run/root/mnt/us\$"
+    # (order not asserted: the seeded table is older than emergency.sh's own
+    # storage bind, so it cannot show the real newest-first order)
+    assert_order "^umount -d $SB/run/root/mnt/storage/documents\$" "^umount -d $SB/run/root\$"
+    teardown
     setup "busy mounts fall back to lazy unmount"
     with_flag; with_rootfs
     STUB_STAGE1_MOUNTS="/run"; STUB_STAGE1_FAIL=1
@@ -937,7 +1012,7 @@ for t in t_flag_missing t_no_kindling_dir t_rootfs_missing t_mount_fails t_init_
          t_log_rotation t_check_mode t_host_scripts t_setup_dry_run t_backup_dry_run t_extract_verify \
          t_extract_from_image t_update_applied t_update_only_new t_update_bad_rolls_back \
          t_update_no_flag_untouched t_update_check_mode t_update_failure_after_stop_keeps_image \
-         t_deploy_dry_run t_usb_escape_precheck t_usb_escape_lipc_fallback t_usb_escape_handoff \
+         t_deploy_dry_run t_deploy_space t_usb_escape_precheck t_usb_escape_lipc_fallback t_usb_escape_handoff \
          t_ota_stays_stock t_ota_bail_never_reboots t_e2fsck t_loop_devices t_preflight \
          t_shutdown_poweroff t_cleanup_leaks t_uptime_guard t_rollback_power_loss t_update_trial \
          t_stock_leftovers t_runit_overlay t_stage3_supervised t_logkeeper; do

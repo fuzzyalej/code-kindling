@@ -23,7 +23,7 @@
  * hostname, the name udhcpc sends to the WiFi router and the USB product
  * string. sys_devname_set applies the first two at once (`hostname NAME`,
  * `sv restart udhcpc` unless Airplane mode is on); runit stage 1 sets the
- * hostname at boot and usbnet/run passes iProduct to g_ether, which is
+ * hostname at boot and usb/run passes iProduct to g_ether, which is
  * never reloaded, so the USB name changes after a restart.
  */
 #define _GNU_SOURCE

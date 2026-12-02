@@ -3,6 +3,17 @@
 # Paths are overridable with KINDLING_* variables, see
 # src/kindling-launcher/README.md. Logs go to stdout for runit/svlogd.
 exec 2>&1
+# The books: documents.img mounted over <storage>/documents (first boot:
+# the one-time move of the books into it, which can take a while). Not
+# bounded: an interrupted move is redone at the next boot. Idempotent, so a
+# launcher restart only renews /run/kindling-docimg. While it runs the
+# splash's cursor sits on the "books" row (the first unfinished step); then
+# the row shows the outcome (mounted, folder or unavailable).
+if [ -x /usr/sbin/kindling-docimg ]; then
+	/usr/sbin/kindling-docimg boot </dev/null
+	books=$(sed -n 's/^state=//p' "${KINDLING_DOCIMG_STATE:-/run/kindling-docimg}" 2>/dev/null)
+	[ -x /usr/bin/kindling-splash ] && /usr/bin/kindling-splash --step books "${books:-failed}" </dev/null >/dev/null 2>&1
+fi
 # Last boot step on the splash, just before the launcher takes the screen
 # (its first frame is a single GC16 of the home screen, no blank in between).
 # Does nothing once the splash is gone (a restart); bounded, never fatal.

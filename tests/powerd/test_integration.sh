@@ -25,6 +25,9 @@
 #     in is covered in phase A, where the charger is online)
 #   - unplugging restarts the idle timer, then idle suspend happens
 #   - KINDLING_IDLE_WHEN_PLUGGED=1 idle-suspends while plugged in
+# Phase D (suspend guard, KINDLING_NOSUSPEND flag file present):
+#   - neither the power key nor the idle timeout suspends; logged
+#   - removing the flag lets the next power key press suspend
 
 set -u
 
@@ -244,12 +247,39 @@ check "KINDLING_IDLE_WHEN_PLUGGED=1: idle suspend while plugged in" 4 \
 kill -TERM "$PID"; wait "$PID"; RC=$?; PID=
 if [ "$RC" = 0 ]; then pass "SIGTERM exits 0 (phase C2)"; else fail "phase C2 exit code $RC"; fi
 
+# ---- phase D -----------------------------------------------------------------
+echo "phase D: suspend guard (usb drive attached)"
+rm -f "$T/sys/power/state" "$T/run/status"
+: > "$T/sys/power/state"
+echo Discharging > "$BAT/status"; echo 0 > "$CHG/online"   # idle suspend armed
+touch "$T/run/nosuspend"
+KINDLING_NOSUSPEND="$T/run/nosuspend" KINDLING_IDLE_TIMEOUT=0.8 "$BIN" -v 2> "$T/powerd-d.log" &
+PID=$!
+check "status state=awake (phase D)" 3 'status_has state=awake'
+sleep 1.5
+power_press
+sleep 1
+if [ ! -s "$T/sys/power/state" ] && status_has state=awake; then
+	pass "flag present: no suspend (power key, idle timeout)"
+else fail "suspended despite the nosuspend flag"; fi
+grep -q "suspend blocked (usb drive attached), power key ignored" "$T/powerd-d.log" &&
+	pass "log: suspend blocked (power key)" || fail "log: suspend blocked (power key)"
+grep -q "suspend blocked (usb drive attached), idle timeout ignored" "$T/powerd-d.log" &&
+	pass "log: suspend blocked (idle timeout)" || fail "log: suspend blocked (idle timeout)"
+rm -f "$T/run/nosuspend"
+sleep 2.1   # past the power key debounce
+power_press
+check "flag removed: power key suspends again" 3 'grep -qx mem "$T/sys/power/state"'
+kill -TERM "$PID"; wait "$PID"; RC=$?; PID=
+if [ "$RC" = 0 ]; then pass "SIGTERM exits 0 (phase D)"; else fail "phase D exit code $RC"; fi
+
 if [ "$FAILS" -ne 0 ]; then
 	echo "integration: $FAILS check(s) FAILED"
 	echo "--- powerd log (A) ---"; cat "$T/powerd-a.log" 2>/dev/null
 	echo "--- powerd log (B) ---"; cat "$T/powerd-b.log" 2>/dev/null
 	echo "--- powerd log (C) ---"; cat "$T/powerd-c.log" 2>/dev/null
 	echo "--- powerd log (C2) ---"; cat "$T/powerd-c2.log" 2>/dev/null
+	echo "--- powerd log (D) ---"; cat "$T/powerd-d.log" 2>/dev/null
 	exit 1
 fi
 echo "integration: all checks passed"

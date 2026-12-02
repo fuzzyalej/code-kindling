@@ -183,3 +183,8 @@ int pd_parse_seconds_ms(const char *s, long long *out_ms)
 	*out_ms = (long long)(v * 1000.0 + 0.5);
 	return 0;
 }
+
+const char *pd_suspend_blocked(int nosuspend_present)
+{
+	return nosuspend_present ? "usb drive attached" : NULL;
+}

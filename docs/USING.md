@@ -14,6 +14,8 @@ airplane mode) and the clock. Lists and grids page with ◀ ▶ or a swipe
 
 Copy books into `documents/` on the storage. Each folder directly in
 `documents/` is a **shelf**; books in its subfolders belong to it too.
+`documents/` is a small drive image of its own (see
+[USB drive](#usb-drive-files-mode)), so books can also go in over USB.
 
 ```sh
 scp "Dune.epub" root@192.168.15.244:/mnt/storage/documents/
@@ -23,8 +25,7 @@ scp -r "Science Fiction" root@192.168.15.244:/mnt/storage/documents/
 Over USB networking use `192.168.15.244`; over WiFi use the Kindle's WiFi
 address (Settings → System → System information), which needs SSH keys
 (see [SSH](#ssh)). Home picks up new books after a wake, after a book closes,
-or with Organize → Rescan. While Code Kindling runs, the Kindle can't be a USB
-drive (its own system lives on that storage); for USB transfer, boot to stock.
+or with Organize → Rescan.
 
 **Opens in the reader:** EPUB, PDF, CBZ, FB2, XPS. **Shown but not opened
 yet:** MOBI/PRC, AZW, AZW3, TXT, CBR, DJVU (a tap says so).
@@ -89,7 +90,7 @@ the same thing.
 
 | Group | What's in it |
 |---|---|
-| **Network** | WiFi; SSH on/off; Internet over USB; Airplane mode |
+| **Network** | WiFi; SSH on/off; USB usage (Network / Files / Nothing); Internet over USB; Airplane mode |
 | **Display** | Frontlight; Sleep screen (Graffiti / Book cover / Blank) |
 | **Reading** | Default text size and typeface (with a sample); Full refresh every 1, 3, 6, 10, 20 pages or Never. Applies to the next book opened |
 | **Device** | Battery details; Time zone; Network time on/off; Sync now; Sleep after (5, 10, 30 min, Never); Device name (below) |
@@ -131,15 +132,62 @@ networks.
 ### SSH
 
 - Without keys: `ssh root@192.168.15.244`, password `kindling`, over the USB
-  cable only.
+  cable only (USB usage: Network).
 - Put your public keys in `kindling/authorized_keys` and reboot: then only
   keys are accepted, over USB **and** WiFi.
 - Settings → Network → SSH turns the SSH server off and on; the choice
   survives reboots. It asks before turning SSH off.
 
+### USB usage
+
+Settings → Network → **USB usage** decides what the USB port does:
+
+| Mode | The port is |
+|---|---|
+| **Network** (default) | a network card: SSH over the cable, Internet over USB |
+| **Files** | a USB drive named KINDLING holding your books |
+| **Nothing** | off (charging still works) |
+
+It is separate from the SSH switch (which only turns the SSH server on or
+off). SSH and Internet over USB need Network mode. The choice is saved in
+`kindling/settings.conf`. Files is refused until your books are in the books
+image (see below); if it says so, restart the Kindle.
+
+### USB drive (Files mode)
+
+Your books live in `kindling/documents.img`, a FAT drive image mounted as
+`documents/`. On the first boot after the update, everything in `documents/`
+is moved into it, once (`kindling/documents.migrated` marks it done). The
+image takes most of the free space on the storage, keeping room for an update.
+
+1. Settings → Network → USB usage → Files.
+2. Plug the Kindle into a computer. It shows **Connected to computer**
+   (the open book is closed first, at the same page) and the computer sees a
+   drive called **KINDLING** with only your books: shelves are its folders.
+3. Add, rename or delete books there. Eject the drive on the computer.
+4. The Kindle returns to Home with the library rescanned.
+
+With the cable still in after the eject, Home shows a **Connect to computer**
+button to attach again. **Stop** on the Connected screen takes the books back
+without ejecting. Pulling the cable also takes them back. The Kindle doesn't
+sleep while the drive is attached, and a wall charger does nothing.
+
+Things to know:
+
+- Books that are in the real `documents/` folder at boot, for example added
+  while running stock, are moved into the image. On a name clash both are
+  kept: the new one becomes `name (2).ext`.
+- The stock Kindle software doesn't see the books any more, nor its own
+  dictionaries and books, which were in `documents/` too. Stock shows the
+  image as a file, `kindling/documents.img`.
+- Books outside `documents/` stay in the library but aren't on the drive.
+- Computer busy with the drive (it refuses the eject)? Eject it there first.
+- **Stop** says "Can't stop yet" while the computer still has the drive
+  mounted: eject it there; the Kindle then returns to Home by itself.
+
 ### Internet over USB
 
-Settings → Network → Internet over USB routes the Kindle's traffic through
+Settings → Network → Internet over USB (Network mode only) routes the Kindle's traffic through
 your computer while WiFi is not connected (for network time, for example).
 On the computer (its USB side at `192.168.15.201/24`):
 
@@ -153,7 +201,9 @@ sudo iptables -t nat -A POSTROUTING -s 192.168.15.0/24 -j MASQUERADE
 - **Install update**: copy a new `rootfs.ext3` (and optionally
   `rootfs.ext3.md5` and `emergency.sh`) into `kindling/update/`, then tap
   Install update. The Kindle checks the file, reboots into the new image on
-  trial, and goes back to the old one if it doesn't come up. See
+  trial, and goes back to the old one if it doesn't come up. Once the new
+  image is kept, the previous one (`kindling/rootfs.ext3.old`) is deleted
+  if the storage is too full for another update. See
   [INSTALL.md](INSTALL.md#7-updating).
 - **Run a script**: lists `kindling/scripts/*.sh`. It runs with `sh` as root,
   for up to 60 s (tap to stop), and shows the output.

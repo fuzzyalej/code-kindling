@@ -7,7 +7,7 @@
 # ============================================================================
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_CODE_KINDLING_PATH)/board/kindle/pw2/rootfs-overlay $(BR2_EXTERNAL_CODE_KINDLING_PATH)/board/qemu/rootfs-overlay"
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_CODE_KINDLING_PATH)/board/kindle/pw2/post-build.sh"
-BR2_ROOTFS_POST_SCRIPT_ARGS="-usbnet -wpa_supplicant -wpa_actions -udhcpc qemunet getty-ttyAMA0"
+BR2_ROOTFS_POST_SCRIPT_ARGS="-usb -wpa_supplicant -wpa_actions -udhcpc qemunet getty-ttyAMA0"
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.6.163"

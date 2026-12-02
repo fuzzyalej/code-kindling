@@ -1,0 +1,19 @@
+#!/bin/sh
+# After run exits (sv restart on a USB usage change, sv down, a crash): the
+# books never stay on the USB drive without the service watching it, so they
+# are taken back (detach --force: nobody is left to show "Can't stop").
+# Gadget drivers stay loaded; the next run swaps them. usb0 is downed if it
+# exists; never otherwise: an ifconfig on a missing usb0 makes the kernel load
+# g_ether for it (netdev-usb0 alias), which then steals the UDC from
+# g_file_storage on a restart in Files mode.
+SYS=${KINDLING_SYSROOT:-}
+USBFILES=${KINDLING_USBFILES:-/usr/sbin/kindling-usbfiles}
+NOSUSPEND=${KINDLING_NOSUSPEND:-/run/kindling-nosuspend}
+LUN=$SYS/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file
+
+[ -d /sys/class/net/usb0 ] && ifconfig usb0 down 2>/dev/null
+if [ -n "$(cat "$LUN" 2>/dev/null)" ] || [ -e "$NOSUSPEND" ]; then
+	logger -t kindling-usb -- "service stopping, taking the books back" 2>/dev/null
+	KINDLING_USBFILES_REASON=service-stop "$USBFILES" detach --force 2>&1
+fi
+exit 0

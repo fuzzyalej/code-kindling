@@ -157,6 +157,16 @@ static void test_idle(void)
 	CHECK_EQ(pd_parse_seconds_ms("", &ms), -1);
 }
 
+/* /run/kindling-nosuspend (USB drive attached) blocks every suspend. */
+static void test_suspend_blocked_by_flag(void)
+{
+	const char *r = pd_suspend_blocked(1);
+
+	CHECK(pd_suspend_blocked(0) == NULL);
+	CHECK(r != NULL);
+	CHECK(r && strcmp(r, "usb drive attached") == 0);
+}
+
 int main(void)
 {
 	test_battery();
@@ -164,6 +174,7 @@ int main(void)
 	test_brightness();
 	test_status_format();
 	test_idle();
+	test_suspend_blocked_by_flag();
 	if (failures) {
 		fprintf(stderr, "test_core: %d/%d checks FAILED\n", failures,
 			checks);

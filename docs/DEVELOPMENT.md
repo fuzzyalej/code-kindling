@@ -126,6 +126,10 @@ ssh root@192.168.15.244 'tail -n 50 /mnt/storage/kindling/boot.log'
 - Touch the screen after the reboot, or the trial update is rolled back on
   the next boot (that is the point: an image that can't draw or take touch
   never sticks).
+- Storage is small once `documents.img` is there: if the upload doesn't fit
+  (image + 16 MiB), deploy deletes an older `rootfs.ext3.old` first, and
+  aborts if it still doesn't fit. The launcher also deletes `.old` after a
+  good boot when less than `rootfs.ext3` + 64 MB is free.
 - To rebuild one package without committing:
   `make -C buildroot O=$PWD/output BR2_EXTERNAL=$PWD kindling-launcher-rebuild all`.
 - `/etc/kindling-release` in the image (shown in Settings → System
