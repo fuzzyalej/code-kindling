@@ -1,0 +1,5 @@
+#!/bin/sh
+# Recording dd: logs the arguments, then runs the real dd.
+"$(dirname "$0")/../stubs/_record" dd "$@"
+for d in /bin/dd /usr/bin/dd; do [ -x "$d" ] && exec "$d" "$@"; done
+exec busybox dd "$@"

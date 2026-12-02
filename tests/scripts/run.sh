@@ -1035,4 +1035,7 @@ sh "$HERE/boot-splash.sh" || SPLASH_RC=1
 # And its sibling, the low level screens swap (install/uninstall-p1-screens.sh).
 SCREENS_RC=0
 sh "$HERE/p1-screens.sh" || SCREENS_RC=1
-[ "$FAIL" = 0 ] && [ "$EARLY_RC" = 0 ] && [ "$SPLASH_RC" = 0 ] && [ "$SCREENS_RC" = 0 ]
+# And the early boot logo swap (install/uninstall-wfm-splash.sh, the waveform FAT).
+WFM_RC=0
+sh "$HERE/wfm-splash.sh" || WFM_RC=1
+[ "$FAIL" = 0 ] && [ "$EARLY_RC" = 0 ] && [ "$SPLASH_RC" = 0 ] && [ "$SCREENS_RC" = 0 ] && [ "$WFM_RC" = 0 ]

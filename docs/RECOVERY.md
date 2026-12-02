@@ -20,12 +20,13 @@ it there, or use USB usage: Files and copy the drive's contents.
 | You want stock back now | Settings → Boot to stock Kindle. From Code Kindling SSH: `rm /mnt/storage/kindling/boot.flag && reboot`. From stock SSH: `rm /mnt/us/kindling/boot.flag`. |
 | A new image (deploy.sh) misbehaves | Reboot (hold power 20 s if needed) **without touching the screen**: its first boot never reached "boot good", so the next boot restores `rootfs.ext3.old` automatically (`update.trial`). |
 | Stock rootfs (p1) broken | Code Kindling and the switcher never write p1 (only the optional host-run install scripts below add or swap a few files), so this should not happen through them. If it does: the usual recovery, `idme --postmode diags && reboot` into diags (p2) and `dd if=/mnt/us/kindling/stock-backup.img of=/dev/mmcblk0p1 bs=1M`, **needs a working shell, which a broken p1 usually doesn't give you** (circular). Keep a copy of `kindling/stock-backup.img` **off the device** (copy it to your computer right after `backup-stock.sh`: `ssh root@192.168.15.244 cat /mnt/us/kindling/stock-backup.img > stock-backup.img`; stock has no SFTP server for `scp`) and be prepared to restore via the Kindle's USB download/serial recovery mode, which is outside this project. |
-| Remove Code Kindling completely | See [INSTALL.md](INSTALL.md#9-uninstalling): from stock, run `scripts/uninstall-early-boot.sh`, `scripts/uninstall-boot-splash.sh` and `scripts/uninstall-p1-screens.sh` if you installed them, keep a copy of `kindling/stock-backup.img`, then delete `/mnt/us/emergency.sh` and `/mnt/us/kindling/`. If the jailbreak came with its own `emergency.sh`, `setup-first-time.sh` kept it as `kindling/emergency.sh.orig`; move it back. |
+| Remove Code Kindling completely | See [INSTALL.md](INSTALL.md#9-uninstalling): from stock, run `scripts/uninstall-early-boot.sh`, `scripts/uninstall-boot-splash.sh`, `scripts/uninstall-p1-screens.sh` and `scripts/uninstall-wfm-splash.sh` if you installed them (the last one before deleting `kindling/`: its backup is in `kindling/wfm-backup/`), keep a copy of `kindling/stock-backup.img`, then delete `/mnt/us/emergency.sh` and `/mnt/us/kindling/`. If the jailbreak came with its own `emergency.sh`, `setup-first-time.sh` kept it as `kindling/emergency.sh.orig`; move it back. |
 | Locked out of SSH (key-only mode, key lost or wrong) | Plug in USB, hold power ~20 s (stock, USB drive mode). Delete or fix `kindling/authorized_keys` on the drive. Without it, stage 1 also removes `/root/.ssh/authorized_keys` at the next Code Kindling boot, and dropbear goes back to root password login (`kindling`), **over the USB cable only**. |
 | SSH over WiFi doesn't answer | Only works in key-only mode (`kindling/authorized_keys` present): check `cat /run/kindling/ssh-mode` (`key`) and `kindling-firewall status` (`open`) over USB. Otherwise the stock firewall drops new connections on wlan0. |
 | Early boot hook installed and misbehaving (stock boot delayed, odd early switch) | Rename `/mnt/us/emergency.sh` from USB drive mode: the hook and the bridge then do nothing. Remove the hook with `scripts/uninstall-early-boot.sh` (stock SSH), `mntroot rw; rm -f /etc/upstart/kindling-early.conf; mntroot ro` (stock shell) or `chroot /proc/1/root /bin/sh -c 'mntroot rw; rm -f /etc/upstart/kindling-early.conf; mntroot ro'` (Code Kindling shell). See [the early boot design](EARLY-BOOT.md#manual-recovery). |
 | Boot splash swapped (`scripts/install-boot-splash.sh`): the Code Kindling splash also shows on stock boots, or you want the Amazon splash back | Cosmetic only: nothing boots differently. Undo with `scripts/uninstall-boot-splash.sh` (stock SSH): it copies `/opt/amazon/low_level_screens/splash.png.amazon` back over `splash.png`, checks the md5, then deletes the backup. By hand from a stock shell: `cd /opt/amazon/low_level_screens; mntroot rw; cp splash.png.amazon splash.png.tmp && mv splash.png.tmp splash.png && sync; md5sum splash.png splash.png.amazon` (same md5 twice, `a0208c77…` on FW 5.12.2.2) `&& rm splash.png.amazon; mntroot ro` (from Code Kindling's shell: inside `chroot /proc/1/root`). **Undo it before any Amazon OTA update.** If `splash.png.amazon` is gone too, take `splash.png` out of the p1 backup on a PC: `debugfs -R "dump /opt/amazon/low_level_screens/splash.png splash.png" stock-backup.img`, then copy it back as above. |
 | Low level screens swapped (`scripts/install-p1-screens.sh`): our critbatt/reboot/repair/update screens, or you want Amazon's back | Cosmetic only. Undo with `scripts/uninstall-p1-screens.sh` (stock SSH): for every `/opt/amazon/low_level_screens/<name>.png.amazon` it copies the backup back over `<name>.png`, checks the md5, then deletes the backup. By hand from a stock shell, per screen (e.g. `critbatt`): `cd /opt/amazon/low_level_screens; mntroot rw; cp critbatt.png.amazon critbatt.png.tmp && mv critbatt.png.tmp critbatt.png && sync; md5sum critbatt.png critbatt.png.amazon` (same md5 twice) `&& rm critbatt.png.amazon; mntroot ro`. Amazon's md5s on FW 5.12.2.2 (also in p1's `/opt/factory/rootfs_md5_list`): critbatt `f1ca46f4…`, reboot `f84f204a…`, repair `8f43dda6…`, update_initial `d6b35823…`, update_success `1bbfb83d…`, update_failure `1d49571d…`. **Undo it before any Amazon OTA update.** Without a backup: `debugfs -R "dump /opt/amazon/low_level_screens/<name>.png <name>.png" stock-backup.img` on a PC. |
+| Early logo swapped (`scripts/install-wfm-splash.sh`): our splash at ≈4.4 s, or you want Amazon's first logo back | Cosmetic only: nothing boots differently, and even a missing or broken `splash.raw.gz` only makes `recovery-util` draw its built-in Amazon logo. Undo with `scripts/uninstall-wfm-splash.sh` (from Code Kindling or stock SSH; `--from FILE` takes the host copy, `~/kindling-backup/wfm/splash.raw.gz.amazon`). By hand, only after the boot finished (the `display` job mounts this FAT at ≈10 s), from a stock shell or inside `chroot /proc/1/root`, **never with Amazon's `wfm_mount`** (it uses the fixed `/dev/loop/1` and can `mkdosfs` it): `L=$(losetup -f); losetup -o 29626368 $L /dev/mmcblk0; cat /sys/block/loop${L##*[!0-9]}/loop/offset` (must print `29626368`; otherwise `losetup -d $L` and stop), `mkdir -p /tmp/w && mount -t vfat $L /tmp/w && cp /mnt/base-us/kindling/wfm-backup/splash.raw.gz.amazon /tmp/w/images/splash.raw.gz.tmp && mv /tmp/w/images/splash.raw.gz.tmp /tmp/w/images/splash.raw.gz && sync; md5sum /tmp/w/images/splash.raw.gz` (`e36eb171…` on FW 5.12.2.2)`; umount /tmp/w; losetup -d $L`. **Never `dd` into the region**: p1 starts at the very next byte. A language change in the Amazon UI or a factory reset rewrites this file with Amazon's own (and `wfm_erase` in factory/ship shutdowns erases the region, which the stock `display` job then re-creates): re-run `scripts/install-wfm-splash.sh` afterwards if you want ours back. |
 | Early boot hook: stock hangs at the Amazon splash on **every** boot, cable or not | The hook's gate was never released. Nothing in software reaches this state (USB drive mode, USB networking and WiFi all start after the gate): only the serial console. The hook is bounded (45 s SIGKILL, no FUSE) to make this impossible, and `scripts/rehearse-early-gate.sh` checks the mechanism on your unit before you install; **run it first**. |
 | Early boot hook: Code Kindling stopped starting early, boot.log says `user partition suspect` | Stock reported the FAT on p4 as damaged (`/var/local/system/FSCK_FAIL_STARTUP`, `/var/local/USERSTORE_READONLY`, or `/mnt/base-us` mounted read-only). Early mode stays on stock (and the bridge does not switch that boot) so the stock side can deal with it. Back up the drive, let stock repair it (or `dosfsck` it on a PC), then from stock SSH remove the flag file once the drive is healthy. |
 | `/` (p1) may be read-write after an interrupted install/uninstall/rehearsal | `mntroot ro` from a stock shell, or a clean `reboot`. **Don't hold the power button** while it is read-write (p1 is `barrier=0,data=writeback`). The scripts trap signals and always try to remount read-only themselves; they tell you when they couldn't confirm it. |
@@ -285,6 +286,46 @@ says so).
   still installed. **Undo both swaps before any Amazon OTA update.** These
   files are listed in p1's `/opt/factory/rootfs_md5_list` (used by the
   factory diagnostics), so a check against it will flag them while swapped.
+
+### Optional: the early logo swap (one file replaced in the waveform FAT)
+
+The very first picture of a boot (≈4.4 s) comes from `recovery-util`, the
+initramfs `/init`, which draws `images/splash.raw.gz` from a hidden FAT32
+just before p1 (raw eMMC byte 0x1C41000; [DEVICE-FACTS.md](DEVICE-FACTS.md),
+"Early boot logo"). `scripts/install-wfm-splash.sh` puts our splash there,
+converted by `tools/wfm-splash/wfm-splash.py`. It runs from Code Kindling
+over SSH (the device side runs in the stock root via `chroot /proc/1/root`;
+nothing of Amazon's runs then, so nothing else can touch the FAT) or from
+stock USBNetwork.
+
+* Filesystem level only: a free loop device at the FAT's offset (proved by
+  sysfs and by reading the boot sector through the loop), `mount -t vfat`,
+  temp file + md5 + `mv` + sync + md5, `umount` and `losetup -d` also on
+  failure or a dropped session (trap), then attached and mounted read-only
+  again to compare the md5. No raw write anywhere; the only `dd` is the
+  optional read-only image of the region (`bs=1024 skip=28932 count=3836`,
+  the arithmetic asserted on the host and on the device). Amazon's
+  `wfm_mount` / `wfm_umount` / `wfm_erase` are never called.
+* Refuses: while the stock `display` job runs or the FAT is mounted or a
+  loop is already attached at the offset, during an OTA, when p1 does not
+  start at 0x2000000, when the region's boot sector is not the FAT we know
+  (checked before anything is attached), and on a first install over a
+  file that is not Amazon's known one (`--force`).
+* Amazon's file is backed up **once** on the user storage
+  (`kindling/wfm-backup/splash.raw.gz.amazon`, never overwritten) and
+  fetched to the host (`~/kindling-backup/wfm/`, a differing host copy is
+  kept), together with the region image `wfm-region-0x1c41000.img`
+  (`--no-region-backup` skips it). Both happen before the FAT is changed.
+  Keep the region image private: it contains `repair.raw.gz`, which shows
+  the device serial.
+* `--check-only` attaches and mounts read-only only; `--dry-run` prints the
+  plan. Re-running is a no-op when the md5 matches.
+* Undo: `scripts/uninstall-wfm-splash.sh` (the device backup, else the host
+  copy, or `--from FILE`); by hand: the TL;DR table. The backups are kept.
+* Amazon's language picker rewrites the file (`install_boot_images`), and a
+  factory reset probably does too; re-run the installer afterwards. An OTA
+  update did not touch it (the files are dated 2021-09-01, older than the
+  installed firmware), but uninstalling it before an OTA costs nothing.
 
 ## Safety contract
 

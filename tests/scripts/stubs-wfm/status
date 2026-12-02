@@ -1,0 +1,9 @@
+#!/bin/sh
+# status: STUB_DISPLAY_RUNNING=1 makes the stock display job look mid-boot;
+# everything else goes to tests/scripts/stubs/status.
+if [ "$1" = display ]; then
+    "$(dirname "$0")/../stubs/_record" status "$@"
+    if [ "${STUB_DISPLAY_RUNNING:-0}" = 1 ]; then echo "display start/running, process 321"; else echo "display stop/waiting"; fi
+    exit 0
+fi
+exec "$(dirname "$0")/../stubs/status" "$@"

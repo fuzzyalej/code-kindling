@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stub umount for tests/scripts/wfm-splash.sh: undoes stubs-wfm/mount (the
+# link back to an empty dir, the line out of $REMOTE_MOUNTS); anything else
+# goes to tests/scripts/stubs/umount. STUB_WFM_UMOUNT_FAIL=1: fails (busy).
+for t in "$@"; do :; done
+if [ -L "$t" ] && [ "$(readlink "$t")" = "${STUB_WFM_FAT:-}" ]; then
+    "$(dirname "$0")/../stubs/_record" umount "$@"
+    [ "${STUB_WFM_UMOUNT_FAIL:-0}" = 1 ] && { echo "umount: $t: target is busy" >&2; exit 1; }
+    rm -f "$t" && mkdir "$t"
+    grep -v " $t vfat " "${REMOTE_MOUNTS:?}" >"$REMOTE_MOUNTS.tmp"; mv -f "$REMOTE_MOUNTS.tmp" "$REMOTE_MOUNTS"
+    exit 0
+fi
+exec "$(dirname "$0")/../stubs/umount" "$@"

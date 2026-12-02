@@ -1,0 +1,28 @@
+#!/bin/sh
+# Stub mount for tests/scripts/wfm-splash.sh: "mount -t vfat -o OPTS LOOP DIR"
+# of an attached loop turns DIR into a link to $STUB_WFM_FAT (the FAT's
+# contents) and adds a line to $REMOTE_MOUNTS. Anything else goes to
+# tests/scripts/stubs/mount. Knobs:
+#   STUB_WFM_MOUNT_FAIL=1   the vfat mount fails
+#   STUB_WFM_MOUNT_HUP=ro|rw  after a mount with that option (the first time
+#                           only), SIGHUP the calling shell (session dropped)
+case " $* " in *" -t vfat "*) ;; *) exec "$(dirname "$0")/../stubs/mount" "$@" ;; esac
+"$(dirname "$0")/../stubs/_record" mount "$@"
+opts=""
+while [ $# -gt 2 ]; do
+    case "$1" in -o) opts="$2"; shift ;; esac
+    shift
+done
+src="$1"; dst="$2"; n="${src##*[!0-9]}"
+[ "${STUB_WFM_MOUNT_FAIL:-0}" = 1 ] && { echo "mount: mounting $src on $dst failed: Invalid argument" >&2; exit 1; }
+[ -e "${STUB_LOOP_STATE:?}/$n" ] || { echo "mount: $src: not attached" >&2; exit 1; }
+rmdir "$dst" 2>/dev/null || { echo "mount: $dst: busy or not an empty dir" >&2; exit 1; }
+ln -s "${STUB_WFM_FAT:?}" "$dst"
+echo "$src $dst vfat $opts 0 0" >>"${REMOTE_MOUNTS:?}"
+mode="${opts%%,*}"
+if [ -n "${STUB_WFM_MOUNT_HUP:-}" ] && [ "$mode" = "$STUB_WFM_MOUNT_HUP" ] && [ ! -e "$REMOTE_MOUNTS.hupped" ]; then
+    : >"$REMOTE_MOUNTS.hupped"
+    "$(dirname "$0")/../stubs/_record" mount-hup "$PPID"
+    kill -HUP "$PPID"
+fi
+exit 0

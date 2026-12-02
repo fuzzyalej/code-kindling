@@ -431,6 +431,38 @@ handoff says "stock": answer "released stock", exit 0
 
 * The Amazon `display` job always draws `splash.png` (≈10–11 s), before
   the gate.
+* Before that, at ≈4.4 s, comes the **first** logo of every boot, and it
+  is not from p1 at all: `recovery-util` (the `/init` of the initramfs built
+  into the kernel uImage) draws `images/splash.raw.gz` from a hidden FAT32,
+  Amazon's "waveform partition", at raw eMMC byte 0x1C41000 (29626368) up
+  to p1 (0x2000000), and it stays up through kinit and the p1 boot until
+  the `display` job clears the screen at ≈10 s. Format and layout:
+  [DEVICE-FACTS.md](DEVICE-FACTS.md), "Early boot logo". Optional early
+  logo swap: `scripts/install-wfm-splash.sh` puts our splash there (from
+  Code Kindling over SSH, or from stock USBNetwork; the device side always
+  runs in the stock root, via `chroot /proc/1/root` from Code Kindling).
+  `tools/wfm-splash/wfm-splash.py` converts the 758×1024 splash PNG
+  (the device's `kindling/splash.png`, `--png FILE`, or `--render`: built
+  on the host from `src/kindling-splash`, the identical picture) into the
+  768×1024 8-bit raw + gzip. Filesystem level only: a **free** loop
+  (`losetup -f`, never Amazon's `wfm_mount`, which hard-codes `/dev/loop/1`
+  and runs `mkdosfs` on it if its mount fails) at the offset, proved by
+  sysfs and by reading the boot sector through it, `mount -t vfat`, temp
+  file + md5 + `mv` + sync + md5, `umount` + `losetup -d` (trap: also on
+  failure or a dropped session), then read back read-only. It refuses while
+  the stock `display` job runs (it mounts this FAT on every boot), while
+  the FAT is mounted or a loop sits at the offset, during an OTA, or when
+  the boot sector is not the FAT we know (checked before anything is
+  attached). Amazon's file is backed up once on the user storage
+  (`kindling/wfm-backup/splash.raw.gz.amazon`, plus a read-only `dd` image
+  of the region) and fetched to the host before the FAT is touched. A
+  missing or broken file is not fatal: `recovery-util` falls back to a
+  built-in Amazon logo and the boot goes on. Amazon rewrites the file on a
+  language change and probably on a factory reset: re-run the installer
+  afterwards. Undo: `scripts/uninstall-wfm-splash.sh`
+  ([RECOVERY.md](RECOVERY.md)). With both swaps installed, the `display`
+  job's `eips -c; sleep 1` still gives one white flash at ≈10 s between
+  the two (identical) pictures; removing it would need a p1 change.
 * Optional boot splash swap: `scripts/install-boot-splash.sh` replaces
   `/opt/amazon/low_level_screens/splash.png` on p1 with our
   `kindling/splash.png` (same format) and keeps the Amazon one as

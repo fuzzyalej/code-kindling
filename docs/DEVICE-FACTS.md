@@ -205,3 +205,21 @@ to a computer through a hub, then a wall charger. `g_ether` unloaded by hand
 | Wall charger in Files mode | nothing shown, reading continues (owner-checked) |
 | Cable pulled without eject | back to Home, books checked and remounted (owner-checked) |
 | USB usage → Network / Nothing | SSH over the cable works again / no USB device (owner-checked) |
+
+## Early boot logo: the waveform FAT (read-only check, 2026-12-02)
+
+From a read-only dump over SSH (nothing written; the analysis is outside the
+repo). Used by `scripts/install-wfm-splash.sh` / `uninstall-wfm-splash.sh`
+and `tools/wfm-splash/wfm-splash.py`.
+
+| Item | Value | Used by |
+|------|-------|---------|
+| Who draws the first logo (≈4.4 s) | `recovery-util`, the `/init` of the initramfs inside the main kernel uImage: mounts the FAT below on a loop, loads the EPD waveform from it (0.56 s), inits the EPDC (≈3.1 s flash, ≈3.4 s clear), waits ≈1 s for a serial key, then `display_screen(5)`: clear + `images/splash.raw.gz`. Stays up until the `display` job's `eips -c` at ≈10 s. U-Boot and the kernel draw nothing (static analysis) | early logo swap |
+| Location | hidden FAT32 at raw eMMC user-area byte **0x1C41000 = 29626368** (= 4096 × 7233, Amazon's `wfm_mount`: `losetup -o $((4096*7233)) /dev/loop/1 /dev/mmcblk0`) to **0x2000000**, where p1 begins (p1 start sector 65536). Not in the MBR. As dd: `bs=1024 skip=28932 count=3836` | early logo swap |
+| Boot sector | `mkdosfs` FAT32: 1024-byte sectors, 16 per cluster, 32 reserved, 2 FATs of 1 sector, 3836 sectors (3,928,064 B), media `f8`, root cluster 2, blank label, `FAT32   `, `55aa`. The volume ID (0x43) is random per device. `fsck.fat -n`: clean except a stale free count; 19 of 237 clusters used | early logo swap (checked before attaching) |
+| Contents | `images/{splash,reboot,critbatt,repair,update_initial,update_success,update_failure,splash_bar}.raw.gz` (dated 2021-09-01) and `waveform_to_use/320_G096_AAEA02_ED060XD4U2_TC.wrf.gz` (the panel waveform). `repair.raw.gz` shows the device serial: never publish it or a dump of the region | early logo swap |
+| `splash.raw.gz` format | gzip (no name, mtime 0, XFL 2, OS 3) of exactly **786432** bytes = 768 columns × 1024 rows, 1 byte/pixel gray, row stride 768; columns 0–757 visible, 758–767 padding (Amazon's are `0x00`, ours `0xFF`: off-panel either way); `0xFF` white, `0x00` black; same orientation as the 758×1024 PNG. recovery-util inflates it straight into the 786432-byte fb mapping. Amazon's: 23693 B, md5 `e36eb1712feaf7651d95d7a241a9ae68`, pixel-identical to Amazon's p1 `splash.png` (`a0208c77…`) | `tools/wfm-splash/wfm-splash.py` |
+| Missing or bad file | recovery-util falls back to a built-in Amazon logo (2 bpp gzip blobs in its `.data`) and the boot continues. A corrupted FAT: no waveform at 0.56 s, the EPDC uses the panel's own; the stock `display` job then `mkdosfs`es the region and re-extracts the waveform (from the scripts, not tested) | RECOVERY.md |
+| Who else writes it | the stock `display` job (`wfm_mount` rw on every boot, waveform housekeeping, `wfm_umount`); the language picker (`langpicker.so` → `install_boot_images`: `eips -g X.png` → `.raw`, gzip); `wfm_erase` in factory/ship shutdowns; `wfm_update` touches only `waveform_to_use/`. The 5.12.2.2 OTA did not rewrite the images (inferred from the file dates) | re-run advice |
+| Stock loops | `/dev/loop/0`–`16` (devfs names); busybox `losetup` has `-o` and `-f` but no `--sizelimit`, so a loop at the offset runs on to the end of the disk and only the FAT's own 3836-sector size bounds what vfat touches (the boot sector is checked first). **Not yet checked on the device:** busybox 1.28.3's `losetup -r`, its exact `losetup -f` output, and `/sys/block/loopN/loop/offset` on kernel 3.0.35. `install-wfm-splash.sh --check-only` exercises all three read-only and refuses if any is missing | early logo swap |
+| Our file | 7527 B, md5 `7706a735e1c2752e8c0c447d213695d4` from our splash.png `23697452…` (host Python 3 zlib; another zlib may give other gzip bytes, same pixels). Not installed yet | early logo swap |

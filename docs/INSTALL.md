@@ -198,6 +198,24 @@ scripts/install-p1-screens.sh                  # install (Amazon's kept as *.png
 `scripts/uninstall-p1-screens.sh` puts Amazon's back; like the splash swap,
 do that before any Amazon firmware update.
 
+**Early logo swap (cosmetic, optional):** the first logo of a boot
+(≈4.4 s, before p1 is even mounted) is drawn from a file in a hidden FAT
+next to p1, not by the splash swap above. `scripts/install-wfm-splash.sh`
+puts our splash there too, so the Amazon logo no longer shows at all. It
+works from Code Kindling (WiFi or USB) or from stock USBNetwork, needs
+`python3` on the computer, and keeps Amazon's file on the device
+(`kindling/wfm-backup/`) and on the computer (`~/kindling-backup/wfm/`):
+
+```sh
+scripts/install-wfm-splash.sh --check-only     # read-only: what it would do
+scripts/install-wfm-splash.sh                  # source: the device's kindling/splash.png
+scripts/install-wfm-splash.sh --render         # or: render the splash here (gcc), same picture
+```
+
+`scripts/uninstall-wfm-splash.sh` puts Amazon's back. Choosing a language
+in the Amazon UI (or a factory reset) puts Amazon's back by itself: re-run
+the installer afterwards. Details: [RECOVERY.md](RECOVERY.md).
+
 ## 7. Updating
 
 From the computer, with the Kindle on Code Kindling (or stock) and reachable

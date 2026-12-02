@@ -26,7 +26,7 @@ how the pieces fit together is in [ARCHITECTURE.md](ARCHITECTURE.md).
 | `scripts/` | host-side scripts (install, deploy, backup, early hook) and `emergency.sh`, the boot switcher that runs on the Kindle |
 | `tests/` | host tests: `tests/*.c` (libkindle-eink), `launcher/`, `reader/`, `powerd/`, `splash/`, `scripts/` (shell scripts against stubs), `on-device/` (programs run by hand on the Kindle) |
 | `assets/` | the splash art, the sleep-screen slogans, and `low-level-screens/` (the stock p1 screens' replacements: `.txt` sources, generated `.png`) |
-| `tools/` | host tools: `low-level-screens/gen-screens.py` (renders those PNGs; `--check` for staleness), the zine/Phrack EPUB converters |
+| `tools/` | host tools: `low-level-screens/gen-screens.py` (renders those PNGs; `--check` for staleness), `wfm-splash/wfm-splash.py` (splash PNG <-> the early logo's `splash.raw.gz`), the zine/Phrack EPUB converters |
 | `docs/` | see [docs/README.md](README.md) |
 
 Each program's `README.md` under `src/` is its developer reference:

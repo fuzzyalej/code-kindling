@@ -1,0 +1,57 @@
+#!/bin/sh
+# Stub losetup (busybox 1.28 style) for tests/scripts/wfm-splash.sh. State:
+# one file per attached loop in $STUB_LOOP_STATE/<n> ("offset file ro|rw");
+# sysfs in $REMOTE_ROOT/sys/block/loop<n>/loop/{offset,backing_file}; the
+# device node $REMOTE_ROOT/dev/loop/<n> holds the first 4 KiB from the offset.
+# Knobs:
+#   STUB_LOOP_FIRST=<n>     first free loop number (default 2)
+#   STUB_LOSETUP_NOFREE=1   losetup -f finds nothing
+#   STUB_LOSETUP_FAIL=1     attaching fails
+#   STUB_LOSETUP_SLIP=<n>   an attach lands <n> bytes past the asked offset
+#   STUB_LOSETUP_DETACH_FAIL=1  losetup -d fails
+"$(dirname "$0")/../stubs/_record" losetup "$@"
+S="${STUB_LOOP_STATE:?}"; R="${REMOTE_ROOT:?}"
+mkdir -p "$S"
+num() { n="${1##*[!0-9]}"; echo "$n"; }
+case "$1" in
+    -f)
+        if [ $# = 1 ]; then
+            [ "${STUB_LOSETUP_NOFREE:-0}" = 1 ] && { echo "losetup: no free loop devices" >&2; exit 1; }
+            n="${STUB_LOOP_FIRST:-2}"
+            while [ -e "$S/$n" ]; do n=$((n + 1)); done
+            echo "$R/dev/loop/$n"; exit 0
+        fi
+        echo "stub losetup: -f FILE not supported" >&2; exit 2 ;;
+    -d)
+        n="$(num "$2")"
+        [ -e "$S/$n" ] || { echo "losetup: $2: No such device or address" >&2; exit 1; }
+        [ "${STUB_LOSETUP_DETACH_FAIL:-0}" = 1 ] && { echo "losetup: $2: Device or resource busy" >&2; exit 1; }
+        grep -q "^$2 " "${REMOTE_MOUNTS:?}" 2>/dev/null && { echo "losetup: $2: Device or resource busy" >&2; exit 1; }
+        rm -rf "$S/$n" "$R/sys/block/loop$n"; : >"$2"; exit 0 ;;
+    --help)
+        echo "Usage: losetup [-r] [-o OFS] {-f|LOOPDEV} FILE" >&2; exit 1 ;;
+esac
+ro=rw; off=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -r) ro=ro ;;
+        -o) off="$2"; shift ;;
+        -*) echo "losetup: invalid option $1" >&2; exit 1 ;;
+        *) break ;;
+    esac
+    shift
+done
+dev="$1"; file="${2:-}"; n="$(num "$dev")"
+if [ -z "$file" ]; then
+    [ -e "$S/$n" ] || { echo "losetup: $dev: No such device or address" >&2; exit 1; }
+    set -- $(cat "$S/$n"); echo "$dev: $1 $2"; exit 0
+fi
+[ "${STUB_LOSETUP_FAIL:-0}" = 1 ] && { echo "losetup: $dev: failed to set up loop" >&2; exit 1; }
+[ -e "$S/$n" ] && { echo "losetup: $dev: Device or resource busy" >&2; exit 1; }
+[ -n "${STUB_LOSETUP_SLIP:-}" ] && off=$((off + STUB_LOSETUP_SLIP))
+echo "$off $file $ro" >"$S/$n"
+mkdir -p "$R/sys/block/loop$n/loop" "$(dirname "$dev")"
+echo "$off" >"$R/sys/block/loop$n/loop/offset"
+echo "$file" >"$R/sys/block/loop$n/loop/backing_file"
+tail -c +"$((off + 1))" "$file" | head -c 4096 >"$dev"
+exit 0
