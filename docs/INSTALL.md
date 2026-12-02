@@ -181,6 +181,23 @@ backed up next to it), so every boot shows ours from the first frame.
 `scripts/uninstall-boot-splash.sh` puts Amazon's back; do that before any
 Amazon firmware update.
 
+**Low level screens swap (cosmetic, optional):** `scripts/install-p1-screens.sh`
+does the same for the other stock screens on p1 (battery critically low,
+restarting, needs repair, software update running/done/failed), with Code
+Kindling versions from `assets/low-level-screens/`. The low-battery screen
+is the one you are most likely to see (any boot with a nearly empty
+battery); the others are stock-only and mostly overridden by Amazon's
+localized copies ([details](EARLY-BOOT.md), "Branding"). From stock with
+USBNetwork:
+
+```sh
+scripts/install-p1-screens.sh --check-only     # read-only: what it would do
+scripts/install-p1-screens.sh                  # install (Amazon's kept as *.png.amazon)
+```
+
+`scripts/uninstall-p1-screens.sh` puts Amazon's back; like the splash swap,
+do that before any Amazon firmware update.
+
 ## 7. Updating
 
 From the computer, with the Kindle on Code Kindling (or stock) and reachable
@@ -230,9 +247,9 @@ your computer, or copy `kindling/documents.img` to your computer and open or
 mount it there (it is a plain FAT image).
 
 1. Boot stock (cable in at boot), USBNetwork on.
-2. If you installed them: `scripts/uninstall-early-boot.sh` and
-   `scripts/uninstall-boot-splash.sh`. These are the only changes ever made
-   to p1.
+2. If you installed them: `scripts/uninstall-early-boot.sh`,
+   `scripts/uninstall-boot-splash.sh` and `scripts/uninstall-p1-screens.sh`.
+   These are the only changes ever made to p1.
 3. Copy `kindling/stock-backup.img` off the device if you don't have a copy.
 4. Delete `/mnt/us/emergency.sh` and `/mnt/us/kindling/`. If
    `kindling/emergency.sh.orig` exists (the jailbreak's own script), move it

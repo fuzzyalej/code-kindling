@@ -1,0 +1,22 @@
+.--------------------------------------------------------.
+|                                                        |
+|             ____  __________  ___    ________          |
+|            / __ \/ ____/ __ \/   |  /  _/ __ \         |
+|           / /_/ / __/ / /_/ / /| |  / // /_/ /         |
+|          / _, _/ /___/ ____/ ___ |_/ // _, _/          |
+|         /_/ |_/_____/_/   /_/  |_/___/_/ |_|           |
+|                                                        |
+'--------------------------------------------------------'
+
+             -=[ this kindle needs repair ]=-
+
+  [!] amazon ui .......................... failed
+  [!] restarts ........................... used up
+  [*] power .............................. off
+
+  the stock system failed to start too many times.
+  it powers off now. to get it going again, see
+  docs/RECOVERY.md in the code kindling sources.
+
+
+                    --==[ halted ]==--
