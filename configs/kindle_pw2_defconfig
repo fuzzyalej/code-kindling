@@ -70,6 +70,23 @@ BR2_PACKAGE_DEJAVU_SANS=y
 # BR2_PACKAGE_DEJAVU_SERIF is not set
 # BR2_PACKAGE_DEJAVU_SANS_CONDENSED is not set
 # BR2_PACKAGE_DEJAVU_SERIF_CONDENSED is not set
+# Get Books (kindling-fetch): HTTPS through libcurl with mbedTLS, the
+# smallest TLS backend Buildroot offers (OpenSSL would add several MB).
+# Certificate verification is always on (no option turns it off); the CA
+# bundle is kindling-cacert (curl's pinned Mozilla extract, one file; not
+# Buildroot's ca-certificates, too old for some sites): refresh it there.
+# Only the library: no curl tool, proxies, cookies or extra protocols.
+BR2_PACKAGE_LIBCURL=y
+# BR2_PACKAGE_LIBCURL_CURL is not set
+# BR2_PACKAGE_LIBCURL_VERBOSE is not set
+# BR2_PACKAGE_LIBCURL_PROXY_SUPPORT is not set
+# BR2_PACKAGE_LIBCURL_COOKIES_SUPPORT is not set
+# BR2_PACKAGE_LIBCURL_EXTRA_PROTOCOLS_FEATURES is not set
+BR2_PACKAGE_LIBCURL_MBEDTLS=y
+BR2_PACKAGE_MBEDTLS=y
+BR2_PACKAGE_KINDLING_CACERT=y
+BR2_PACKAGE_EXPAT=y
+BR2_PACKAGE_KINDLING_FETCH=y
 
 # --- Filesystem image -------------------------------------------------------
 BR2_TARGET_ROOTFS_EXT2=y

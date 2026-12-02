@@ -1,0 +1,15 @@
+config BR2_PACKAGE_KINDLING_CACERT
+	bool "kindling-cacert"
+	help
+	  The CA bundle kindling-fetch verifies HTTPS servers against:
+	  curl's pinned extract of Mozilla's root certificates
+	  (cacert-<date>.pem), installed as the single file
+	  /etc/ssl/certs/ca-certificates.crt. Replaces Buildroot's
+	  ca-certificates package, whose 2024.02 copy (20230311)
+	  lacks newer roots such as "SSL.com TLS RSA Root CA 2022"
+	  (www.gutenberg.org), and which also installs ~1 MB of
+	  per-certificate files nothing here reads.
+
+	  Refresh: see src/kindling-fetch/README.md ("CA bundle").
+
+	  https://curl.se/docs/caextract.html

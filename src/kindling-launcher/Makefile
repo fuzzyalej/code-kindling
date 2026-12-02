@@ -29,21 +29,24 @@ FREETYPE_LIBS   ?= $(shell $(PKG_CONFIG) --libs freetype2 2>/dev/null || echo -l
 KINDLING_VERSION ?= $(shell git describe --always --dirty 2>/dev/null || echo 0.1)
 
 LIBDIR   := ../libkindle-eink
+# Shared with kindling-fetch: the result line format and the source table.
+FETCHDIR := ../kindling-fetch
 LIB      := $(LIBDIR)/libkindle-eink.a
 CFLAGS   ?= -O2
 CFLAGS   += -Wall -Wextra -Werror -std=gnu11
 # 64-bit off_t: stat() of a book over 2 GB must not fail with EOVERFLOW on 32-bit ARM
-CPPFLAGS += -D_FILE_OFFSET_BITS=64 -I$(LIBDIR)/include -DKINDLING_VERSION='"$(KINDLING_VERSION)"'
+CPPFLAGS += -D_FILE_OFFSET_BITS=64 -I$(LIBDIR)/include -I$(FETCHDIR) -DKINDLING_VERSION='"$(KINDLING_VERSION)"'
 LDLIBS   += $(LIB) $(FREETYPE_LIBS) -lm
 
 PREFIX ?= /usr
 BIN    := kindling-launcher
-SRCS   := main.c bootgood.c ui.c layout.c statusbar.c home.c organize.c fsops.c reader.c settings.c system.c wifiscreen.c wifi.c wpa_conf.c sha1.c exec.c util.c setconf.c textwrap.c setgroup.c textview.c set_network.c set_display.c set_reading.c set_device.c set_owner.c set_system.c netcfg.c clock.c sysupd.c sleepprefs.c sleepscreen.c paths.c library.c covercache.c covers.c tiles.c entry.c search.c usbfiles.c
+SRCS   := main.c bootgood.c ui.c layout.c statusbar.c home.c organize.c fsops.c reader.c settings.c system.c wifiscreen.c wifi.c wpa_conf.c sha1.c exec.c util.c setconf.c textwrap.c setgroup.c textview.c set_network.c set_display.c set_reading.c set_device.c set_owner.c set_system.c netcfg.c clock.c sysupd.c sleepprefs.c sleepscreen.c paths.c library.c covercache.c covers.c tiles.c entry.c search.c usbfiles.c getbooks.c gbstore.c
 # Shared with kindling-reader: its style table (sizes, faces) for the
 # Reading defaults.
 RDDIR  := ../kindling-reader
-OBJS   := $(SRCS:.c=.o) rd_style.o
-HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h $(RDDIR)/style.h
+OBJS   := $(SRCS:.c=.o) rd_style.o fk_result.o fk_srctab.o
+HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h $(RDDIR)/style.h \
+          $(FETCHDIR)/fetch.h $(FETCHDIR)/result.h $(FETCHDIR)/srctab.h
 
 .PHONY: all lib clean install test sanitize render
 all: $(BIN)
@@ -62,6 +65,12 @@ $(BIN): $(OBJS) lib
 
 rd_style.o: $(RDDIR)/style.c $(HDRS)
 	$(CC) $(CPPFLAGS) -I$(RDDIR) -I. $(CFLAGS) -c -o $@ $<
+
+fk_result.o: $(FETCHDIR)/result.c $(HDRS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+
+fk_srctab.o: $(FETCHDIR)/srctab.c $(HDRS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 install: $(BIN)
 	install -d $(DESTDIR)$(PREFIX)/bin

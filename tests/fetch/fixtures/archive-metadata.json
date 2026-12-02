@@ -1,0 +1,7 @@
+{"created": 1796224473, "dir": "/34/items/quijote1908tomo2", "files": [
+{"name": "quijote1908tomo2.epub", "source": "derivative", "size": "10101192", "format": "EPUB"}, 
+{"name": "quijote1908tomo2.pdf", "source": "original", "size": "75163953", "format": "Text PDF"}, 
+{"name": "quijote1908tomo2_archive.torrent", "source": "metadata", "size": "11691", "format": "Archive BitTorrent"}, 
+{"name": "quijote1908tomo2_djvu.txt", "source": "derivative", "size": "758672", "format": "DjVuTXT"}, 
+{"name": "quijote1908tomo2_files.xml", "source": "original", "format": "Metadata"}, 
+{"name": "quijote1908tomo2_meta.xml", "source": "original", "size": "1858", "format": "Metadata"}], "files_count": 16, "metadata": {"identifier": "quijote1908tomo2", "title": "El ingenioso hidalgo Don Quijote de la Mancha (Tomo II)", "creator": "Cervantes Saavedra, Miguel de", "language": "spa", "licenseurl": "https://creativecommons.org/publicdomain/mark/1.0/", "mediatype": "texts"}, "server": "ia601502.us.archive.org"}

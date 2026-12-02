@@ -5,7 +5,8 @@ on the Kindle's storage: `/mnt/storage/…` over SSH in Code Kindling,
 `/mnt/us/…` on stock, the root of the USB drive when stock is connected to a
 computer.
 
-The bottom bar has three screens: **Home**, **Organize** and **Settings**.
+The bottom bar has four screens: **Home**, **Get Books**, **Organize** and
+**Settings**.
 The top bar shows battery (with a bolt while charging), WiFi bars (or ✈ in
 airplane mode) and the clock. Lists and grids page with ◀ ▶ or a swipe
 (left or up = next).
@@ -58,6 +59,79 @@ files.
 Every change is a real folder or file change, so SSH and the USB drive show
 the same thing.
 
+## Get Books
+
+Finds free, DRM-free books and saves them on the shelf **Downloaded**. It
+needs a network: WiFi, or Internet over USB. Nothing goes out until you
+search, open a list or tap Get; opening the tab sends nothing.
+
+- **Search**: type a title or author and tap Search. Every source that is
+  on is asked at once, up to 20 results each; this takes up to 20 s. Cancel
+  stops it.
+- **Browse**: with the field empty, the tab lists what can be browsed:
+  Gutenberg · Popular, Standard Ebooks · New, unglue.it · Free books. Tap a
+  list to see its first page.
+- **Results** show the title, then author · language · source (and Article
+  or PDF where it applies). A source that did not answer is a gray row, for
+  example "Gutenberg: no answer"; the others still count.
+- Tap the row's button: **Get** queues the book, then **Queued**,
+  **Downloading…** (no percentage), then **On shelf** (tap to open it). If it
+  fails the button says **Failed**; tap to retry. Tap Queued or Downloading…
+  and **Stop** ends it; nothing half-written is kept. Downloads go one at a
+  time and keep running while you use other screens. The Kindle stays awake
+  while one runs.
+- Tap the row itself for details (summary, source, language) with Close and
+  Get / Open / Retry. For a **Failed** book the details also say why it
+  failed ("Download failed: …"), every time you open them.
+- **On shelf** means that book is already saved. "You have another edition"
+  means your library has a book with the same title and author, from
+  anywhere.
+- **Where files go:** `documents/Downloaded/`, named `Author - Title.epub`
+  (or `.pdf`, …); a name that exists gets ` (2)`, ` (3)`. Nothing is ever
+  overwritten. The file type is checked from the file itself; a web page
+  instead of a book is thrown away. The book then shows on Home and in
+  Organize like any other. With the USB drive attached to a computer
+  ("Files" mode), saving says the library isn't available.
+- **Network messages:** "Airplane mode is on" (button: Turn off), "WiFi is
+  off" (Turn on WiFi), "Not connected" (Network settings). After Turn off or
+  Turn on WiFi the screen may say "Not connected" until WiFi is up; open
+  the tab again.
+- **The clock and certificates.** Every address is checked with HTTPS, and
+  there are two different certificate messages:
+  - "Couldn't check the server's certificate. This usually means the clock
+    is wrong" — the certificate looked expired or not yet valid. That is
+    what a date far off looks like: check the date and time (Settings →
+    Device → Sync now).
+  - "This site's certificate isn't trusted by the Kindle. Try another
+    source." — the clock is fine; the site's certificate chain doesn't end
+    in a certificate authority the Kindle knows. Changing the clock won't
+    help. Try another source; a newer Code Kindling image brings an updated
+    list of certificate authorities. (For Project Gutenberg the Kindle
+    already retries on the gutenberg.pglaf.org mirror.)
+
+  The first such failure of a session pops up its message; after that, tap
+  the Failed row to read the reason.
+- **Settings → Reading → Book languages:** English, Spanish, French, German,
+  Italian, Portuguese; at least one stays on. Results in another known
+  language are hidden. **Sources:** switch each source on or off. Standard
+  Ebooks and unglue.it are browse-only.
+
+The sources:
+
+| Source | What it gives |
+|---|---|
+| **Project Gutenberg** | Public-domain books, found through Gutendex, which is often slow and can answer "no answer" within the 20 s limit. Books come as EPUB without images; if www.gutenberg.org fails (also with a certificate error), one retry goes to the gutenberg.pglaf.org mirror, whose certificate is checked too. |
+| **Wikisource** | Texts from the Wikisource of each language, as EPUB made by ws-export.wmcloud.org. |
+| **Elejandría** | Spanish books. Its own search needs JavaScript, so the Kindle downloads its public sitemap (about 400 KB) and matches your words on the device. Titles and authors come from the page addresses, without accents. |
+| **Wikipedia** | Articles, saved as PDF in the mobile layout. |
+| **Internet Archive** | Public-domain EPUBs that are not for lending. |
+| **arXiv** | Papers as PDF. Off by default. |
+| **Standard Ebooks** | Browse only: the newest carefully made EPUBs, English. |
+| **unglue.it** | Browse only: free ebooks, most popular first. |
+
+Free does not mean safe everywhere. You decide what to download: Elejandría
+marks some books public domain that are not so in every country.
+
 ## Reading
 
 - Tap the right side (or swipe left) for the next page, the left third (or
@@ -92,7 +166,7 @@ the same thing.
 |---|---|
 | **Network** | WiFi; SSH on/off; USB usage (Network / Files / Nothing); Internet over USB; Airplane mode |
 | **Display** | Frontlight; Sleep screen (Graffiti / Book cover / Blank) |
-| **Reading** | Default text size and typeface (with a sample); Full refresh every 1, 3, 6, 10, 20 pages or Never. Applies to the next book opened |
+| **Reading** | Default text size and typeface (with a sample); Full refresh every 1, 3, 6, 10, 20 pages or Never (applies to the next book opened); Book languages; Sources |
 | **Device** | Battery details; Time zone; Network time on/off; Sync now; Sleep after (5, 10, 30 min, Never); Device name (below) |
 | **Owner** | Name, phone, email for the sleep screen |
 | **System** | Install update; Run a script; Logs; System information; Credits; USB file transfer |

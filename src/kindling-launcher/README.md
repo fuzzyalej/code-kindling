@@ -65,7 +65,7 @@ PGM (plus PNG when ImageMagick is installed) for visual review.
 | ...                                      |
 | [◀ Prev]      Page 1 / 3      [Next ▶]   |  pager, 64 px
 +------------------------------------------+  960
-|   Home   |  Organize  |  Settings        |  nav bar, 64 px
+| Home | Get Books | Organize | Settings  |  nav bar, 64 px
 +------------------------------------------+  1024
 ```
 
@@ -88,6 +88,13 @@ Home (library) uses its own content layout (`kl_home_layout` in `layout.h`):
 | nav bar                          64 px   |
 +------------------------------------------+  1024
 ```
+
+Get Books uses `kl_gb_layout`: the search row (64 px) under the status bar,
+result rows of `KL_GB_ROW_H` (104 px, 7 per page on 758x1024, the row's
+button `KL_GB_BTN_W` = 200 px at the right) and the pager above the nav bar.
+
+The nav bar has four buttons of about 190 px each (centres x = 94, 284, 473,
+663 on the 758 px screen).
 
 - Every touch target is at least 60 px tall.
 - Screen and page changes use a full GC16 refresh.
@@ -336,9 +343,17 @@ with all three values it loaded, so neither writer drops the other's keys).
 | Typeface | cycles Literata ↔ Inter; `FACE=literata\|inter`. |
 | (sample) | "The quick brown fox…" in `$KINDLING_READER_FONTS/<Face>-Regular.ttf` at the size (loaded on a change, freed on Back); the UI font with "(font missing)" if it can't be loaded. Redrawn with the changed row (GL16). |
 | Full refresh every | cycles 1, 3, 6, 10, 20 pages, Never (`kl_full_every_next`); `FULL_EVERY=<n>`, `0` = never. Unset reads as 6, the reader's default; `KINDLING_READER_FULL_EVERY` still overrides it. |
+| Book languages | `English, Spanish` › — a nested screen (Back returns to Reading) with one On/Off row per language Get Books can ask for (English, Spanish, French, German, Italian, Portuguese: `fk_book_langs[]`). A tap saves at once: `KINDLING_BOOK_LANGUAGES='en,es'` in `settings.conf` (codes in table order, `KL_VAL_TEXT`). Turning off the last ticked language is refused ("Keep at least one language."). Logs `settings: reading: languages <codes>`. |
+| Sources | `7 of 8 on` › — a nested screen with one On/Off row per Get Books source (`fk_sources[]`, detail `Search`, `Browse only`, or `Off by default · papers` for arXiv). A tap saves at once to `<storage>/kindling/sources.txt` (`fk_sources_save`: `<id> on\|off` lines, written to `.tmp` then renamed). Logs `settings: reading: source <id> on\|off`. |
 
 Summary: `Size 3 · Literata · 6 pp`. The reader reads the file when it opens
 a book, so a change applies to the next book opened.
+
+The first time Book languages or Sources opens with its key / file missing
+(and `<storage>/kindling` there), the presets are written (`en,es`; every
+source on except arXiv). They are never overwritten after that; Get Books
+writes the same presets when its tab opens first. `kindling-fetch` reads a
+missing file or id as the default. Neither screen runs `kindling-fetch`.
 
 ### Device
 
@@ -602,6 +617,103 @@ launcher writes:
 This is covered by the IEEE 802.11i and RFC 6070 test vectors, a cross-check
 against the host's `wpa_passphrase`, and a check that real wpa_supplicant 2.11
 parses the generated blocks.
+
+## Get Books
+
+The second nav button (`getbooks.c`, pure parts in `gbstore.c`). It searches
+free, DRM-free catalogues and downloads books into the shelf
+`documents/Downloaded/`. All network and TLS work is done by the helper
+`kindling-fetch` (`src/kindling-fetch/`), run as `kl_job_*` background jobs.
+The launcher never links TLS.
+
+```
+| [◀ Back] [ Title or author…   ] [Search] |  search row (Back: a list is shown)
+| Pride and Prejudice                      |
+| Jane Austen · EN · Gutenberg  [On shelf] |  rows of 104 px, 7 per page
+| [◀ Prev]      Page 1 / 2      [Next ▶]   |  pager (only with > 1 page; swipes too)
+```
+
+**Nothing goes out on its own.** `kindling-fetch` runs only on Search (the key
+or the keyboard's OK), on a tap on a Browse list, and on Get / Retry. Opening
+the tab, waking, a rescan and Settings never run it. The tab only reads
+`/proc/net/route` and, without a default route and with Airplane mode off,
+runs `wpa_cli status`.
+
+States of the list area:
+
+| state | shows |
+|---|---|
+| Browse (empty query) | one row per list of an enabled source, in `fk_sources[]` order: `Gutenberg · Popular`, `Standard Ebooks · New`, `unglue.it · Free books`. Every source off: "No sources are on. Turn some on in Settings → Reading → Sources." |
+| Searching | "Searching…" and **Cancel** (kills the job's process group, then back to the previous results). A new search also kills the running one. |
+| Results / a list | one row per result in the helper's order: title (`font_m`, cut with `…`), `author · LANG · Source[ · Article\|PDF\|CBZ\|FB2\|XPS]` (`gb_row_meta`), and "you have another edition" (gray) when a library book has the same normalized title and author (`gb_have_edition`). Sources that didn't answer follow as gray rows "Internet Archive: no answer". "No books found" when there are none. |
+| Network | before a search or browse, and when the tab opens with no results: a default route on any interface (WiFi or Internet over USB) → go. Else "Airplane mode is on" [**Turn off**: `KINDLING_AIRPLANE=0`, then `$KINDLING_AIRPLANE_CMD off`], "WiFi is off" (wpa_supplicant doesn't answer) [**Turn on WiFi**: `$KINDLING_AIRPLANE_CMD off`], or "Not connected" [**Network settings**: Settings → Network]. Nothing else is tried. |
+
+The row's button: **Get** (queue it) → **Queued** → **Downloading…** →
+**On shelf** (tap opens the book) or **Failed** (tap retries). Tapping
+Queued or Downloading… asks "Stop this download?". Tapping the row itself
+opens a details dialog (`gb_details_text`: title; author · language ·
+source; for a Failed row "Download failed: " and the exit code's sentence,
+every time; the summary) with Close and Get / Open / Retry / Stop. Opening a
+Failed row's details logs `getbooks: details failed <source> <id> <code>`. A row's button change redraws that row
+only (GL16); a finished search redraws the list (GC16 of the content).
+
+**Jobs and limits.** One search or browse at a time, downloads one at a time
+(FIFO). Leaving the tab keeps both running; the main loop polls them
+(`getbooks_busy` caps its wait at `KL_COVER_TICK_MS`, `getbooks_tick` reaps
+them, `KL_IN_FETCH` carries the `GB_*` bits) and keeps the device awake
+while a download runs. They are not polled while the reader is open.
+
+| job | argv | timeout | output cap |
+|---|---|---|---|
+| search | `$KINDLING_FETCH --lang <codes> search <kindling>/sources.txt <query>` | 25 s (`FK_SEARCH_MS` + 5 s) | 512 KiB |
+| browse | `$KINDLING_FETCH --lang <codes> browse <kindling>/sources.txt <source> <list>` | 25 s | 512 KiB |
+| get | `$KINDLING_FETCH get <url> <storage>/documents/Downloaded <title> <author>` | 5.5 min (`FK_GET_MS` + 30 s) | 16 KiB |
+
+`<codes>` is `KINDLING_BOOK_LANGUAGES` (`en,es` if missing). Search output is
+parsed with `fk_line_kind` / `fk_result_parse` (`#fail` lines become the "no
+answer" rows); `get` prints the saved file's path. A successful get appends
+the record and rescans the library (`GB_RESCAN`), so the book shows on Home
+and in Organize and the cover helper picks it up. A failed get shows
+**Failed** (its details dialog tells why). The first failure of a session
+with a certificate (11 or 18) or disk (14) error also pops up its sentence
+(`gb_error_text`: 11, expired or not yet valid, says to check the clock; 18,
+certificate not trusted, says to try another source). A search that found
+nothing and failed with 11 or 18 always says so. Stop kills the job and deletes `Downloaded/.part-<pid>-*`;
+the launcher deletes every `Downloaded/.part-*` when it starts (nothing can
+be downloading then).
+
+**Files.**
+
+| file | what |
+|---|---|
+| `<storage>/kindling/sources.txt` | which sources are on (Settings → Reading → Sources; `<id> on\|off`) |
+| `settings.conf` `KINDLING_BOOK_LANGUAGES` | the book languages (Settings → Reading → Book languages) |
+| `<storage>/kindling/downloads` | one line per saved book, `source\tid\turl\trelpath` (relpath under the storage root). A result is **On shelf** when its source + id has a record whose file still exists, so a deleted book shows Get again. |
+| `<storage>/documents/Downloaded/` | the books; an ordinary shelf |
+
+The tab writes the presets of `sources.txt` and the languages key the first
+time it opens when they are missing (only when `<storage>/kindling` exists).
+
+**Environment.** `KINDLING_FETCH` (`/usr/bin/kindling-fetch`),
+`KINDLING_AIRPLANE_CMD` (`/usr/sbin/kindling-airplane`), `KINDLING_SYSROOT`
+(for `/proc/net/route`), `KINDLING_WPA_CLI`.
+
+**Log lines** (prefix `kindling-launcher: getbooks: `): `enter`,
+`net ok|airplane|wifi-off|not-connected`, `search "<q>"`,
+`browse <source> <list>`, `results <n> (<f> failed)`, `cancel`,
+`get <source> <id>`, `saved <relpath>`, `failed <source> <id> <code>`,
+`stop <source> <id>`, `wifi on`.
+
+**Tests.** `tests/launcher/test_getbooks.c` (records, On shelf after a
+delete, editions, network state, sentences, row meta) and `test_network.c`
+(default route); `loop.d/60-getbooks.sh` drives the screen with the stub
+`tests/launcher/stubs/kindling-fetch` (answers in `$KL_FETCH_DIR`): nothing
+runs on opening the tab, search arguments, Get → file + record + rescan, a
+hung search keeps Home usable and Cancel kills it, Stop leaves no `.part`,
+Failed → retry, a download finishes while on Home, no route → nothing runs.
+`render.sh` shots: `getbooks-browse`, `-no-sources`, `-searching`,
+`-results`, `-results-p2`, `-details`, `-airplane`, `-wifi-off`,
+`-not-connected`, `-tls-error`.
 
 ## Organize
 

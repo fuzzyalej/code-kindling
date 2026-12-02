@@ -642,11 +642,20 @@ static void test_library_filter(void)
 static void test_nav_hit(void)
 {
     int w = 758, h = 1024;
+    CHECK_EQ_INT(SCREEN_COUNT, 4);
+    CHECK_EQ_INT(kl_nav_hit(758, 1024, 94, 992), SCREEN_HOME);
+    CHECK_EQ_INT(kl_nav_hit(758, 1024, 284, 992), SCREEN_GETBOOKS);
+    CHECK_EQ_INT(kl_nav_hit(758, 1024, 473, 992), SCREEN_ORGANIZE);
+    CHECK_EQ_INT(kl_nav_hit(758, 1024, 663, 992), SCREEN_SETTINGS);
+    CHECK_EQ_INT(kl_nav_hit(758, 1024, 757, 1023), SCREEN_SETTINGS);
+    /* the old test coordinates still land on Home and Settings */
+    CHECK_EQ_INT(kl_nav_hit(758, 1024, 126, 990), SCREEN_HOME);
+    CHECK_EQ_INT(kl_nav_hit(758, 1024, 631, 992), SCREEN_SETTINGS);
+    CHECK_EQ_INT(kl_nav_hit(758, 1024, 672, 992), SCREEN_SETTINGS);
     CHECK_EQ_INT(kl_nav_hit(w, h, 10, h - 10), SCREEN_HOME);
-    CHECK_EQ_INT(kl_nav_hit(w, h, w / 2, h - 30), SCREEN_ORGANIZE);
     CHECK_EQ_INT(kl_nav_hit(w, h, w - 1, h - 1), SCREEN_SETTINGS);
     CHECK_EQ_INT(kl_nav_hit(w, h, w / 2, h - KL_NAV_H - 1), -1);
-    CHECK_EQ_INT(kl_nav_hit(w, h, w / 2, h - KL_NAV_H), SCREEN_ORGANIZE);
+    CHECK_EQ_INT(kl_nav_hit(w, h, w / 2 + 10, h - KL_NAV_H), SCREEN_ORGANIZE);
     CHECK_EQ_INT(kl_nav_hit(w, h, w, h - 10), -1);
     CHECK_EQ_INT(kl_nav_hit(w, h, -1, h - 10), -1);
     /* buttons tile the bar exactly */
@@ -915,13 +924,37 @@ static void test_choice_dialog(void)
 
 static void test_nav_labels_count(void)
 {
-    CHECK_EQ_INT(SCREEN_COUNT, 3);
-    CHECK_EQ_INT(SCREEN_ORGANIZE, 1);
+    CHECK_EQ_INT(SCREEN_COUNT, 4);
+    CHECK_EQ_INT(SCREEN_HOME, 0);
+    CHECK_EQ_INT(SCREEN_GETBOOKS, 1);
+    CHECK_EQ_INT(SCREEN_ORGANIZE, 2);
+    CHECK_EQ_INT(SCREEN_SETTINGS, 3);
 }
 
 static int rect_eq(kindle_rect_t a, kindle_rect_t b)
 {
     return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
+static void test_gb_layout(void)
+{
+    kl_gb_layout_t g = kl_gb_layout(758, 1024);
+    CHECK(rect_eq(g.search, (kindle_rect_t){0, 40, 758, 64}));
+    CHECK(rect_eq(g.pager, (kindle_rect_t){0, 896, 758, 64}));
+    CHECK(rect_eq(g.list, (kindle_rect_t){0, 104, 758, 792}));
+    CHECK_EQ_INT(kl_gb_rows(&g), 7);
+    CHECK(rect_eq(kl_gb_row(&g, 0), (kindle_rect_t){0, 104, 758, 104}));
+    CHECK(rect_eq(kl_gb_row(&g, 6), (kindle_rect_t){0, 728, 758, 104}));
+    CHECK(rect_eq(kl_gb_button(kl_gb_row(&g, 0)), (kindle_rect_t){542, 130, 200, 52}));
+    kindle_rect_t sb = kl_gb_search_button(g.search);
+    CHECK(sb.x + sb.w == 758 - 16 && sb.w == 160 && sb.h >= 60);
+    CHECK(sb.y >= g.search.y && sb.y + sb.h <= g.search.y + g.search.h);
+    /* the button's centre (the loop test's gb_btn) */
+    for (int i = 0; i < 7; i++) {
+        kindle_rect_t b = kl_gb_button(kl_gb_row(&g, i));
+        CHECK_EQ_INT(b.x + b.w / 2, 642);
+        CHECK_EQ_INT(b.y + b.h / 2, 156 + 104 * i);
+    }
 }
 
 static void test_set_main_layout(void)
@@ -1001,6 +1034,7 @@ int main(void)
     RUN(test_icontains);
     RUN(test_book_key_shared);
     RUN(test_meta_roundtrip);
+    RUN(test_gb_layout);
     RUN(test_set_main_layout);
     RUN(test_steppers);
     RUN(test_swipe_dir);

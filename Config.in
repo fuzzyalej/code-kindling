@@ -8,4 +8,6 @@ source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/kindling-splash/Config.in"
 source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/kindling-mupdf/Config.in"
 source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/kindling-reader-fonts/Config.in"
 source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/kindling-reader/Config.in"
+source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/kindling-cacert/Config.in"
+source "$BR2_EXTERNAL_CODE_KINDLING_PATH/package/kindling-fetch/Config.in"
 endmenu

@@ -13,3 +13,4 @@ the current test commands see [DEVELOPMENT.md](../DEVELOPMENT.md).
 | [2026-11-30-kindling-reader.md](2026-11-30-kindling-reader.md) | kindling-reader |
 | [2026-12-01-bookshelf.md](2026-12-01-bookshelf.md) | Bookshelf (milestone 11) |
 | [2026-12-01-settings.md](2026-12-01-settings.md) | Settings (milestone 12) |
+| [2026-12-02-get-books.md](2026-12-02-get-books.md) | Get Books |

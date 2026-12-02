@@ -78,9 +78,11 @@ or a page turn.
 
 ### No cloud, nothing phones home
 
-No store, no sync, no accounts, no ads, no telemetry. The only outgoing
-traffic you don't start yourself is network time (`pool.ntp.org`), which can
-be turned off in Settings.
+No store, no sync, no accounts, no ads, no telemetry. Get Books searches
+free catalogues only when you search or browse, and downloads only what you
+tap; nothing is sent on its own. The only outgoing traffic you don't start
+yourself is network time (`pool.ntp.org`), which can be turned off in
+Settings.
 
 ### The device works without a computer
 

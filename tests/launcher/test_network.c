@@ -49,10 +49,34 @@ static void test_scan_transition_is_wpa2(void)
     CHECK(!strcmp(r[1].security, "WPA3"));
 }
 
+/* /proc/net/route: a default route (Destination 00000000, RTF_UP) on any
+ * interface, so Internet over USB counts. */
+static void test_default_route(void)
+{
+    const char *hdr = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+    char t[1024];
+    snprintf(t, sizeof t, "%susb0\t00000000\t01F0A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
+             "usb0\t00F0A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n", hdr);
+    CHECK_EQ_INT(kl_default_route(t), 1);
+    snprintf(t, sizeof t, "%swlan0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n", hdr);
+    CHECK_EQ_INT(kl_default_route(t), 0);
+    CHECK_EQ_INT(kl_default_route(hdr), 0);
+    CHECK_EQ_INT(kl_default_route(""), 0);
+    CHECK_EQ_INT(kl_default_route(NULL), 0);
+    /* a default route that is not up does not count */
+    snprintf(t, sizeof t, "%swlan0\t00000000\t0101A8C0\t0002\t0\t0\t0\t00000000\t0\t0\t0\n", hdr);
+    CHECK_EQ_INT(kl_default_route(t), 0);
+    /* the default route on a later line */
+    snprintf(t, sizeof t, "%swlan0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+             "wlan0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0", hdr);
+    CHECK_EQ_INT(kl_default_route(t), 1);
+}
+
 int main(void)
 {
     printf("test_network\n");
     RUN(test_psk_problem);
     RUN(test_scan_transition_is_wpa2);
+    RUN(test_default_route);
     return TEST_SUMMARY("test_network");
 }

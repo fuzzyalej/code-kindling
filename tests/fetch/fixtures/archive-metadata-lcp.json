@@ -1,0 +1,6 @@
+{"files":[
+{"name":"examplebook_lcp.epub","source":"derivative","size":"812345","format":"LCP Encrypted EPUB"},
+{"name":"examplebook_encrypted.epub","source":"derivative","size":"700000","format":"EPUB"},
+{"name":"examplebook.pdf","source":"original","size":"2345678","format":"Text PDF"},
+{"name":"examplebook_meta.xml","source":"metadata","size":"1200","format":"Metadata"}],
+"metadata":{"identifier":"examplebook","title":"Example","mediatype":"texts"}}

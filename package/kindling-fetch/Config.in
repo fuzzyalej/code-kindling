@@ -1,0 +1,14 @@
+config BR2_PACKAGE_KINDLING_FETCH
+	bool "kindling-fetch"
+	select BR2_PACKAGE_LIBCURL
+	select BR2_PACKAGE_MBEDTLS
+	select BR2_PACKAGE_EXPAT
+	select BR2_PACKAGE_KINDLING_CACERT
+	help
+	  Code Kindling's Get Books helper: searches free DRM-free
+	  catalogues and downloads books over HTTPS (libcurl with
+	  mbedTLS, certificate verification always on). Run by the
+	  launcher only when the owner searches, browses or taps Get.
+	  The TLS backend choice itself is in the defconfig.
+
+	  src/kindling-fetch

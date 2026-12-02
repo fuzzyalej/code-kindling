@@ -8,10 +8,20 @@
  *   Typeface           Literata                    cycles Literata <-> Inter
  *   ┌ sample: "The quick brown fox…" in the face and size ┐  (3 rows)
  *   Full refresh every 6 pages                     cycles 1, 3, 6, 10, 20, Never
+ *   Book languages     English, Spanish  ›         nested screen (Get Books)
+ *   Sources            6 of 8 on         ›         nested screen (Get Books)
  *
  * The sample font (rd_font_dir()/<Face>-Regular.ttf at rd_size_px[size]) is
  * loaded when the screen opens or the size/face changes and freed on Back;
  * if it can't be loaded the UI font is used with "(font missing)".
+ *
+ * Book languages and Sources (Get Books) open a nested screen inside this
+ * group (Back returns to Reading): one On/Off row per fk_book_langs[] /
+ * fk_sources[] entry; a tap toggles and saves at once. Languages go to
+ * settings.conf as KINDLING_BOOK_LANGUAGES='en,es' (codes in table order; the
+ * last ticked one can't be turned off), sources to <kindling>/sources.txt
+ * (fk_sources_save). The first time a nested screen opens with its key / file
+ * missing (and <storage>/kindling there), the presets are written.
  */
 #define _GNU_SOURCE
 #include "setgroup.h"
@@ -20,6 +30,7 @@
 #include "sleepprefs.h"
 #include "../kindling-reader/style.h" /* the reader's size ladder and faces (rd_style.o) */
 #include "util.h"
+#include "srctab.h" /* kindling-fetch's source table and book languages (fk_srctab.o) */
 
 #include <errno.h>
 #include <limits.h>
@@ -27,8 +38,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
-enum { ROW_SIZE = 0, ROW_FACE, ROW_SAMPLE, ROW_SAMPLE_ROWS = 3, ROW_FULL = ROW_SAMPLE + 3 };
+enum { ROW_SIZE = 0, ROW_FACE, ROW_SAMPLE, ROW_SAMPLE_ROWS = 3, ROW_FULL = ROW_SAMPLE + 3,
+       ROW_LANGS, ROW_SOURCES };
+enum { SUB_NONE = 0, SUB_LANGS, SUB_SOURCES };
 
 #define SAMPLE_TEXT "The quick brown fox jumps over the lazy dog."
 
@@ -39,7 +53,191 @@ typedef struct {
     kindle_font_t *sample;
     int sample_size_idx;
     rd_face_t sample_face;
+    int sub;                /* SUB_*: the nested screen shown */
+    int lang_on[FK_LANG_MAX]; /* per fk_book_langs[] */
+    int src_on[FK_SRC_MAX];   /* per fk_sources[] */
 } reading_t;
+
+/* ---- Book languages and Sources (Get Books) ---- */
+
+static void langs_load(reading_t *s)
+{
+    char v[128], codes[FK_LANG_MAX][3];
+    int n = 0;
+    if (kl_setting_get("KINDLING_BOOK_LANGUAGES", v, sizeof v) == 0)
+        n = fk_langs_parse(v, codes, FK_LANG_MAX);
+    if (n == 0)
+        n = fk_langs_parse(FK_LANGS_DEFAULT, codes, FK_LANG_MAX);
+    for (int i = 0; i < FK_LANG_MAX; i++)
+        s->lang_on[i] = 0;
+    for (int i = 0; i < fk_nbook_langs; i++)
+        for (int j = 0; j < n; j++)
+            if (!strcmp(codes[j], fk_book_langs[i].code))
+                s->lang_on[i] = 1;
+}
+
+/* "en,es": the ticked codes in table order. */
+static void langs_codes(const int on[FK_LANG_MAX], char *buf, size_t n)
+{
+    size_t o = 0;
+    buf[0] = '\0';
+    for (int i = 0; i < fk_nbook_langs && o + 4 < n; i++)
+        if (on[i])
+            o += (size_t)snprintf(buf + o, n - o, "%s%s", o ? "," : "", fk_book_langs[i].code);
+}
+
+static const char *sources_path(char *buf, size_t n)
+{
+    if (kl_snprintf(buf, n, "%s/sources.txt", kl_kindling_dir()) < 0)
+        return NULL;
+    return buf;
+}
+
+static void sources_load(reading_t *s)
+{
+    char p[PATH_MAX];
+    if (!sources_path(p, sizeof p) || fk_sources_load(p, s->src_on) < 0)
+        fk_sources_load("", s->src_on); /* the defaults */
+}
+
+static int kindling_dir_exists(void)
+{
+    struct stat st;
+    return stat(kl_kindling_dir(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* First open of a nested screen: write the presets when missing. */
+static void presets_write(int sub)
+{
+    if (!kindling_dir_exists())
+        return;
+    if (sub == SUB_LANGS) {
+        char v[128];
+        if (kl_setting_get("KINDLING_BOOK_LANGUAGES", v, sizeof v) < 0 &&
+            kl_setting_set("KINDLING_BOOK_LANGUAGES", FK_LANGS_DEFAULT, KL_VAL_TEXT) == 0)
+            fprintf(stderr, "kindling-launcher: settings: reading: languages %s (preset)\n",
+                    FK_LANGS_DEFAULT);
+    } else {
+        char p[PATH_MAX];
+        int on[FK_SRC_MAX];
+        if (sources_path(p, sizeof p) && access(p, F_OK) != 0 && errno == ENOENT &&
+            fk_sources_load(p, on) == 0 && fk_sources_save(p, on) == 0)
+            fprintf(stderr, "kindling-launcher: settings: reading: sources preset\n");
+    }
+}
+
+static void langs_value(const reading_t *s, char *buf, size_t n)
+{
+    size_t o = 0;
+    buf[0] = '\0';
+    for (int i = 0; i < fk_nbook_langs && o < n; i++)
+        if (s->lang_on[i])
+            o += (size_t)snprintf(buf + o, n - o, "%s%s", o ? ", " : "", fk_book_langs[i].name);
+}
+
+static void sources_value(const reading_t *s, char *buf, size_t n)
+{
+    int on = 0;
+    for (int i = 0; i < fk_nsources; i++)
+        on += s->src_on[i] != 0;
+    snprintf(buf, n, "%d of %d on", on, fk_nsources);
+}
+
+static const char *source_detail(int i)
+{
+    if (!fk_sources[i].on_default)
+        return "Off by default \xc2\xb7 papers";
+    return fk_sources[i].can_search ? "Search" : "Browse only";
+}
+
+static void draw_sub_row(reading_t *s, kl_ui_t *ui, const kl_list_layout_t *l, int i)
+{
+    kindle_rect_t r = kl_list_row(l, i);
+    if (s->sub == SUB_LANGS)
+        set_row_toggle(ui, r, fk_book_langs[i].name, s->lang_on[i], NULL, 1);
+    else
+        set_row_toggle(ui, r, fk_sources[i].name, s->src_on[i], source_detail(i), 1);
+}
+
+static void sub_draw(reading_t *s, kl_ui_t *ui)
+{
+    kl_list_layout_t l = set_layout(ui, 0);
+    if (s->sub == SUB_LANGS) {
+        set_header(ui, &l, "Book languages", "Get Books searches in these");
+        for (int i = 0; i < fk_nbook_langs; i++)
+            draw_sub_row(s, ui, &l, i);
+    } else {
+        set_header(ui, &l, "Sources", "Where Get Books looks");
+        for (int i = 0; i < fk_nsources; i++)
+            draw_sub_row(s, ui, &l, i);
+    }
+}
+
+static void sub_open(reading_t *s, kl_ui_t *ui, int sub)
+{
+    if (!ui->render_only)
+        presets_write(sub);
+    s->sub = sub;
+    langs_load(s);
+    sources_load(s);
+    fprintf(stderr, "kindling-launcher: settings: reading: %s\n",
+            sub == SUB_LANGS ? "book languages" : "sources");
+}
+
+static kl_action_t sub_handle(reading_t *s, kl_ui_t *ui, const kindle_event_t *ev)
+{
+    kl_list_layout_t l = set_layout(ui, 0);
+    if (set_back_tapped(ui, &l, ev)) {
+        s->sub = SUB_NONE;
+        return set_act(KL_ACT_REDRAW);
+    }
+    if (ev->type != KINDLE_EVENT_TAP)
+        return set_act(KL_ACT_NONE);
+    int row = kl_list_row_hit(&l, ev->tap.x, ev->tap.y);
+    int n = s->sub == SUB_LANGS ? fk_nbook_langs : fk_nsources;
+    if (row < 0 || row >= n)
+        return set_act(KL_ACT_NONE);
+    kindle_rect_t rr = kl_list_row(&l, row);
+    ui_flash(ui, rr);
+    if (s->sub == SUB_LANGS) {
+        int on[FK_LANG_MAX];
+        memcpy(on, s->lang_on, sizeof on);
+        on[row] = !on[row];
+        char codes[64];
+        langs_codes(on, codes, sizeof codes);
+        if (!codes[0]) {
+            fprintf(stderr, "kindling-launcher: settings: reading: languages: keep at least one\n");
+            ui_message(ui, "Book languages", "Keep at least one language.", 4000);
+            return set_act(KL_ACT_REDRAW);
+        }
+        if (kl_setting_set("KINDLING_BOOK_LANGUAGES", codes, KL_VAL_TEXT) < 0) {
+            ui_message(ui, "Book languages", "Could not save the book languages.", 6000);
+            return set_act(KL_ACT_REDRAW);
+        }
+        memcpy(s->lang_on, on, sizeof on);
+        fprintf(stderr, "kindling-launcher: settings: reading: languages %s\n", codes);
+    } else {
+        char p[PATH_MAX];
+        int on[FK_SRC_MAX];
+        int ok = sources_path(p, sizeof p) != NULL &&
+                 (mkdir(kl_kindling_dir(), 0755) == 0 || errno == EEXIST) &&
+                 fk_sources_load(p, on) == 0;
+        if (ok) {
+            on[row] = !on[row];
+            ok = fk_sources_save(p, on) == 0;
+        }
+        if (!ok) {
+            ui_message(ui, "Sources", "Could not save the sources.", 6000);
+            return set_act(KL_ACT_REDRAW);
+        }
+        memcpy(s->src_on, on, sizeof on);
+        fprintf(stderr, "kindling-launcher: settings: reading: source %s %s\n",
+                fk_sources[row].id, on[row] ? "on" : "off");
+    }
+    draw_sub_row(s, ui, &l, row);
+    set_row_push(ui, rr);
+    return set_act(KL_ACT_NONE);
+}
 
 static void reading_load(reading_t *s)
 {
@@ -115,6 +313,9 @@ static void reading_enter(void *p)
     reading_t *s = p;
     sample_free(s);
     reading_load(s);
+    s->sub = SUB_NONE;
+    langs_load(s);
+    sources_load(s);
 }
 
 static void draw_size(reading_t *s, kl_ui_t *ui, kindle_rect_t r)
@@ -134,6 +335,20 @@ static void draw_full(reading_t *s, kl_ui_t *ui, kindle_rect_t r)
     char v[32];
     full_every_label(full_every_value(s), v, sizeof v);
     set_row(ui, r, "Full refresh every", v, 0, 1);
+}
+
+static void draw_langs(reading_t *s, kl_ui_t *ui, kindle_rect_t r)
+{
+    char v[128];
+    langs_value(s, v, sizeof v);
+    set_row(ui, r, "Book languages", v, 1, 1);
+}
+
+static void draw_sources(reading_t *s, kl_ui_t *ui, kindle_rect_t r)
+{
+    char v[32];
+    sources_value(s, v, sizeof v);
+    set_row(ui, r, "Sources", v, 1, 1);
 }
 
 static kindle_rect_t sample_rect(const kl_list_layout_t *l)
@@ -160,12 +375,18 @@ static void draw_sample(reading_t *s, kl_ui_t *ui, kindle_rect_t r)
 static void reading_draw(void *p, kl_ui_t *ui)
 {
     reading_t *s = p;
+    if (s->sub != SUB_NONE) {
+        sub_draw(s, ui);
+        return;
+    }
     kl_list_layout_t l = set_layout(ui, 0);
     set_header(ui, &l, set_group_reading.name, "Defaults of the reader");
     draw_size(s, ui, kl_list_row(&l, ROW_SIZE));
     draw_face(s, ui, kl_list_row(&l, ROW_FACE));
     draw_sample(s, ui, sample_rect(&l));
     draw_full(s, ui, kl_list_row(&l, ROW_FULL));
+    draw_langs(s, ui, kl_list_row(&l, ROW_LANGS));
+    draw_sources(s, ui, kl_list_row(&l, ROW_SOURCES));
 }
 
 /* mkdir <kindling>/reader, then the one key. 0 / -1 (message shown). */
@@ -186,6 +407,8 @@ static int reading_set(kl_ui_t *ui, const char *key, const char *value)
 static kl_action_t reading_handle(void *p, kl_ui_t *ui, const kindle_event_t *ev)
 {
     reading_t *s = p;
+    if (s->sub != SUB_NONE)
+        return sub_handle(s, ui, ev);
     kl_list_layout_t l = set_layout(ui, 0);
     if (set_back_tapped(ui, &l, ev)) {
         sample_free(s);
@@ -226,6 +449,10 @@ static kl_action_t reading_handle(void *p, kl_ui_t *ui, const kindle_event_t *ev
         draw_full(s, ui, rr);
         set_row_push(ui, rr);
         return set_act(KL_ACT_NONE);
+    } else if (row == ROW_LANGS || row == ROW_SOURCES) {
+        ui_flash(ui, rr);
+        sub_open(s, ui, row == ROW_LANGS ? SUB_LANGS : SUB_SOURCES);
+        return set_act(KL_ACT_REDRAW);
     } else {
         return set_act(KL_ACT_NONE);
     }
@@ -248,6 +475,14 @@ static void reading_render(void *p, kl_ui_t *ui, kl_shot_fn shot, void *ctx)
     reading_draw(s, ui);
     shot(ui, "settings-reading", ctx);
     sample_free(s);
+    static const struct { int sub; const char *name; } subs[] = {
+        {SUB_LANGS, "settings-book-languages"}, {SUB_SOURCES, "settings-sources"}};
+    for (size_t i = 0; i < KL_ARRAY_LEN(subs); i++) {
+        sub_open(s, ui, subs[i].sub);
+        sub_draw(s, ui);
+        shot(ui, subs[i].name, ctx);
+    }
+    s->sub = SUB_NONE;
 }
 
 const set_group_t set_group_reading = {

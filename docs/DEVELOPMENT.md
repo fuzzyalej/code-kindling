@@ -13,7 +13,8 @@ how the pieces fit together is in [ARCHITECTURE.md](ARCHITECTURE.md).
 | `configs/kindle_pw2_defconfig` | the device's Buildroot config (`kindle_pw2_qemu_defconfig` is generated from it) |
 | `external.desc`, `external.mk`, `Config.in`, `package/` | the BR2_EXTERNAL tree: one package per program in `src/`, plus runit, the bundled MuPDF build and the reader fonts |
 | `src/libkindle-eink/` | framebuffer, e-ink refresh, fonts, touch, keyboard, sleep screens |
-| `src/kindling-launcher/` | Home, Organize, Settings |
+| `src/kindling-launcher/` | Home, Organize, Get Books, Settings |
+| `src/kindling-fetch/` | the Get Books helper (HTTPS, catalogue adapters, file checks) |
 | `src/kindling-reader/` | the reader and its helper modes |
 | `src/kindling-powerd/` | power daemon |
 | `src/kindling-splash/` | boot splash |
@@ -24,7 +25,7 @@ how the pieces fit together is in [ARCHITECTURE.md](ARCHITECTURE.md).
 | `board/qemu/` | QEMU overlay, `run-qemu.sh`, `smoke-test.sh` |
 | `board/host/` | host compiler and `crypt.h` workarounds |
 | `scripts/` | host-side scripts (install, deploy, backup, early hook) and `emergency.sh`, the boot switcher that runs on the Kindle |
-| `tests/` | host tests: `tests/*.c` (libkindle-eink), `launcher/`, `reader/`, `powerd/`, `splash/`, `scripts/` (shell scripts against stubs), `on-device/` (programs run by hand on the Kindle) |
+| `tests/` | host tests: `tests/*.c` (libkindle-eink), `launcher/`, `fetch/`, `reader/`, `powerd/`, `splash/`, `scripts/` (shell scripts against stubs), `on-device/` (programs run by hand on the Kindle) |
 | `assets/` | the splash art and the sleep-screen slogans |
 | `docs/` | see [docs/README.md](README.md) |
 
@@ -39,7 +40,9 @@ make test               # every suite; ends with "=== all host test suites passe
 
 `make test` needs FreeType for the host. It uses the system's
 (`pkg-config freetype2`) if there is one, otherwise it builds Buildroot's
-`host-freetype` into `output/host`. The reader suites also need MuPDF for the
+`host-freetype` into `output/host`. `make test-fetch` also needs the libexpat headers and python3. The fixtures in
+`tests/fetch/fixtures/` are captured by hand (see its README) and the tests
+never use the network. The reader suites also need MuPDF for the
 host: `make host-mupdf` builds it into `output/host-mupdf` with the same
 options as the image (it runs automatically as part of `make test`).
 
@@ -49,6 +52,7 @@ One suite at a time:
 |---|---|
 | `make test-eink` | libkindle-eink (`tests/`) |
 | `make test-launcher` | launcher unit tests + the event loop fed through a FIFO |
+| `make test-fetch` | kindling-fetch: parsers and adapters on saved answers, `get`, the CLI (never the network) |
 | `make test-reader` | reader unit tests, document layer, page view |
 | `make test-mupdf-link` | libkindle-eink + MuPDF in one program with one FreeType |
 | `make test-powerd` | powerd unit + integration tests |

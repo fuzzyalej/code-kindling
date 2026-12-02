@@ -61,6 +61,17 @@ void settings_reset(settings_t *s)
     log_main();
 }
 
+void settings_open_group(settings_t *s, int group)
+{
+    if (group < 0 || group >= SET_GROUP_COUNT) {
+        settings_reset(s);
+        return;
+    }
+    groups[group]->enter(s->st[group]);
+    s->group = group;
+    fprintf(stderr, "kindling-launcher: settings: group %s\n", groups[group]->name);
+}
+
 static void draw_main(settings_t *s, kl_ui_t *ui)
 {
     kindle_rect_t c = kl_content_rect(ui->w, ui->h);
@@ -142,9 +153,7 @@ kl_action_t settings_handle(settings_t *s, kl_ui_t *ui, const kindle_event_t *ev
     int hit = kl_set_main_hit(ui->w, ui->h, ev->tap.x, ev->tap.y);
     if (hit >= 0 && hit < SET_GROUP_COUNT) {
         ui_flash(ui, kl_set_main_row(ui->w, ui->h, hit));
-        groups[hit]->enter(s->st[hit]);
-        s->group = hit;
-        fprintf(stderr, "kindling-launcher: settings: group %s\n", groups[hit]->name);
+        settings_open_group(s, hit);
         return set_act(KL_ACT_REDRAW);
     }
     if (hit == 6) {
