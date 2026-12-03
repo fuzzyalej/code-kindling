@@ -72,10 +72,11 @@ kindle_rect_t kl_fl_minus(kindle_rect_t row);
 kindle_rect_t kl_fl_plus(kindle_rect_t row);
 kindle_rect_t kl_fl_bar(kindle_rect_t row);
 kindle_rect_t kl_fl_segment(kindle_rect_t row, int i); /* i = 0..9 */
-/* New level (0..100, multiples of 10) for a tap at (x,y) given the current
- * level, or -1 if the tap missed the controls. -/+ step by 10; segment i
- * sets (i+1)*10, or i*10 if that is already the level (so the first
- * segment toggles 10 <-> 0). */
+/* New level (0..100, multiples of 5) for a tap at (x,y) given the current
+ * level (-1 unknown = 0), or -1 if the tap missed the controls. -/+ step
+ * by 5 (kl_fl_step: 37 -> 35 / 40); the left half of segment i sets
+ * i*10 + 5, the right half (i+1)*10, one step less if that is already the
+ * level (kl_fl_seg_level). */
 int kl_fl_hit(kindle_rect_t row, int x, int y, int cur);
 
 /* ---- Settings ---- */

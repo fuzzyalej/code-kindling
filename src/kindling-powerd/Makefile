@@ -18,6 +18,8 @@ TESTDIR       ?= ../../tests/powerd
 WARN      := -Wall -Wextra -Werror
 CFLAGS    ?= -O2
 CFLAGS    += $(WARN) -std=gnu99
+# fl_curve.h uses pow()
+LDLIBS    += -lm
 SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -g
 
 BIN       := $(BUILD)/kindling-powerd
@@ -30,11 +32,11 @@ all: $(BIN)
 $(BUILD):
 	mkdir -p $@
 
-$(BIN): powerd.c powerd_core.c powerd_core.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ powerd.c powerd_core.c $(LDFLAGS)
+$(BIN): powerd.c powerd_core.c powerd_core.h fl_curve.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ powerd.c powerd_core.c $(LDFLAGS) $(LDLIBS)
 
-$(UNIT): $(TESTDIR)/test_core.c powerd_core.c powerd_core.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -o $@ $(TESTDIR)/test_core.c powerd_core.c $(LDFLAGS)
+$(UNIT): $(TESTDIR)/test_core.c powerd_core.c powerd_core.h fl_curve.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -o $@ $(TESTDIR)/test_core.c powerd_core.c $(LDFLAGS) $(LDLIBS)
 
 unit: $(UNIT)
 	./$(UNIT)

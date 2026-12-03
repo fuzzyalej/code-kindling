@@ -78,6 +78,24 @@ static void draw_sleep(disp_t *s, kl_ui_t *ui, kindle_rect_t r)
     set_row(ui, r, "Sleep screen", v, 0, 1);
 }
 
+/* One bar segment: fill 2 = black, 1 = left half black (the odd 5 %),
+ * 0 = outline only (kl_fl_seg_fill). */
+static void draw_segment(kl_ui_t *ui, kindle_rect_t seg, int fill)
+{
+    if (fill == 2) {
+        kindle_fb_round_rect(ui->fb, seg, SEG_RADIUS, KINDLE_BLACK);
+        return;
+    }
+    kindle_fb_round_rect_outline(ui->fb, seg, SEG_RADIUS, KINDLE_UI_LINE, KINDLE_BLACK);
+    if (fill == 1) {
+        kindle_rect_t h = {seg.x, seg.y, seg.w / 2, seg.h};
+        kindle_fb_round_rect(ui->fb, h, SEG_RADIUS, KINDLE_BLACK);
+        /* square inner edge */
+        kindle_fb_rect(ui->fb, (kindle_rect_t){h.x + h.w - SEG_RADIUS, h.y, SEG_RADIUS, h.h},
+                       KINDLE_BLACK);
+    }
+}
+
 static void draw_frontlight(disp_t *s, kl_ui_t *ui, kindle_rect_t r)
 {
     ui_clear(ui, r);
@@ -90,15 +108,11 @@ static void draw_frontlight(disp_t *s, kl_ui_t *ui, kindle_rect_t r)
     ui_text_in(ui, ui->font_m, lr, KL_MARGIN, KL_ALIGN_LEFT, label, KINDLE_BLACK);
     ui_button(ui, kl_fl_minus(r), "\xe2\x88\x92", 0); /* − */
     ui_button(ui, kl_fl_plus(r), "+", 0);
-    int lvl = s->frontlight < 0 ? 0 : (s->frontlight + 5) / 10;
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < KL_FL_SEGS; i++) {
         kindle_rect_t seg = kl_fl_segment(r, i);
         seg.y += 10;
         seg.h -= 20;
-        if (i < lvl)
-            kindle_fb_round_rect(ui->fb, seg, SEG_RADIUS, KINDLE_BLACK);
-        else
-            kindle_fb_round_rect_outline(ui->fb, seg, SEG_RADIUS, KINDLE_UI_LINE, KINDLE_BLACK);
+        draw_segment(ui, seg, kl_fl_seg_fill(s->frontlight, i));
     }
     ui_row_rule(ui, r);
 }

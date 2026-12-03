@@ -50,7 +50,7 @@ SRCS   := main.c style.c store.c policy.c events.c coverfmt.c doc.c paginate.c c
 # Shared with the launcher: util.c, and the sleep screen (sleepprefs.c,
 # sleepscreen.c) so suspend while reading shows the same screen.
 OBJS   := $(SRCS:.c=.o) util.o sleepprefs.o sleepscreen.o
-HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h
+HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h $(LAUNCHER)/util.h
 
 .PHONY: all lib clean install test sanitize render
 all: $(BIN)
@@ -68,7 +68,7 @@ $(BIN): $(OBJS) lib
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 # Shared helpers live in the launcher's source directory.
-util.o: $(LAUNCHER)/util.c $(wildcard $(LAUNCHER)/util.h)
+util.o: $(LAUNCHER)/util.c $(wildcard $(LAUNCHER)/util.h) ../kindling-powerd/fl_curve.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 sleepprefs.o: $(LAUNCHER)/sleepprefs.c $(LAUNCHER)/sleepprefs.h $(LAUNCHER)/util.h

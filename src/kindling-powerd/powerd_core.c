@@ -2,6 +2,7 @@
  * powerd_core.c - pure helpers for kindling-powerd. See powerd_core.h.
  */
 #include "powerd_core.h"
+#include "fl_curve.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -74,43 +75,14 @@ int pd_status_is_full(const char *buf)
 	return word_eq(buf, "Full");
 }
 
-int pd_pct_to_raw(int pct, int max_brightness)
+int pd_pct_to_raw(int pct, int max_brightness, int min, double gamma)
 {
-	long long raw;
-
-	if (pct < 0)
-		pct = 0;
-	if (pct > 100)
-		pct = 100;
-	if (max_brightness <= 0)
-		return pct;
-	raw = ((long long)pct * max_brightness + 50) / 100;
-	if (pct > 0 && raw < 1)
-		raw = 1;
-	return (int)raw;
+	return fl_pct_to_raw(pct, max_brightness, min, gamma);
 }
 
-int pd_raw_to_pct(int raw, int max_brightness)
+int pd_raw_to_pct(int raw, int max_brightness, int min, double gamma)
 {
-	long long pct;
-
-	if (max_brightness <= 0)
-		pct = raw;
-	else {
-		if (raw < 0)
-			raw = 0;
-		if (raw > max_brightness)
-			raw = max_brightness;
-		pct = ((long long)raw * 100 + max_brightness / 2) /
-		      max_brightness;
-		if (raw > 0 && pct < 1)
-			pct = 1;
-	}
-	if (pct < 0)
-		pct = 0;
-	if (pct > 100)
-		pct = 100;
-	return (int)pct;
+	return fl_raw_to_pct(raw, max_brightness, min, gamma);
 }
 
 int pd_format_status(char *buf, size_t len, const struct pd_status *st)
@@ -187,4 +159,13 @@ int pd_parse_seconds_ms(const char *s, long long *out_ms)
 const char *pd_suspend_blocked(int nosuspend_present)
 {
 	return nosuspend_present ? "usb drive attached" : NULL;
+}
+
+int pd_parse_saved_level(const char *buf)
+{
+	int v;
+
+	if (pd_parse_int(buf, 0, 100, 1, &v) < 0)
+		return -1;
+	return v;
 }

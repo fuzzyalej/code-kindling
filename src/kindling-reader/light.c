@@ -36,7 +36,7 @@ int rd_light_get(void)
     long cur, max;
     if (sys_int("brightness", &cur) == 0 && sys_int("max_brightness", &max) == 0 && max > 0 &&
         cur >= 0)
-        return (int)((cur * 100 + max / 2) / max);
+        return kl_fl_raw_to_pct(cur, max); /* powerd's curve, inverted */
     return -1;
 }
 

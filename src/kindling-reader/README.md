@@ -90,10 +90,12 @@ Exit codes:
   rounded corners, the typeface a segmented key with the active half black),
   black and white only since the menu is pushed with DU.
 - **Light**: the sheet's first row, `Light 40%` [−] ten-segment bar [+],
-  like the launcher's Settings frontlight row. − / + step by 10 %; a tap on
-  the bar sets the level of that segment (segment 3 = 30 %; a tap on the
-  segment of the current level takes it one step down, so the first one
-  toggles 10 % / 0 %). Each tap applies at once: the reader writes the level
+  like the launcher's Settings frontlight row (same rules, `kl_fl_*` in the
+  launcher's util.c). − / + step by 5 % (37 % moves to 35 % / 40 %). Each
+  segment is 10 %; the odd 5 % shows as a half-filled segment. A tap on the
+  left half of a segment sets its 5 % value, the right half its 10 % value
+  (segment 3: 35 % / 40 %); a tap on the current level takes it one step
+  down, so the left half of the first segment at 5 % turns the light off. Each tap applies at once: the reader writes the level
   to kindling-powerd's control file, exactly as Settings does (see below),
   and redraws only that row (DU). The level is read when the menu opens
   (`Light` without a number and an empty bar if no source knows it).
@@ -226,16 +228,18 @@ launcher deletes the file with the book's other cache files.
   (`sys_frontlight_get`/`_set` in `kindling-launcher/system.c`, mirrored in
   `light.c`: util.c is shared, system.c is not linked). powerd applies a new
   control file at once (inotify) and reports it as `frontlight=` in the
-  status file. Neither the launcher nor the reader persists the level
-  anywhere else: the control file is in `/tmp`, so after a reboot powerd
-  starts from the hardware brightness, the same for both.
+  status file. The last fallback, sysfs, is converted back along powerd's
+  perceptual curve (`kindling-powerd/fl_curve.h`). Neither UI persists the
+  level: powerd saves it on storage and restores it after a reboot, the same
+  for both.
 
 ## On-device checks
 
 - Light: open the menu over a page; `Light N%` matches Settings. Tap + / −
   and a bar segment: the light changes with each tap, only the light row
   flashes (no full-screen flash), the page between bar and sheet is
-  untouched. The first segment toggles 10 % / 0 %. Close and reopen the menu,
+  untouched. −/+ move 5 %; an odd level shows a half segment; the left half
+  of the first segment goes 5 % / 0 %. Close and reopen the menu,
   then open Settings in the launcher: both show the new level. Suspend and
   wake: the level is restored.
 

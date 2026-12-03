@@ -85,6 +85,29 @@ typedef struct {
  * out-of-range values -> unknown). Returns number of keys recognised. */
 int kl_parse_status(const char *text, kl_status_t *st);
 
+/* ---- frontlight levels (launcher Settings row, reader menu row) --------- */
+
+/* The UIs move in KL_FL_STEP % steps on a bar of KL_FL_SEGS segments of
+ * 10 % each; a segment is drawn half filled (left half) for the odd 5 %. */
+#define KL_FL_STEP 5
+#define KL_FL_SEGS 10
+/* −/+ (dir < 0 / > 0): the next multiple of KL_FL_STEP below / above cur,
+ * so an off-grid level (37) snaps to 35 / 40. cur < 0 (unknown) counts as
+ * 0; the result is clamped to 0..100. */
+int kl_fl_step(int cur, int dir);
+/* Tap on segment seg (0..KL_FL_SEGS-1): the left half sets seg*10 + 5, the
+ * right half (seg+1)*10. Tapping the current level steps one KL_FL_STEP
+ * down, so tapping the left half of the first segment at 5 % turns the
+ * light off. */
+int kl_fl_seg_level(int cur, int seg, int right_half);
+/* How segment seg is drawn at level (rounded to the nearest 5 %; < 0 =
+ * empty): 0 empty, 1 left half, 2 full. */
+int kl_fl_seg_fill(int level, int seg);
+/* Last-resort fallback for the level: sysfs brightness raw of max -> 0..100
+ * along kindling-powerd's perceptual curve (src/kindling-powerd/fl_curve.h,
+ * KINDLING_FL_MIN / KINDLING_FL_GAMMA). -1 if max <= 0. */
+int kl_fl_raw_to_pct(long raw, long max);
+
 /* /proc/net/wireless: link "level" (dBm, negative) of iface. Returns 0 and
  * sets *dbm, or -1 if iface is not listed. Values > 0 (old drivers report
  * 256+dBm or a 0..100 quality) are normalised to dBm. */

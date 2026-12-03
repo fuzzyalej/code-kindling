@@ -1112,10 +1112,10 @@ static void test_menu_light(void)
     CHECK_EQ_INT(rd_view_menu_tap(&v, m.light_plus.x + 10, m.light_plus.y + 10),
                  RD_VIEW_CONTINUE);
     capture_end(menulog, sizeof menulog);
-    CHECK(strstr(menulog, "light: 50\n") != NULL);
+    CHECK(strstr(menulog, "light: 45\n") != NULL); /* 5 % steps */
     CHECK_EQ_INT(v.mode, RD_MODE_MENU);
-    CHECK_EQ_INT(v.light, 50);
-    CHECK_EQ_INT(read_light_file(fl), 50);
+    CHECK_EQ_INT(v.light, 45);
+    CHECK_EQ_INT(read_light_file(fl), 45);
     CHECK_EQ_INT(fb->last_refresh.count, count + 1);
     CHECK_EQ_INT(fb->last_refresh.mode, KINDLE_REFRESH_DU);
     CHECK_EQ_INT(fb->last_refresh.full, 0);
@@ -1123,18 +1123,20 @@ static void test_menu_light(void)
     CHECK_EQ_INT(fb->last_refresh.wait_count, waits);
     CHECK_EQ_INT(v.renders, renders);
     kindle_rect_t s4 = rd_menu_light_segment(&m, 4);
-    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x + s4.w / 2, s4.y + s4.h / 2), KINDLE_BLACK);
+    /* 45 %: segment 4 half filled */
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x + s4.w / 4, s4.y + s4.h / 2), KINDLE_BLACK);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x + s4.w * 3 / 4, s4.y + s4.h / 2), KINDLE_WHITE);
     CHECK(diff_in(fb, before, m.light) > 0);
     CHECK_EQ_INT(diff_in(fb, before, kindle_fb_bounds(fb)), diff_in(fb, before, m.light));
 
-    /* − and a tap on the bar (segment 0 -> 10 %) */
+    /* − and a tap on the bar (left half of segment 0 -> 5 %) */
     CHECK_EQ_INT(rd_view_menu_tap(&v, m.light_minus.x + 10, m.light_minus.y + 10),
                  RD_VIEW_CONTINUE);
     CHECK_EQ_INT(read_light_file(fl), 40);
     kindle_rect_t s0 = rd_menu_light_segment(&m, 0);
     CHECK_EQ_INT(rd_view_menu_tap(&v, s0.x + 2, s0.y + 2), RD_VIEW_CONTINUE);
-    CHECK_EQ_INT(read_light_file(fl), 10);
-    CHECK_EQ_INT(v.light, 10);
+    CHECK_EQ_INT(read_light_file(fl), 5);
+    CHECK_EQ_INT(v.light, 5);
 
     /* + at 100 % and − at 0 %: no write, no refresh */
     rd_view_menu_tap(&v, m.light_bar.x + m.light_bar.w - 1, m.light_bar.y + 2); /* 100 */

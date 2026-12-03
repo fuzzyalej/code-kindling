@@ -9,7 +9,7 @@ It does four things:
 - Suspends to RAM when the power key is released (pressed and let go) or the idle timeout runs out. The idle timeout does not apply while a charger or USB host is connected (`charger_online=1`), so an SSH session over USB networking is not cut off; the power key still suspends. On resume it restores the frontlight and sends `wake` on the **events FIFO**.
 - Treats input events and touches of the **activity file** as user activity.
 
-It runs under runit (`/etc/sv/kindling-powerd/run`) and logs to stderr. The run script takes `KINDLING_IDLE_TIMEOUT` and `KINDLING_IDLE_WHEN_PLUGGED` (digits only) from `/mnt/storage/kindling/settings.conf` if present. `-v` turns on verbose logging.
+It runs under runit (`/etc/sv/kindling-powerd/run`) and logs to stderr. The run script takes `KINDLING_IDLE_TIMEOUT`, `KINDLING_IDLE_WHEN_PLUGGED` and `KINDLING_FL_MIN` (digits only) and `KINDLING_FL_GAMMA` (digits and one dot) from `/mnt/storage/kindling/settings.conf` if present. `-v` turns on verbose logging.
 
 ## Build and test
 
@@ -23,8 +23,8 @@ make install DESTDIR=$TARGET_DIR      # -> $DESTDIR/usr/bin/kindling-powerd
 
 The tests live in `tests/powerd/`:
 
-- `test_core.c` unit-tests the pure helpers: parsing, brightness scaling, status formatting, idle maths, the suspend guard (`test_suspend_blocked_by_flag`).
-- `test_integration.sh` builds a fake sysfs tree (phases: power key, idle + activity file, no idle suspend while plugged in, `KINDLING_IDLE_WHEN_PLUGGED=1`, the suspend guard flag) in a temp dir and runs the daemon against it with `KINDLING_*` overrides. It needs `python3`, which it uses to emit a binary `struct input_event`.
+- `test_core.c` unit-tests the pure helpers: parsing, the frontlight curve (spot values, the 5 % grid round trip, the env values), status formatting, idle maths, the suspend guard (`test_suspend_blocked_by_flag`).
+- `test_integration.sh` builds a fake sysfs tree (phases: power key, idle + activity file, no idle suspend while plugged in, `KINDLING_IDLE_WHEN_PLUGGED=1`, the suspend guard flag, the saved frontlight level) in a temp dir and runs the daemon against it with `KINDLING_*` overrides. It needs `python3`, which it uses to emit a binary `struct input_event`.
 
 ## Interfaces
 
@@ -47,9 +47,29 @@ The file is rewritten every `KINDLING_POLL_INTERVAL` seconds, and immediately wh
 
 The file holds one integer from 0 to 100 (percent). Values outside that range are clamped and garbage is ignored. The daemon watches the file's directory with inotify. If inotify is unavailable, it re-reads the file once a second.
 
-The percentage is scaled to `0..max_brightness`, rounding to nearest. Any non-zero percentage gives a raw value of at least 1.
+The percentage is perceived brightness, not a share of the raw range. The daemon maps it along a curve (`fl_curve.h`):
 
-If the control file doesn't exist at startup, the daemon adopts the current hardware level as the remembered level.
+```
+raw = 0                                              if pct = 0
+raw = round(min + (max - min) * (pct / 100) ^ gamma) otherwise, clamped to 1..max
+```
+
+`max` is `max_brightness` (4095 on the PW2). The defaults are `min` 1 and `gamma` 3. They come from a dark-room test on the device: raw 1 is the lowest visible light, raw 2 the lowest readable. `KINDLING_FL_MIN` and `KINDLING_FL_GAMMA` override them. With the defaults (the UIs move in 5 % steps):
+
+| % | raw | % | raw | % | raw | % | raw |
+|---|-----|---|-----|---|-----|---|-----|
+| 0 | 0 | 25 | 65 | 50 | 513 | 75 | 1728 |
+| 5 | 2 | 30 | 112 | 55 | 682 | 80 | 2097 |
+| 10 | 5 | 35 | 177 | 60 | 885 | 85 | 2515 |
+| 15 | 15 | 40 | 263 | 65 | 1125 | 90 | 2986 |
+| 20 | 34 | 45 | 374 | 70 | 1405 | 95 | 3511 |
+| | | | | | | 100 | 4095 |
+
+At the bottom several percentages share a raw value (1–4 % give raw 1, 5–7 % raw 2): the hardware has no finer steps there. Reading the hardware back uses the inverse: a raw value the curve produces gives the percentage that maps to it (the multiple of 5 if there is one, so 0, 5, …, 100 round-trip), any other raw value the nearest percentage. The launcher's and the reader's sysfs fallback use the same inverse.
+
+**Saved level.** Each level read from the control file is also written to `$KINDLING_FL_SAVE` (default `/mnt/storage/kindling/frontlight`, one line `NN`), but only when it differs from the saved one: one small write per user change. The write is atomic (`<path>.tmp`, `fsync`, `rename`). At startup the daemon uses, in this order: the control file (powerd restarted, `/tmp` kept), the saved level (after a reboot), the current hardware level (adopted, not saved). A failed save is logged and otherwise ignored.
+
+The level has its own file rather than a key in `settings.conf`: the launcher rewrites `settings.conf` as a whole (read, change one key, rename), so a second writer could lose either side's change.
 
 The daemon tries these hardware paths in order (each under `$KINDLING_SYSROOT`):
 
@@ -84,6 +104,9 @@ The launcher just runs `touch` on it (or calls `utimensat`). The contents are ig
 | `KINDLING_SYSROOT` | `""` | prefix for every `/sys` path, including `/sys/power/state` |
 | `KINDLING_STATUS` | `/tmp/kindling-status` | status file |
 | `KINDLING_FRONTLIGHT` | `/tmp/kindling-frontlight` | frontlight control file |
+| `KINDLING_FL_SAVE` | `$KINDLING_STORAGE/kindling/frontlight` | saved frontlight level, restored at startup (`KINDLING_STORAGE` defaults to `/mnt/storage`). Empty: don't save or restore. |
+| `KINDLING_FL_MIN` | `1` | raw brightness for 1 %, the bottom of the curve (an integer ≥ 1) |
+| `KINDLING_FL_GAMMA` | `3` | curve exponent, 0.2..5 (`1` = linear) |
 | `KINDLING_EVENTS` | `/run/kindling-events` | events FIFO |
 | `KINDLING_ACTIVITY` | `/run/kindling-activity` | activity file |
 | `KINDLING_IDLE_TIMEOUT` | `600` | idle-suspend seconds (fractional allowed; `0` disables) |

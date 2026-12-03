@@ -43,13 +43,22 @@ int pd_parse_charging(const char *buf);
 int pd_status_is_full(const char *buf);
 
 /*
- * Frontlight scaling between the user-facing 0..100 % range and the raw
- * 0..max_brightness sysfs range. Rounds to nearest. A non-zero percentage
- * always maps to at least raw 1 so "1%" never silently turns the light off.
+ * Frontlight scaling between the user-facing 0..100 % ("perceived
+ * brightness") and the raw 0..max_brightness sysfs range, along the curve
+ * in fl_curve.h: raw = round(min + (max - min) * (pct/100)^gamma) for
+ * pct > 0 (at least min + pct - 1, clamped to [1, max]), 0 for 0 %.
+ * pd_raw_to_pct is its inverse (nearest percentage; >= 1 for raw > 0).
  * max_brightness <= 0 is treated as "raw == percent".
  */
-int pd_pct_to_raw(int pct, int max_brightness);
-int pd_raw_to_pct(int raw, int max_brightness);
+int pd_pct_to_raw(int pct, int max_brightness, int min, double gamma);
+int pd_raw_to_pct(int raw, int max_brightness, int min, double gamma);
+
+/*
+ * Parse the saved frontlight level (the "NN\n" file powerd keeps on
+ * storage). Same rules as the control file: whitespace allowed, clamped to
+ * 0..100. Returns 0..100, or -1 if unparsable.
+ */
+int pd_parse_saved_level(const char *buf);
 
 /*
  * Format the status file body into buf (see powerd.c for the format).

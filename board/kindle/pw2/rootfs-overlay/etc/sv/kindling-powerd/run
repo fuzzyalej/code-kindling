@@ -7,6 +7,8 @@
 # /mnt/storage/kindling/settings.conf (KINDLING_IDLE_TIMEOUT=<seconds>); the
 # launcher restarts this service after changing it.  The file is on the
 # user-writable FAT partition, so it is parsed (digits only), not sourced.
+# kindling-powerd itself saves the frontlight level to
+# /mnt/storage/kindling/frontlight (KINDLING_FL_SAVE) and restores it here.
 exec 2>&1
 
 SETTINGS=/mnt/storage/kindling/settings.conf
@@ -17,13 +19,21 @@ setting() {
 if [ -f "$SETTINGS" ]; then
 	# KINDLING_IDLE_WHEN_PLUGGED=1: idle-suspend even with USB/charger
 	# connected (default: not, so USB networking / SSH stays up).
-	for name in KINDLING_IDLE_TIMEOUT KINDLING_IDLE_WHEN_PLUGGED; do
+	# KINDLING_FL_MIN: lowest usable raw frontlight value (1 % on the
+	# curve); hand-edited, measured in the dark. See the powerd README.
+	for name in KINDLING_IDLE_TIMEOUT KINDLING_IDLE_WHEN_PLUGGED KINDLING_FL_MIN; do
 		v=$(setting $name)
 		if [ -n "$v" ]; then
 			eval "$name=\$v"
 			export "$name"
 		fi
 	done
+	# KINDLING_FL_GAMMA: frontlight curve exponent, e.g. 2.5 (digits, one dot).
+	v=$(sed -n 's/^[[:space:]]*KINDLING_FL_GAMMA=["'\'']\{0,1\}\([0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\)["'\'']\{0,1\}[[:space:]]*$/\1/p' "$SETTINGS" | head -n 1)
+	if [ -n "$v" ]; then
+		KINDLING_FL_GAMMA=$v
+		export KINDLING_FL_GAMMA
+	fi
 fi
 
 exec /usr/bin/kindling-powerd

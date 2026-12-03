@@ -5,7 +5,8 @@
  * Frontlight: written as "N\n" (0..100) to $KINDLING_FRONTLIGHT
  * (/tmp/kindling-frontlight, atomic rename), which kindling-powerd watches.
  * The current level comes from powerd's status file (frontlight=), then
- * the control file, then the backlight sysfs node.
+ * the control file, then the backlight sysfs node (inverted along powerd's
+ * curve: kl_fl_raw_to_pct, kindling-powerd/fl_curve.h).
  *
  * Sleep timeout: persisted as KINDLING_IDLE_TIMEOUT=<seconds> in
  * <storage>/kindling/settings.conf (shell-sourceable; 0 = never). powerd

@@ -99,12 +99,13 @@ permissions, so the file is readable by anyone with the USB drive. It holds
 only `psk=<64 hex>` (the PBKDF2 key, never the passphrase), but that key is
 enough to join that network: treat the drive accordingly.
 
-Not persisted (by design): the frontlight control file (`/tmp`; powerd
-adopts the hardware brightness at start, independent of the rootfs) and the
-root password. `passwd` writes `/etc/shadow` in the image, so a changed
-password resets to `kindling` at the next update. Use
-`kindling/authorized_keys` instead. A `/etc/runit/1.local` hook is also lost
-at the next update.
+The frontlight level is saved by powerd to `kindling/frontlight` and
+restored at start (the control file itself is in `/tmp`).
+
+Not persisted (by design): the root password. `passwd` writes
+`/etc/shadow` in the image, so a changed password resets to `kindling` at
+the next update. Use `kindling/authorized_keys` instead. A
+`/etc/runit/1.local` hook is also lost at the next update.
 
 ## Layout
 

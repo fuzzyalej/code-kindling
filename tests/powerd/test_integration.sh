@@ -6,7 +6,8 @@
 # Phase A (power key, /sys/power/state is a FIFO so "suspend" blocks like the
 #          real kernel write does):
 #   - status file reports battery/charging/charger values
-#   - writing 50 to the control file sets brightness to 50% of max_brightness
+#   - writing 50 to the control file sets brightness along the perceptual
+#     curve (50% -> 513 of max 4095) and saves 50 to KINDLING_FL_SAVE
 #   - battery changes are picked up on the next poll
 #   - KEY_POWER press alone does not suspend; the release does:
 #     state=suspending, frontlight 0, "mem" written, then frontlight
@@ -28,6 +29,9 @@
 # Phase D (suspend guard, KINDLING_NOSUSPEND flag file present):
 #   - neither the power key nor the idle timeout suspends; logged
 #   - removing the flag lets the next power key press suspend
+# Phase E (persistence, no control file at startup):
+#   - the level saved in KINDLING_FL_SAVE is restored at startup
+#   - a new level is saved; an empty KINDLING_FL_SAVE saves nothing
 
 set -u
 
@@ -101,13 +105,15 @@ mkdir -p "$BAT" "$CHG" "$BL" "$T/sys/power" "$T/run" "$T/input"
 echo 73 > "$BAT/capacity"
 echo Discharging > "$BAT/status"
 echo 0 > "$CHG/online"
-echo 200 > "$BL/max_brightness"
-echo 20 > "$BL/brightness"
+echo 4095 > "$BL/max_brightness"
+echo 5 > "$BL/brightness"
+mkdir -p "$T/storage"
 mkfifo "$T/powerkey"
 
 export KINDLING_SYSROOT="$T"
 export KINDLING_STATUS="$T/run/status"
 export KINDLING_FRONTLIGHT="$T/run/frontlight"
+export KINDLING_FL_SAVE="$T/storage/frontlight"
 export KINDLING_EVENTS="$T/run/events"
 export KINDLING_ACTIVITY="$T/run/activity"
 export KINDLING_INPUT_DIR="$T/input"
@@ -126,12 +132,15 @@ PID=$!
 check "status file reports battery=73" 3 'status_has battery=73'
 check "status reports charging=0 charger_online=0" 1 \
 	'status_has charging=0 && status_has charger_online=0'
-check "adopts hardware frontlight level (20/200 -> 10%)" 1 'status_has frontlight=10'
+check "adopts hardware frontlight level (5/4095 -> 10%)" 1 'status_has frontlight=10'
+if [ ! -e "$T/storage/frontlight" ]; then pass "adopted level is not saved"
+else fail "adopted level was saved"; fi
 check "status state=awake" 1 'status_has state=awake'
 check "events FIFO created" 1 '[ -p "$T/run/events" ]'
 
 echo 50 > "$T/run/frontlight"
-check "control 50 -> brightness 100 of max 200" 3 '[ "$(bright)" = 100 ]'
+check "control 50 -> brightness 513 of max 4095" 3 '[ "$(bright)" = 513 ]'
+check "level 50 saved" 2 '[ "$(cat "$T/storage/frontlight" 2>/dev/null)" = 50 ]'
 check "status frontlight=50" 2 'status_has frontlight=50'
 
 echo 64 > "$BAT/capacity"; echo Charging > "$BAT/status"; echo 1 > "$CHG/online"
@@ -151,7 +160,7 @@ STATE=$(timeout 3 cat "$T/sys/power/state")
 if [ "$STATE" = mem ]; then pass "wrote 'mem' to power/state"; else fail "power/state got '$STATE'"; fi
 check "'suspend' then 'wake' on events FIFO" 3 \
 	'grep -qx suspend "$T/events.out" && grep -qx wake "$T/events.out"'
-check "frontlight restored to 100 after resume" 1 '[ "$(bright)" = 100 ]'
+check "frontlight restored to 513 after resume" 1 '[ "$(bright)" = 513 ]'
 check "state=awake after resume" 1 'status_has state=awake'
 power_up      # release of the wake press: must not re-suspend
 sleep 0.6
@@ -191,7 +200,7 @@ touch "$T/run/activity"
 
 KINDLING_SUSPEND_DELAY_MS=1000 KINDLING_IDLE_TIMEOUT=1.5 "$BIN" -v 2> "$T/powerd-b.log" &
 PID=$!
-check "control file applied at startup (30% -> 60)" 3 '[ "$(bright)" = 60 ]'
+check "control file applied at startup (30% -> 112)" 3 '[ "$(bright)" = 112 ]'
 
 # keep the activity file fresh for ~3 s (> 1.5 s idle timeout)
 i=0
@@ -205,14 +214,14 @@ if [ ! -s "$T/sys/power/state" ]; then pass "power/state not written during the 
 else fail "power/state written before KINDLING_SUSPEND_DELAY_MS"; fi
 check "idle timeout writes 'mem' to power/state" 4 'grep -qx mem "$T/sys/power/state"'
 check "'wake' arrives on events FIFO" 3 'grep -qx wake "$T/events.out"'
-check "frontlight restored after idle resume" 1 '[ "$(bright)" = 60 ]'
+check "frontlight restored after idle resume" 1 '[ "$(bright)" = 112 ]'
 stop_reader
 grep -q "suspending (idle timeout)" "$T/powerd-b.log" && pass "log mentions idle timeout" \
 	|| fail "log mentions idle timeout"
 
 kill -TERM "$PID"; wait "$PID"; RC=$?; PID=
 if [ "$RC" = 0 ]; then pass "SIGTERM exits 0"; else fail "exit code $RC"; fi
-if [ "$(bright)" = 60 ]; then pass "frontlight at remembered level after exit"
+if [ "$(bright)" = 112 ]; then pass "frontlight at remembered level after exit"
 else fail "frontlight after exit is $(bright)"; fi
 
 # ---- phase C -----------------------------------------------------------------
@@ -273,6 +282,33 @@ check "flag removed: power key suspends again" 3 'grep -qx mem "$T/sys/power/sta
 kill -TERM "$PID"; wait "$PID"; RC=$?; PID=
 if [ "$RC" = 0 ]; then pass "SIGTERM exits 0 (phase D)"; else fail "phase D exit code $RC"; fi
 
+# ---- phase E -----------------------------------------------------------------
+echo "phase E: saved level restored after a reboot"
+rm -f "$T/sys/power/state" "$T/run/frontlight" "$T/run/status"
+: > "$T/sys/power/state"
+echo 0 > "$BL/brightness"
+check "level 30 saved (phase B)" 1 '[ "$(cat "$T/storage/frontlight" 2>/dev/null)" = 30 ]'
+KINDLING_IDLE_TIMEOUT=0 "$BIN" -v 2> "$T/powerd-e.log" &
+PID=$!
+check "saved 30% restored at startup (raw 112)" 3 '[ "$(bright)" = 112 ]'
+check "status frontlight=30 after restore" 2 'status_has frontlight=30'
+echo 45 > "$T/run/frontlight"
+check "control 45 -> brightness 374" 3 '[ "$(bright)" = 374 ]'
+check "level 45 saved" 2 '[ "$(cat "$T/storage/frontlight" 2>/dev/null)" = 45 ]'
+[ ! -e "$T/storage/frontlight.tmp" ] && pass "no temp file left" || fail "temp file left"
+kill -TERM "$PID"; wait "$PID"; RC=$?; PID=
+rm -f "$T/run/frontlight"
+echo 0 > "$BL/brightness"
+KINDLING_FL_SAVE= KINDLING_IDLE_TIMEOUT=0 "$BIN" -v 2> "$T/powerd-e2.log" &
+PID=$!
+check "KINDLING_FL_SAVE empty: adopts hardware (0%)" 3 'status_has frontlight=0'
+echo 60 > "$T/run/frontlight"
+check "control 60 applied" 3 'status_has frontlight=60'
+if [ "$(cat "$T/storage/frontlight")" = 45 ]; then pass "KINDLING_FL_SAVE empty: nothing saved"
+else fail "KINDLING_FL_SAVE empty: saved anyway"; fi
+kill -TERM "$PID"; wait "$PID"; RC=$?; PID=
+if [ "$RC" = 0 ]; then pass "SIGTERM exits 0 (phase E)"; else fail "phase E exit code $RC"; fi
+
 if [ "$FAILS" -ne 0 ]; then
 	echo "integration: $FAILS check(s) FAILED"
 	echo "--- powerd log (A) ---"; cat "$T/powerd-a.log" 2>/dev/null
@@ -280,6 +316,7 @@ if [ "$FAILS" -ne 0 ]; then
 	echo "--- powerd log (C) ---"; cat "$T/powerd-c.log" 2>/dev/null
 	echo "--- powerd log (C2) ---"; cat "$T/powerd-c2.log" 2>/dev/null
 	echo "--- powerd log (D) ---"; cat "$T/powerd-d.log" 2>/dev/null
+	echo "--- powerd log (E) ---"; cat "$T/powerd-e.log" "$T/powerd-e2.log" 2>/dev/null
 	exit 1
 fi
 echo "integration: all checks passed"

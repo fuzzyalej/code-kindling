@@ -54,14 +54,23 @@ static void test_frontlight(void)
 {
     /* nothing available */
     CHECK_EQ_INT(sys_frontlight_get(), -1);
-    /* sysfs fallback: 120/255 -> 47% */
+    /* sysfs fallback, powerd's curve inverted (min 1, gamma 3): 513/4095 -> 50% */
     mkdir(P("sys/sys"), 0755);
     mkdir(P("sys/sys/class"), 0755);
     mkdir(P("sys/sys/class/backlight"), 0755);
     mkdir(P("sys/sys/class/backlight/max77696-bl"), 0755);
-    put(P("sys/sys/class/backlight/max77696-bl/brightness"), "120\n");
-    put(P("sys/sys/class/backlight/max77696-bl/max_brightness"), "255\n");
-    CHECK_EQ_INT(sys_frontlight_get(), 47);
+    put(P("sys/sys/class/backlight/max77696-bl/brightness"), "513\n");
+    put(P("sys/sys/class/backlight/max77696-bl/max_brightness"), "4095\n");
+    CHECK_EQ_INT(sys_frontlight_get(), 50);
+    put(P("sys/sys/class/backlight/max77696-bl/brightness"), "2\n");
+    CHECK_EQ_INT(sys_frontlight_get(), 5);
+    put(P("sys/sys/class/backlight/max77696-bl/brightness"), "0\n");
+    CHECK_EQ_INT(sys_frontlight_get(), 0);
+    setenv("KINDLING_FL_GAMMA", "1", 1); /* the curve follows powerd's env */
+    put(P("sys/sys/class/backlight/max77696-bl/brightness"), "2048\n");
+    CHECK_EQ_INT(sys_frontlight_get(), 50);
+    unsetenv("KINDLING_FL_GAMMA");
+    CHECK_EQ_INT(sys_frontlight_get(), 79);
     /* control file beats sysfs */
     CHECK_EQ_INT(sys_frontlight_set(30), 0);
     CHECK_EQ_INT(sys_frontlight_get(), 30);
@@ -270,6 +279,45 @@ static void test_boot_flag(void)
     CHECK_EQ_INT(sys_disable_boot_flag(), 0); /* already gone: fine */
 }
 
+static void test_fl_levels(void)
+{
+    CHECK_EQ_INT(kl_fl_step(0, -1), 0);
+    CHECK_EQ_INT(kl_fl_step(1, -1), 0);
+    CHECK_EQ_INT(kl_fl_step(10, -1), 5);
+    CHECK_EQ_INT(kl_fl_step(14, -1), 10);
+    CHECK_EQ_INT(kl_fl_step(14, +1), 15);
+    CHECK_EQ_INT(kl_fl_step(98, +1), 100);
+    CHECK_EQ_INT(kl_fl_step(150, -1), 95);
+    CHECK_EQ_INT(kl_fl_step(-7, +1), 5);
+    /* every 5 % step from 0 reaches 100 in 20 taps, and back */
+    int v = 0, n = 0;
+    while (v < 100 && n < 50)
+        v = kl_fl_step(v, +1), n++;
+    CHECK_EQ_INT(n, 20);
+    while (v > 0 && n < 100)
+        v = kl_fl_step(v, -1), n++;
+    CHECK_EQ_INT(n, 40);
+    CHECK_EQ_INT(kl_fl_seg_level(0, 0, 0), 5);
+    CHECK_EQ_INT(kl_fl_seg_level(0, 0, 1), 10);
+    CHECK_EQ_INT(kl_fl_seg_level(10, 0, 1), 5);
+    CHECK_EQ_INT(kl_fl_seg_level(0, 12, 1), 100); /* clamped segment */
+    /* fills: 35 % = 3 full + 1 half; 37 rounds to 35, 38 to 40 */
+    int full[] = {2, 2, 2, 1, 0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 10; i++) {
+        CHECK_EQ_INT(kl_fl_seg_fill(35, i), full[i]);
+        CHECK_EQ_INT(kl_fl_seg_fill(37, i), full[i]);
+        CHECK_EQ_INT(kl_fl_seg_fill(100, i), 2);
+        CHECK_EQ_INT(kl_fl_seg_fill(0, i), 0);
+        CHECK_EQ_INT(kl_fl_seg_fill(-1, i), 0);
+    }
+    CHECK_EQ_INT(kl_fl_seg_fill(38, 3), 2);
+    CHECK_EQ_INT(kl_fl_seg_fill(5, 0), 1);
+    CHECK_EQ_INT(kl_fl_seg_fill(95, 9), 1);
+    CHECK_EQ_INT(kl_fl_raw_to_pct(100, 0), -1);
+    CHECK_EQ_INT(kl_fl_raw_to_pct(5, 4095), 10);
+    CHECK_EQ_INT(kl_fl_raw_to_pct(99999, 4095), 100);
+}
+
 static void test_fl_hit(void)
 {
     kindle_rect_t row = {0, 200, 758, 80};
@@ -277,18 +325,27 @@ static void test_fl_hit(void)
     CHECK(m.h >= 60 && p.h >= 60);
     CHECK(m.x + m.w < bar.x && bar.x + bar.w < p.x);
     CHECK_EQ_INT(p.x + p.w, 758 - KL_MARGIN);
-    CHECK_EQ_INT(kl_fl_hit(row, m.x + 5, m.y + 5, 40), 30);
-    CHECK_EQ_INT(kl_fl_hit(row, m.x + 5, m.y + 5, 37), 30); /* snaps */
+    /* -/+ in 5 % steps; off-grid levels snap in the direction of the step */
+    CHECK_EQ_INT(kl_fl_hit(row, m.x + 5, m.y + 5, 40), 35);
+    CHECK_EQ_INT(kl_fl_hit(row, m.x + 5, m.y + 5, 37), 35);
+    CHECK_EQ_INT(kl_fl_hit(row, m.x + 5, m.y + 5, 5), 0);
     CHECK_EQ_INT(kl_fl_hit(row, m.x + 5, m.y + 5, 0), 0);
-    CHECK_EQ_INT(kl_fl_hit(row, p.x + 5, p.y + 5, 40), 50);
+    CHECK_EQ_INT(kl_fl_hit(row, m.x + 5, m.y + 5, -1), 0);
+    CHECK_EQ_INT(kl_fl_hit(row, p.x + 5, p.y + 5, 40), 45);
+    CHECK_EQ_INT(kl_fl_hit(row, p.x + 5, p.y + 5, 37), 40);
+    CHECK_EQ_INT(kl_fl_hit(row, p.x + 5, p.y + 5, 95), 100);
     CHECK_EQ_INT(kl_fl_hit(row, p.x + 5, p.y + 5, 100), 100);
-    CHECK_EQ_INT(kl_fl_hit(row, p.x + 5, p.y + 5, -1), 10);
+    CHECK_EQ_INT(kl_fl_hit(row, p.x + 5, p.y + 5, -1), 5);
+    /* segment i: left half i*10+5, right half (i+1)*10 */
     kindle_rect_t s0 = kl_fl_segment(row, 0), s4 = kl_fl_segment(row, 4), s9 = kl_fl_segment(row, 9);
-    CHECK_EQ_INT(kl_fl_hit(row, s4.x + 1, s4.y + 1, 0), 50);
+    CHECK_EQ_INT(kl_fl_hit(row, s4.x + 1, s4.y + 1, 0), 45);
+    CHECK_EQ_INT(kl_fl_hit(row, s4.x + s4.w - 1, s4.y + 1, 0), 50);
     CHECK_EQ_INT(kl_fl_hit(row, s4.x + s4.w + 1, s4.y + 1, 0), 50); /* gap -> left segment */
-    CHECK_EQ_INT(kl_fl_hit(row, s0.x + 1, s0.y + 1, 50), 10);
-    CHECK_EQ_INT(kl_fl_hit(row, s0.x + 1, s0.y + 1, 10), 0); /* toggle off */
+    CHECK_EQ_INT(kl_fl_hit(row, s0.x + 1, s0.y + 1, 50), 5);
+    CHECK_EQ_INT(kl_fl_hit(row, s0.x + 1, s0.y + 1, 5), 0); /* tap the level: one step down */
+    CHECK_EQ_INT(kl_fl_hit(row, s0.x + s0.w - 1, s0.y + 1, 10), 5);
     CHECK_EQ_INT(kl_fl_hit(row, s9.x + s9.w - 1, s9.y + 1, 0), 100);
+    CHECK_EQ_INT(kl_fl_hit(row, s9.x + 1, s9.y + 1, 0), 95);
     CHECK_EQ_INT(kl_fl_hit(row, 10, 210, 50), -1); /* label */
     CHECK_EQ_INT(kl_fl_hit(row, m.x + 5, row.y + 2, 50), -1); /* above buttons */
 }
@@ -322,6 +379,7 @@ int main(void)
     RUN(test_devname_cases);
     RUN(test_devname);
     RUN(test_boot_flag);
+    RUN(test_fl_levels);
     RUN(test_fl_hit);
     nftw(tmp, rm_cb, 16, FTW_DEPTH | FTW_PHYS);
     return TEST_SUMMARY("test_system");

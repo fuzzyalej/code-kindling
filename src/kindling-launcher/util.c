@@ -1,6 +1,8 @@
 /* util.c — pure helpers (see util.h). */
 #define _GNU_SOURCE
 #include "util.h"
+/* the frontlight curve of kindling-powerd (header-only, kernel style) */
+#include "../kindling-powerd/fl_curve.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -938,4 +940,54 @@ void kl_devname_sanitise(const char *raw, char *out, size_t n)
     out[o] = '\0';
     if (!o)
         kl_strlcpy(out, "kindling", n);
+}
+
+/* ---- frontlight levels ---- */
+
+static int fl_clamp(int v)
+{
+    return v < 0 ? 0 : v > 100 ? 100 : v;
+}
+
+int kl_fl_step(int cur, int dir)
+{
+    int c = fl_clamp(cur);
+    if (dir < 0)
+        return c == 0 ? 0 : (c - 1) / KL_FL_STEP * KL_FL_STEP;
+    if (dir > 0)
+        return fl_clamp((c / KL_FL_STEP + 1) * KL_FL_STEP);
+    return c;
+}
+
+int kl_fl_seg_level(int cur, int seg, int right_half)
+{
+    if (seg < 0)
+        seg = 0;
+    if (seg > KL_FL_SEGS - 1)
+        seg = KL_FL_SEGS - 1;
+    int lv = seg * 10 + (right_half ? 10 : 5);
+    return lv == cur ? lv - KL_FL_STEP : lv;
+}
+
+int kl_fl_seg_fill(int level, int seg)
+{
+    if (level < 0)
+        return 0;
+    int q = (fl_clamp(level) + KL_FL_STEP / 2) / KL_FL_STEP; /* 5 % units */
+    int full = q / 2, half = q % 2;
+    return seg < full ? 2 : seg == full && half ? 1 : 0;
+}
+
+int kl_fl_raw_to_pct(long raw, long max)
+{
+    if (max <= 0)
+        return -1;
+    if (max > 1000000)
+        max = 1000000;
+    if (raw > max)
+        raw = max;
+    int min;
+    double gamma;
+    fl_curve_from_env(&min, &gamma);
+    return fl_raw_to_pct(raw < 0 ? 0 : (int)raw, (int)max, min, gamma);
 }

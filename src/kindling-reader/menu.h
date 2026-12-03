@@ -20,10 +20,11 @@
  *   and the text rects zero. A thin rule under the light row and above
  *   the position.
  *
- * Light: 10 segments (RD_LIGHT_STEP % each) in light_bar; − / + step by
- * RD_LIGHT_STEP, a tap on segment i sets (i+1)*10 % (or i*10 if that is
- * already the level, so the first segment toggles 10 <-> 0), like the
- * launcher's Settings frontlight row.
+ * Light: 10 segments of 10 % in light_bar, the odd 5 % drawn as a left
+ * half; − / + step by RD_LIGHT_STEP (5 %, off-grid levels snap: 37 -> 35 /
+ * 40); the left half of segment i sets i*10 + 5 %, the right half
+ * (i+1)*10 %, one step less if that is already the level. Same rules as
+ * the launcher's Settings frontlight row (kl_fl_* in the launcher's util.h).
  *
  * The view side (open/close/taps, refreshes, settings) is in view.h. */
 #ifndef KINDLING_READER_MENU_H
@@ -32,6 +33,7 @@
 #include "fonts.h"
 #include "kindle-eink.h"
 #include "style.h"
+#include "util.h" /* kl_fl_*: the launcher's, shared */
 
 typedef enum {
     RD_MENU_CLOSE = 0, /* outside bar and sheet */
@@ -55,8 +57,8 @@ typedef struct {
 
 #define RD_MENU_BAR_H 72
 #define RD_MENU_RULE 1
-#define RD_LIGHT_STEP 10
-#define RD_LIGHT_SEGS 10
+#define RD_LIGHT_STEP KL_FL_STEP
+#define RD_LIGHT_SEGS KL_FL_SEGS
 
 void rd_menu_layout(int w, int h, int reflowable, int has_contents, rd_menu_layout_t *m);
 rd_menu_hit_t rd_menu_hit(const rd_menu_layout_t *m, int x, int y);

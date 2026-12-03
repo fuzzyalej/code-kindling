@@ -20,7 +20,8 @@ SANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-r
 # drops the drawing code that would need the framebuffer).
 MODS     := covers.c covercache.c util.c paths.c bootgood.c library.c layout.c reader.c sha1.c wpa_conf.c exec.c wifi.c fsops.c system.c setconf.c textwrap.c netcfg.c clock.c sysupd.c sleepprefs.c usbfiles.c
 MOD_SRCS := $(addprefix $(SRC)/,$(MODS)) ../../src/libkindle-eink/kindle-kbd.c
-HDRS     := $(wildcard $(SRC)/*.h) ../test-harness.h ../../src/kindling-reader/style.h
+HDRS     := $(wildcard $(SRC)/*.h) ../test-harness.h ../../src/kindling-reader/style.h \
+            ../../src/kindling-powerd/fl_curve.h
 
 TESTS := test_covers test_covercache test_launcher test_reader_launch test_wpa test_wifi test_fsops test_system test_bootgood test_setconf test_textwrap test_network test_sysupd test_clock test_sleepprefs test_usbfiles
 BUILD ?= .
@@ -31,7 +32,7 @@ all: $(BINS)
 
 $(BUILD)/%: %.c $(MOD_SRCS) $(HDRS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(EXTRA) -ffunction-sections -Wl,--gc-sections -o $@ $< $(MOD_SRCS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(EXTRA) -ffunction-sections -Wl,--gc-sections -o $@ $< $(MOD_SRCS) -lm
 
 test: $(BINS)
 	@set -e; for t in $(BINS); do $(RUNENV) ./$$t; done; echo "ALL LAUNCHER TESTS PASSED ($(BUILD))"

@@ -35,9 +35,12 @@
  * Watched with inotify on its directory (falls back to re-reading every
  * second if inotify is unavailable). Writers should write a temp file and
  * rename() it over, or just `echo 50 > file`; both are picked up.
- * The percentage is scaled to 0..max_brightness of the backlight class
- * device. If the control file does not exist at startup, the current
- * hardware brightness is adopted as the remembered level.
+ * The percentage is "perceived brightness": it is mapped to
+ * 0..max_brightness of the backlight class device along a gamma curve
+ * (fl_curve.h; KINDLING_FL_MIN, KINDLING_FL_GAMMA). Every level read from
+ * the control file is also saved to $KINDLING_FL_SAVE when it changed. At
+ * startup without a control file the saved level is restored; without
+ * either, the current hardware brightness is adopted as the remembered level.
  *
  * ===========================================================================
  * Events FIFO  ($KINDLING_EVENTS, default /run/kindling-events)
@@ -70,6 +73,11 @@
  *   KINDLING_SYSROOT        prefix for /sys paths (default "")
  *   KINDLING_STATUS         status file          (/tmp/kindling-status)
  *   KINDLING_FRONTLIGHT     frontlight control   (/tmp/kindling-frontlight)
+ *   KINDLING_FL_SAVE        saved frontlight level, restored at startup
+ *                           (default $KINDLING_STORAGE/kindling/frontlight,
+ *                           storage /mnt/storage; empty = don't save)
+ *   KINDLING_FL_MIN         lowest raw brightness for 1 % (1)
+ *   KINDLING_FL_GAMMA       curve exponent, 0.2..5 (3)
  *   KINDLING_EVENTS         events FIFO          (/run/kindling-events)
  *   KINDLING_ACTIVITY       activity file        (/run/kindling-activity)
  *   KINDLING_IDLE_TIMEOUT   idle suspend seconds (600; 0 disables; fractional ok)
@@ -97,6 +105,7 @@
  */
 #define _GNU_SOURCE
 #include "powerd_core.h"
+#include "fl_curve.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -155,7 +164,10 @@ struct config {
 	char nosuspend[PATH_MAX];
 	char input_dir[PATH_MAX];
 	char power_dev[PATH_MAX];
+	char fl_save[PATH_MAX];
 	char suspend_state[32];
+	int fl_min;
+	double fl_gamma;
 	long long idle_ms;
 	long long poll_ms;
 	long long suspend_delay_ms;
@@ -171,6 +183,7 @@ static int n_inputs;
 static struct pd_status st = { .battery = -1 };
 static int fl_known;            /* st.frontlight holds a real value */
 static int fl_applied = -1;     /* last percentage written to sysfs */
+static int fl_saved = -1;       /* level in cfg.fl_save (-1 none/unknown) */
 static int inotify_fd = -1;
 static char fl_ctl_name[NAME_MAX + 1];
 static int sig_fd = -1;
@@ -430,7 +443,7 @@ static int fl_set_hw(int pct)
 		vlog("no frontlight device found");
 		return -1;
 	}
-	raw = max > 0 ? pd_pct_to_raw(pct, max) : pct;
+	raw = pd_pct_to_raw(pct, max, cfg.fl_min, cfg.fl_gamma);
 	fmt(val, sizeof(val), "%d\n", raw);
 	if (write_file(path, val) < 0) {
 		logmsg("frontlight write %s: %s", path, strerror(errno));
@@ -449,7 +462,53 @@ static int fl_get_hw(void)
 		return -1;
 	if (read_int_file(path, &raw) < 0)
 		return -1;
-	return max > 0 ? pd_raw_to_pct(raw, max) : pd_raw_to_pct(raw, 100);
+	return pd_raw_to_pct(raw, max, cfg.fl_min, cfg.fl_gamma);
+}
+
+/* The saved level from cfg.fl_save, or -1 (off, missing, garbage). */
+static int fl_load_saved(void)
+{
+	char buf[64];
+
+	if (!cfg.fl_save[0] || read_file(cfg.fl_save, buf, sizeof(buf)) < 0)
+		return -1;
+	return pd_parse_saved_level(buf);
+}
+
+/*
+ * Remember pct across reboots: "<pct>\n" to cfg.fl_save via
+ * "<path>.tmp" + fsync + rename, only when it differs from what is there.
+ * Called on user changes only, so the flash sees one small write per tap.
+ */
+static void fl_save_level(int pct)
+{
+	char tmp[PATH_MAX + 8], val[16];
+	int fd, n, ok;
+
+	if (!cfg.fl_save[0] || pct == fl_saved)
+		return;
+	n = fmt(val, sizeof(val), "%d\n", pct);
+	if (n < 0 || fmt(tmp, sizeof(tmp), "%s.tmp", cfg.fl_save) < 0)
+		return;
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) {
+		logmsg("cannot save frontlight level to %s: %s", tmp,
+		       strerror(errno));
+		return;
+	}
+	do {
+		ok = (int)write(fd, val, (size_t)n);
+	} while (ok < 0 && errno == EINTR);
+	ok = ok == n && fsync(fd) == 0;
+	close(fd);
+	if (!ok || rename(tmp, cfg.fl_save) < 0) {
+		logmsg("cannot save frontlight level to %s: %s", cfg.fl_save,
+		       strerror(errno));
+		unlink(tmp);
+		return;
+	}
+	fl_saved = pct;
+	vlog("frontlight level %d%% saved to %s", pct, cfg.fl_save);
 }
 
 /* Re-read the control file; apply if the requested level changed. */
@@ -471,6 +530,7 @@ static void fl_check_control(int force)
 	fl_known = 1;
 	if (fl_set_hw(pct) == 0)
 		fl_applied = pct;
+	fl_save_level(pct);
 	if (st.state == PD_AWAKE)
 		write_status();
 }
@@ -480,8 +540,19 @@ static void fl_init(void)
 	char dir[PATH_MAX];
 	const char *slash;
 
+	/*
+	 * Level at startup: the control file (powerd restarted, /tmp kept),
+	 * else the saved level (reboot), else whatever the hardware has.
+	 */
+	fl_saved = fl_load_saved();
 	if (access(cfg.frontlight_ctl, F_OK) == 0) {
 		fl_check_control(1);
+	} else if (fl_saved >= 0) {
+		logmsg("frontlight: restoring saved level %d%%", fl_saved);
+		st.frontlight = fl_saved;
+		fl_known = 1;
+		if (fl_set_hw(fl_saved) == 0)
+			fl_applied = fl_saved;
 	} else {
 		int pct = fl_get_hw();
 
@@ -895,6 +966,27 @@ static void load_config(void)
 		"/tmp/kindling-status");
 	env_str(cfg.frontlight_ctl, sizeof(cfg.frontlight_ctl),
 		"KINDLING_FRONTLIGHT", "/tmp/kindling-frontlight");
+	{
+		const char *v = getenv("KINDLING_FL_SAVE");
+		const char *s = getenv("KINDLING_STORAGE");
+
+		if (v)
+			fmt(cfg.fl_save, sizeof(cfg.fl_save), "%s", v);
+		else
+			fmt(cfg.fl_save, sizeof(cfg.fl_save),
+			    "%s/kindling/frontlight",
+			    s && *s ? s : "/mnt/storage");
+	}
+	{
+		int bad = fl_curve_from_env(&cfg.fl_min, &cfg.fl_gamma);
+
+		if (bad & 1)
+			logmsg("ignoring invalid KINDLING_FL_MIN=%s",
+			       getenv("KINDLING_FL_MIN"));
+		if (bad & 2)
+			logmsg("ignoring invalid KINDLING_FL_GAMMA=%s",
+			       getenv("KINDLING_FL_GAMMA"));
+	}
 	env_str(cfg.events, sizeof(cfg.events), "KINDLING_EVENTS",
 		"/run/kindling-events");
 	env_str(cfg.activity, sizeof(cfg.activity), "KINDLING_ACTIVITY",

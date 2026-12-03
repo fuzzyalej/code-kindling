@@ -164,6 +164,7 @@ replaces the whole image. `<storage>` is `/mnt/storage` in Code Kindling
 | `documents.migrated` | marker: the one-time move of `documents/` into the image is done |
 | `stock-backup.img` | the stock p1 backup |
 | `settings.conf` | launcher/powerd/service settings (`KEY=value`) |
+| `frontlight` | the last frontlight level (`0..100`), written by powerd, restored at start |
 | `reader/` | reader settings (`settings.conf`: `SIZE`, `FACE`, `FULL_EVERY`), positions (`<key>.pos`), page-count caches |
 | `covers/` | cover cache (`<key>.pgm`, `<key>-sleep.pgm`, `index`) |
 | `last-book` | the last book opened (for the "book cover" sleep screen) |

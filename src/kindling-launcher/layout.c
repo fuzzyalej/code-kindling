@@ -175,30 +175,20 @@ kindle_rect_t kl_fl_segment(kindle_rect_t r, int i)
     return kl_hsplit(kl_fl_bar(r), 10, 3, i);
 }
 
-static int snap10(int v)
-{
-    if (v < 0)
-        v = 0;
-    if (v > 100)
-        v = 100;
-    return (v + 5) / 10 * 10;
-}
-
 int kl_fl_hit(kindle_rect_t r, int x, int y, int cur)
 {
-    int c = snap10(cur);
     if (contains(kl_fl_minus(r), x, y))
-        return c >= 10 ? c - 10 : 0;
+        return kl_fl_step(cur, -1);
     if (contains(kl_fl_plus(r), x, y))
-        return c <= 90 ? c + 10 : 100;
+        return kl_fl_step(cur, +1);
     kindle_rect_t bar = kl_fl_bar(r);
     if (!contains(bar, x, y))
         return -1;
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < KL_FL_SEGS; i++) {
         kindle_rect_t s = kl_fl_segment(r, i);
-        /* gaps belong to the segment on their left */
-        if (x >= s.x && (x < s.x + s.w + 3 || i == 9))
-            return c == (i + 1) * 10 ? i * 10 : (i + 1) * 10;
+        /* gaps belong to the segment on their left (its right half) */
+        if (x >= s.x && (x < s.x + s.w + 3 || i == KL_FL_SEGS - 1))
+            return kl_fl_seg_level(cur, i, x >= s.x + s.w / 2);
     }
     return -1;
 }

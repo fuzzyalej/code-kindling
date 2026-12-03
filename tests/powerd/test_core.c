@@ -1,7 +1,9 @@
 /* Host unit tests for kindling-powerd's pure helpers (powerd_core.c). */
 #include "powerd_core.h"
+#include "fl_curve.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures, checks;
@@ -60,30 +62,124 @@ static void test_parse_int(void)
 	CHECK_EQ(pd_parse_int("99999999999999999999", 0, 100, 1, &v), -1);
 }
 
+#define G 3.0 /* default curve: min 1, gamma 3 */
+
 static void test_brightness(void)
 {
-	CHECK_EQ(pd_pct_to_raw(0, 4095), 0);
-	CHECK_EQ(pd_pct_to_raw(100, 4095), 4095);
-	CHECK_EQ(pd_pct_to_raw(50, 4095), 2048);
-	CHECK_EQ(pd_pct_to_raw(50, 200), 100);
-	CHECK_EQ(pd_pct_to_raw(1, 24), 1);   /* never rounds a non-zero to off */
-	CHECK_EQ(pd_pct_to_raw(50, 24), 12);
-	CHECK_EQ(pd_pct_to_raw(150, 24), 24); /* clamped */
-	CHECK_EQ(pd_pct_to_raw(-5, 24), 0);
-	CHECK_EQ(pd_pct_to_raw(37, 0), 37);  /* unknown max: identity */
+	int p, prev;
 
-	CHECK_EQ(pd_raw_to_pct(0, 4095), 0);
-	CHECK_EQ(pd_raw_to_pct(4095, 4095), 100);
-	CHECK_EQ(pd_raw_to_pct(2048, 4095), 50);
-	CHECK_EQ(pd_raw_to_pct(1, 4095), 1);
-	CHECK_EQ(pd_raw_to_pct(9999, 24), 100);
-	CHECK_EQ(pd_raw_to_pct(55, -1), 55);
+	/* spot values of the perceptual curve at the PW2's max 4095 */
+	CHECK_EQ(pd_pct_to_raw(0, 4095, 1, G), 0);
+	CHECK_EQ(pd_pct_to_raw(1, 4095, 1, G), 1);
+	CHECK_EQ(pd_pct_to_raw(5, 4095, 1, G), 2);
+	CHECK_EQ(pd_pct_to_raw(10, 4095, 1, G), 5);
+	CHECK_EQ(pd_pct_to_raw(15, 4095, 1, G), 15);
+	CHECK_EQ(pd_pct_to_raw(20, 4095, 1, G), 34);
+	CHECK_EQ(pd_pct_to_raw(25, 4095, 1, G), 65);
+	CHECK_EQ(pd_pct_to_raw(50, 4095, 1, G), 513);
+	CHECK_EQ(pd_pct_to_raw(100, 4095, 1, G), 4095);
+	CHECK_EQ(pd_pct_to_raw(150, 4095, 1, G), 4095); /* clamped */
+	CHECK_EQ(pd_pct_to_raw(-5, 4095, 1, G), 0);
+	/* a higher min lifts the bottom, the top stays max */
+	CHECK_EQ(pd_pct_to_raw(1, 4095, 40, G), 40);
+	CHECK_EQ(pd_pct_to_raw(100, 4095, 40, G), 4095);
+	CHECK_EQ(pd_pct_to_raw(1, 4095, 9999, G), 4095); /* min > max */
+	CHECK_EQ(pd_pct_to_raw(1, 4095, 0, G), 1);       /* min < 1 */
+	/* gamma 1 is linear between min and max; bad gamma = default */
+	CHECK_EQ(pd_pct_to_raw(50, 4095, 1, 1.0), 2048);
+	CHECK_EQ(pd_pct_to_raw(50, 4095, 1, 99.0), 513);
+	/* small max: never rounds a non-zero to off */
+	CHECK_EQ(pd_pct_to_raw(1, 24, 1, G), 1);
+	CHECK_EQ(pd_pct_to_raw(50, 24, 1, G), 4);
+	CHECK_EQ(pd_pct_to_raw(100, 24, 1, G), 24);
+	CHECK_EQ(pd_pct_to_raw(37, 0, 1, G), 37);  /* unknown max: identity */
 
-	/* Round trip for every percentage with a typical max. */
-	for (int p = 0; p <= 100; p++) {
-		CHECK_EQ(pd_raw_to_pct(pd_pct_to_raw(p, 4095), 4095), p);
-		CHECK_EQ(pd_raw_to_pct(pd_pct_to_raw(p, 200), 200), p);
+	CHECK_EQ(pd_raw_to_pct(0, 4095, 1, G), 0);
+	CHECK_EQ(pd_raw_to_pct(4095, 4095, 1, G), 100);
+	CHECK_EQ(pd_raw_to_pct(513, 4095, 1, G), 50);
+	CHECK_EQ(pd_raw_to_pct(2048, 4095, 1, G), 79);
+	CHECK_EQ(pd_raw_to_pct(1, 4095, 1, G), 1);  /* 1..4 % share raw 1 */
+	CHECK_EQ(pd_raw_to_pct(2, 4095, 1, G), 5);  /* 5..7 %: the 5 % grid */
+	CHECK_EQ(pd_raw_to_pct(1, 4095, 40, G), 1); /* below min: still on */
+	CHECK_EQ(pd_raw_to_pct(9999, 24, 1, G), 100);
+	CHECK_EQ(pd_raw_to_pct(55, -1, 1, G), 55);
+	CHECK_EQ(pd_raw_to_pct(155, -1, 1, G), 100);
+
+	/*
+	 * Monotonic; pct -> raw -> pct round-trips for every UI value (5 %
+	 * grid) and for every percentage with a raw value of its own (all but
+	 * the bottom few, which share raw 1..3).
+	 */
+	prev = -1;
+	for (p = 0; p <= 100; p++) {
+		int r = pd_pct_to_raw(p, 4095, 1, G);
+		int shared = p > 0 && (pd_pct_to_raw(p - 1, 4095, 1, G) == r ||
+				       (p < 100 &&
+					pd_pct_to_raw(p + 1, 4095, 1, G) == r));
+
+		CHECK(r >= prev);
+		prev = r;
+		if (p % 5 == 0 || !shared)
+			CHECK_EQ(pd_raw_to_pct(r, 4095, 1, G), p);
+		else
+			CHECK_EQ(pd_pct_to_raw(pd_raw_to_pct(r, 4095, 1, G),
+					       4095, 1, G), r);
+		if (p >= 8)
+			CHECK(!shared);
 	}
+	for (p = 0; p <= 100; p += 5) {
+		CHECK_EQ(pd_raw_to_pct(pd_pct_to_raw(p, 4095, 40, G), 4095, 40,
+				       G), p);
+		CHECK_EQ(pd_raw_to_pct(pd_pct_to_raw(p, 4095, 1, 2.5), 4095, 1,
+				       2.5), p);
+	}
+	/* every raw value maps to a percentage */
+	for (p = 1; p <= 4095; p++) {
+		int q = pd_raw_to_pct(p, 4095, 1, G);
+
+		CHECK(q >= 1 && q <= 100);
+	}
+}
+
+static void test_curve_env(void)
+{
+	int m;
+	double g;
+
+	CHECK_EQ(fl_parse_min("12", &m), 0);
+	CHECK_EQ(m, 12);
+	CHECK(fl_parse_min(" 7\n", &m) == 0 && m == 7);
+	CHECK_EQ(fl_parse_min("0", &m), -1);
+	CHECK_EQ(fl_parse_min("x", &m), -1);
+	CHECK_EQ(fl_parse_min("", &m), -1);
+	CHECK_EQ(fl_parse_gamma("2.2", &g), 0);
+	CHECK(g > 2.19 && g < 2.21);
+	CHECK_EQ(fl_parse_gamma("1", &g), 0);
+	CHECK_EQ(fl_parse_gamma("9", &g), -1);
+	CHECK_EQ(fl_parse_gamma("0.1", &g), -1);
+	CHECK_EQ(fl_parse_gamma("nan", &g), -1);
+	CHECK_EQ(fl_parse_gamma("2.5x", &g), -1);
+
+	setenv("KINDLING_FL_MIN", "30", 1);
+	setenv("KINDLING_FL_GAMMA", "2", 1);
+	CHECK_EQ(fl_curve_from_env(&m, &g), 0);
+	CHECK_EQ(m, 30);
+	CHECK(g == 2.0);
+	setenv("KINDLING_FL_MIN", "-3", 1);
+	setenv("KINDLING_FL_GAMMA", "abc", 1);
+	CHECK_EQ(fl_curve_from_env(&m, &g), 3);
+	CHECK_EQ(m, FL_MIN_DEFAULT);
+	CHECK(g == FL_GAMMA_DEFAULT);
+	unsetenv("KINDLING_FL_MIN");
+	unsetenv("KINDLING_FL_GAMMA");
+	CHECK_EQ(fl_curve_from_env(&m, &g), 0);
+	CHECK_EQ(m, 1);
+	CHECK(g == 3.0);
+
+	CHECK_EQ(pd_parse_saved_level("35\n"), 35);
+	CHECK_EQ(pd_parse_saved_level("250"), 100);
+	CHECK_EQ(pd_parse_saved_level("junk"), -1);
+	CHECK_EQ(pd_parse_saved_level(""), -1);
 }
 
 static void test_status_format(void)
@@ -172,6 +268,7 @@ int main(void)
 	test_battery();
 	test_parse_int();
 	test_brightness();
+	test_curve_env();
 	test_status_format();
 	test_idle();
 	test_suspend_blocked_by_flag();

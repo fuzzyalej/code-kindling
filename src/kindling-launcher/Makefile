@@ -43,7 +43,8 @@ SRCS   := main.c bootgood.c ui.c layout.c statusbar.c home.c organize.c fsops.c 
 # Reading defaults.
 RDDIR  := ../kindling-reader
 OBJS   := $(SRCS:.c=.o) rd_style.o
-HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h $(RDDIR)/style.h
+HDRS   := $(wildcard *.h) $(LIBDIR)/include/kindle-eink.h $(RDDIR)/style.h \
+          ../kindling-powerd/fl_curve.h
 
 .PHONY: all lib clean install test sanitize render
 all: $(BIN)

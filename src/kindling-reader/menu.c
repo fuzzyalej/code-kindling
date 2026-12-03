@@ -88,22 +88,20 @@ kindle_rect_t rd_menu_light_segment(const rd_menu_layout_t *m, int i)
 
 int rd_menu_light_level(const rd_menu_layout_t *m, rd_menu_hit_t hit, int x, int cur)
 {
-    int c = cur < 0 ? 0 : cur > 100 ? 100 : cur;
-    c = (c + RD_LIGHT_STEP / 2) / RD_LIGHT_STEP * RD_LIGHT_STEP;
     switch (hit) {
     case RD_MENU_LIGHT_MINUS:
-        return c >= RD_LIGHT_STEP ? c - RD_LIGHT_STEP : 0;
+        return kl_fl_step(cur, -1);
     case RD_MENU_LIGHT_PLUS:
-        return c <= 100 - RD_LIGHT_STEP ? c + RD_LIGHT_STEP : 100;
+        return kl_fl_step(cur, +1);
     case RD_MENU_LIGHT_BAR: {
-        /* gaps belong to the segment on their left */
+        /* gaps belong to the segment on their left (its right half) */
         int i = (x - m->light_bar.x) / (seg_w(m) + SEG_GAP);
         if (i < 0)
             i = 0;
         if (i > RD_LIGHT_SEGS - 1)
             i = RD_LIGHT_SEGS - 1;
-        int lv = (i + 1) * RD_LIGHT_STEP;
-        return lv == c ? i * RD_LIGHT_STEP : lv;
+        kindle_rect_t s = rd_menu_light_segment(m, i);
+        return kl_fl_seg_level(cur, i, x >= s.x + s.w / 2);
     }
     default:
         return -1;
@@ -188,13 +186,20 @@ void rd_menu_draw_light(kindle_fb_t *fb, const rd_ui_fonts_t *f, const rd_menu_l
     text_in(fb, small, m->light_label, label, KINDLE_BLACK, -1, 0);
     button(fb, ui, m->light_minus, MINUS, 1);
     button(fb, ui, m->light_plus, "+", 1);
-    int lvl = light < 0 ? 0 : (light + RD_LIGHT_STEP / 2) / RD_LIGHT_STEP;
     for (int i = 0; i < RD_LIGHT_SEGS; i++) {
         kindle_rect_t seg = rd_menu_light_segment(m, i);
-        if (i < lvl)
+        int fill = kl_fl_seg_fill(light, i);
+        if (fill == 2) {
             kindle_fb_round_rect(fb, seg, SEG_RADIUS, KINDLE_BLACK);
-        else
-            kindle_fb_round_rect_outline(fb, seg, SEG_RADIUS, KINDLE_UI_LINE, KINDLE_BLACK);
+            continue;
+        }
+        kindle_fb_round_rect_outline(fb, seg, SEG_RADIUS, KINDLE_UI_LINE, KINDLE_BLACK);
+        if (fill == 1) { /* the odd 5 %: left half black, inner edge square */
+            kindle_rect_t h = {seg.x, seg.y, seg.w / 2, seg.h};
+            kindle_fb_round_rect(fb, h, SEG_RADIUS, KINDLE_BLACK);
+            kindle_fb_rect(fb, (kindle_rect_t){h.x + h.w - SEG_RADIUS, h.y, SEG_RADIUS, h.h},
+                           KINDLE_BLACK);
+        }
     }
 }
 

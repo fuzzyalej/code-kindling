@@ -5,7 +5,8 @@
  * Get: frontlight= of powerd's status file $KINDLING_STATUS
  * (/tmp/kindling-status), else the control file $KINDLING_FRONTLIGHT
  * (/tmp/kindling-frontlight), else $KINDLING_SYSROOT
- * /sys/class/backlight/max77696-bl/{brightness,max_brightness}.
+ * /sys/class/backlight/max77696-bl/{brightness,max_brightness}, inverted
+ * along powerd's curve (kl_fl_raw_to_pct, kindling-powerd/fl_curve.h).
  * Set: "<pct>\n" written atomically (tmp + rename) to $KINDLING_FRONTLIGHT;
  * powerd watches its directory with inotify and applies it at once. */
 #ifndef KINDLING_READER_LIGHT_H

@@ -780,23 +780,27 @@ static void test_menu_light_level(void)
 {
     rd_menu_layout_t m;
     rd_menu_layout(MW, MH, 1, 1, &m);
-    /* − / + step by 10, clamp, snap an off-step level first */
-    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_MINUS, 0, 40), 30);
-    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_PLUS, 0, 40), 50);
+    /* − / + step by 5, clamp; an off-step level snaps in the step's direction */
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_MINUS, 0, 40), 35);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_PLUS, 0, 40), 45);
     CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_MINUS, 0, 0), 0);
     CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_PLUS, 0, 100), 100);
-    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_PLUS, 0, 37), 50);
-    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_PLUS, 0, -1), 10); /* unknown = 0 */
-    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_MINUS, 0, 140), 90);
-    /* bar: segment i -> (i+1)*10; the level's own segment -> i*10 */
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_PLUS, 0, 37), 40);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_MINUS, 0, 37), 35);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_PLUS, 0, -1), 5); /* unknown = 0 */
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_MINUS, 0, 140), 95);
+    /* bar: left half of segment i -> i*10+5, right half -> (i+1)*10; the
+     * level itself -> one step down */
     kindle_rect_t s0 = rd_menu_light_segment(&m, 0), s4 = rd_menu_light_segment(&m, 4),
                   s9 = rd_menu_light_segment(&m, 9);
     CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s4.x + s4.w / 2, 0), 50);
-    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s4.x + s4.w / 2, 50), 40);
-    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s0.x, 30), 10);
-    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s0.x, 10), 0);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s4.x + s4.w / 2 - 1, 0), 45);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s4.x + s4.w - 1, 50), 45);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s0.x, 30), 5);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s0.x, 5), 0);
     CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s4.x + s4.w + 1, 0), 50); /* gap */
     CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s9.x + s9.w - 1, 0), 100);
+    CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, s9.x + 1, 0), 95);
     CHECK_EQ_INT(rd_menu_light_level(&m, RD_MENU_LIGHT_BAR, m.light_bar.x + m.light_bar.w - 1, 0),
                  100);
     CHECK_EQ_INT(s9.x + s9.w, m.light_bar.x + m.light_bar.w);
@@ -805,7 +809,7 @@ static void test_menu_light_level(void)
     /* every bar x maps through the hit test to a level */
     for (int x = m.light_bar.x; x < m.light_bar.x + m.light_bar.w; x++) {
         int lv = rd_menu_light_level(&m, rd_menu_hit(&m, x, m.light.y + 32), x, 0);
-        CHECK(lv >= 10 && lv <= 100 && lv % 10 == 0);
+        CHECK(lv >= 5 && lv <= 100 && lv % 5 == 0);
     }
 }
 
@@ -823,6 +827,15 @@ static void test_menu_light_draw(void)
     CHECK_EQ_INT(kindle_fb_get_pixel(fb, s3.x + s3.w / 2, s3.y + s3.h / 2), KINDLE_BLACK);
     CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x + s4.w / 2, s4.y + s4.h / 2), KINDLE_WHITE);
     CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x, s4.y + s4.h / 2), KINDLE_BLACK); /* outline */
+    /* 45 %: segment 4 half filled (left black, right white inside) */
+    rd_menu_draw_light(fb, NULL, &m, 45);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s3.x + s3.w / 2, s3.y + s3.h / 2), KINDLE_BLACK);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x + s4.w / 4, s4.y + s4.h / 2), KINDLE_BLACK);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x + s4.w / 2 - 1, s4.y + s4.h / 2), KINDLE_BLACK);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x + s4.w * 3 / 4, s4.y + s4.h / 2), KINDLE_WHITE);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s4.x + s4.w - 1, s4.y + s4.h / 2), KINDLE_BLACK); /* outline */
+    kindle_rect_t s5 = rd_menu_light_segment(&m, 5);
+    CHECK_EQ_INT(kindle_fb_get_pixel(fb, s5.x + s5.w / 4, s5.y + s5.h / 2), KINDLE_WHITE);
     CHECK_EQ_INT(kindle_fb_get_pixel(fb, 379, 500), KINDLE_GRAY(8));         /* page kept */
     /* the row alone: nothing outside m.light changes */
     kindle_fb_clear(fb, KINDLE_GRAY(8));
@@ -864,14 +877,17 @@ static void test_light_get_set(void)
     setenv("KINDLING_FRONTLIGHT", fl, 1);
     setenv("KINDLING_SYSROOT", tmpl_dir, 1);
     CHECK_EQ_INT(rd_light_get(), -1); /* nothing there */
-    /* sysfs: 2048 of 4095 -> 50 % */
+    /* sysfs: 513 of 4095 -> 50 % (powerd's curve inverted) */
     snprintf(path, sizeof path, "mkdir -p '%s'", bl);
     CHECK(system(path) == 0);
     snprintf(path, sizeof path, "%s/brightness", bl);
-    write_str(path, "2048\n");
+    write_str(path, "513\n");
     snprintf(path, sizeof path, "%s/max_brightness", bl);
     write_str(path, "4095\n");
     CHECK_EQ_INT(rd_light_get(), 50);
+    snprintf(path, sizeof path, "%s/brightness", bl);
+    write_str(path, "5\n");
+    CHECK_EQ_INT(rd_light_get(), 10);
     /* the control file wins over sysfs, clamped */
     write_str(fl, "130\n");
     CHECK_EQ_INT(rd_light_get(), 100);

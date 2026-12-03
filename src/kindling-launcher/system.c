@@ -39,7 +39,7 @@ int sys_frontlight_get(void)
     long cur, max;
     if (kl_read_int(kl_sys_path(path, sizeof path, BL_SYS "/brightness"), &cur) == 0 &&
         kl_read_int(kl_sys_path(path, sizeof path, BL_SYS "/max_brightness"), &max) == 0 && max > 0)
-        return (int)((cur * 100 + max / 2) / max);
+        return kl_fl_raw_to_pct(cur, max); /* powerd's curve, inverted */
     return -1;
 }
 

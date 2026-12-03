@@ -213,7 +213,9 @@ there.
   gesture.
 - **Frontlight.** Settings writes `0..100` to the control file with an atomic
   rename. The current level comes from the status file's `frontlight=`, then
-  the control file, then `/sys/class/backlight/max77696-bl`.
+  the control file, then `/sys/class/backlight/max77696-bl` (converted back
+  along powerd's curve, `kindling-powerd/fl_curve.h`). powerd saves the level
+  on storage and restores it after a reboot.
 - **Sleep timeout.** Stored as `KINDLING_IDLE_TIMEOUT=<s>` in
   `/mnt/storage/kindling/settings.conf`, then `sv restart
   /etc/sv/kindling-powerd`; its run script reads the value (digits only) at
@@ -297,7 +299,7 @@ Log lines: `settings: network: ssh on|off`, `usb internet on|off`, `usb mode <m>
 
 | row | action |
 |---|---|
-| Frontlight | − / + in 10 % steps, or tap a bar segment. Only the row is redrawn (GL16). |
+| Frontlight | − / + in 5 % steps; a level off that grid (37 %) moves to the next step (35 % / 40 %). Ten bar segments of 10 % each; the odd 5 % shows as a half-filled segment (left half black). Tap the left half of a segment for its 5 % value, the right half for its 10 % value (segment 3: 35 % / 40 %); tapping the current level takes it one step down, so the left half of the first segment at 5 % turns the light off. Only the row is redrawn (GL16). |
 | Sleep screen | cycles Graffiti → Book cover → Blank, written as `KINDLING_SLEEP_SCREEN=graffiti\|cover\|blank` to `settings.conf` (row redrawn, GL16). Book cover reads " · none saved yet" while the last book has no saved cover. |
 
 Summary: `Light 40% · Graffiti`.
@@ -764,8 +766,12 @@ Build with the cross toolchain, deploy, and check each item:
   (Organize refuses it, never lists or deletes it).
 - [ ] **Keyboard.** Every key reachable, ⇧ one-shot, `?123`/`ABC`, ⌫ removes
   one character; touch lands on the key under the finger at the screen edges.
-- [ ] **Frontlight.** Use −/+ and the segments. Brightness follows, and
-  `/tmp/kindling-frontlight` updates.
+- [ ] **Frontlight.** Use −/+ and the segments. Each −/+ moves 5 %, odd
+  steps show a half segment, the left / right half of a segment sets its 5 %
+  / 10 % value. Brightness follows, and `/tmp/kindling-frontlight` updates.
+  At 5 % the light is dim but readable in the dark (raw 2).
+- [ ] **Frontlight after reboot.** Set 35 %, reboot: Settings shows 35 % and
+  `/mnt/storage/kindling/frontlight` holds `35`.
 - [ ] **Sleep after.** Cycle it and check that `settings.conf` updates and
   that, unplugged, the device suspends after that time.
 - [ ] **Device name.** Settings → Device → Device name: enter "Sam's Kindle";

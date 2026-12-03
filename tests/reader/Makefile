@@ -34,7 +34,8 @@ SANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-r
 # Pure modules under test (more are added by later tasks).
 MODS     := style.c store.c policy.c events.c coverfmt.c light.c
 MOD_SRCS := $(addprefix $(SRC)/,$(MODS)) $(LAUNCHER)/util.c
-HDRS     := $(wildcard $(SRC)/*.h) $(wildcard $(LAUNCHER)/sleep*.h) ../test-harness.h
+HDRS     := $(wildcard $(SRC)/*.h) $(wildcard $(LAUNCHER)/sleep*.h) $(LAUNCHER)/util.h \
+            ../../src/kindling-powerd/fl_curve.h ../test-harness.h
 
 MUPDF_CFLAGS ?=
 MUPDF_LIBS   ?=
