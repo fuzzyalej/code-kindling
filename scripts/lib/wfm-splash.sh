@@ -6,7 +6,11 @@
 # (fact; test hooks REMOTE_ROOT / REMOTE_MOUNTS).
 #
 # Filesystem level only: a FREE loop device at the FAT's offset, mount -t
-# vfat, cp/mv inside it. Never a raw write. The only dd is the optional
+# vfat, cp/mv inside it. The loop is picked here, never by busybox: on the
+# device busybox 1.28.3 `losetup -f` only tries /dev/loopN (stock names them
+# /dev/loop/N), so it prints /dev/loop0 without checking anything, and
+# `losetup -a` prints nothing; loop0-8 are all bound (user storage, Code
+# Kindling's rootfs, squashfs, documents.img). See "loops" below. Never a raw write. The only dd is the optional
 # read-only backup of the region (docs/DEVICE-FACTS.md, "Early boot logo").
 # Amazon's wfm_mount / wfm_umount / wfm_erase are never called (wfm_mount
 # hard-codes /dev/loop/1 and runs mkdosfs on it if the mount fails).
@@ -66,6 +70,20 @@ WFM_TMP=/var/tmp
 WFM_UPLOAD_REL=$WFM_TMP/kindling-wfm-splash.upload
 WFM_OUT_REL=$WFM_TMP/kindling-wfm-splash.remote.out
 WFM_MNT_REL=$WFM_TMP/kindling-wfm.mnt
+# ---- loops ------------------------------------------------------------------------
+# Kernel 3.0.35, CONFIG_BLK_DEV_LOOP=y, no max_loop= on the command line (the
+# device's IKCONFIG and /proc/cmdline): loop_init() makes loop0-7 and
+# registers a probe for the whole minor range, so opening a block node 7:N
+# creates loopN on demand (that is how loop8 exists); there is no
+# /dev/loop-control (3.1+). Stock /dev is a tmpfs (/etc/upstart/system.conf:
+# mount -t tmpfs tmpfs /dev, mknod /dev/loop/0-16; udev: NAME="loop/%n").
+# We take the first loopN, N >= WFM_LOOP_FIRST, that sysfs shows unbound
+# (no /sys/block/loopN, or no loopN/loop/ and size 0), as /dev/loop/N; the
+# node is created (mknod b 7 N, removed again) only when missing, only on a
+# tmpfs /dev, only with "7 loop" in /proc/devices. 0-8 are left alone even
+# if free: stock and Code Kindling bind those by number.
+WFM_LOOP_FIRST=9
+WFM_LOOP_LAST=63
 # Host copies of the backups (never inside the repo: the region holds
 # repair.raw.gz, which shows the device serial).
 WFM_HOST_BACKUP="${WFM_HOST_BACKUP:-$HOME/kindling-backup/wfm}"
@@ -100,9 +118,10 @@ wfm_capture() {
 }
 
 # What a dry run says each device script does.
-WFM_LABEL_FACTS="read-only facts: checks, then losetup -r -o $WFM_OFFSET \$(losetup -f) /dev/mmcblk0 (offset proved), mount -t vfat -o ro, md5 of $WFM_REL, umount, losetup -d"
+WFM_LOOP_LABEL="/dev/loop/N (first unbound N >= $WFM_LOOP_FIRST per sysfs; mknod b 7 N on the tmpfs /dev if missing)"
+WFM_LABEL_FACTS="read-only facts: checks, then losetup -r -o $WFM_OFFSET $WFM_LOOP_LABEL /dev/mmcblk0 (offset, backing, size proved), mount -t vfat -o ro, md5 of $WFM_REL, umount, losetup -d"
 WFM_LABEL_BACKUP="one-time backups on the user storage (never overwritten): read-only dd if=/dev/mmcblk0 bs=$WFM_BS skip=$WFM_SKIP count=$WFM_COUNT of=kindling/$WFM_BACKUP_SUB/$WFM_REGION_FILE; read-only attach+mount, cp $WFM_REL -> kindling/$WFM_BACKUP_SUB/$WFM_BACKUP_FILE (tmp + md5 + mv)"
-WFM_LABEL_WRITE="checks again; losetup -o $WFM_OFFSET \$(losetup -f) /dev/mmcblk0 (offset proved), mount -t vfat; cp -> $WFM_REL.kindling-tmp, md5, mv -f over $WFM_REL, sync, md5; umount, losetup -d (trap: also on failure); attach+mount read-only again, md5"
+WFM_LABEL_WRITE="checks again; losetup -o $WFM_OFFSET $WFM_LOOP_LABEL /dev/mmcblk0 (offset, backing, size proved), mount -t vfat; cp -> $WFM_REL.kindling-tmp, md5, mv -f over $WFM_REL, sync, md5; umount, losetup -d (trap: also on failure); attach+mount read-only again, md5"
 
 # Host: the stock root as the ssh shell sees it (push/fetch go through the
 # ssh shell, not the chroot). Needs FACTS.
@@ -115,6 +134,7 @@ wfm_header() {
 PATH="\$PATH:/usr/sbin:/sbin"
 R=$(squote "$REMOTE_ROOT")
 M=$(squote "$REMOTE_MOUNTS")
+LFIRST=$WFM_LOOP_FIRST; LLAST=$WFM_LOOP_LAST
 OFF=$WFM_OFFSET; SIZE=$WFM_SIZE; END=$WFM_END; SKIP=$WFM_SKIP; COUNT=$WFM_COUNT; BS=$WFM_BS
 BOOT_HEAD=$WFM_BOOT_HEAD
 BOOT_LABEL=$WFM_BOOT_LABEL
@@ -129,7 +149,7 @@ EOF
     cat <<'EOF'
 DISK="$R/dev/mmcblk0"
 VIA="${WFM_VIA:-stock}"
-L=""; A=""; MOUNTED=0
+L=""; A=""; MADE=""; MOUNTED=0
 md5() { md5sum <"$1" 2>/dev/null | cut -d' ' -f1; }
 fsize() { wc -c <"$1" 2>/dev/null | tr -d ' '; }
 # hex FILE SKIP COUNT: COUNT bytes from SKIP as one hex string (read only)
@@ -198,28 +218,115 @@ pre_why() {
     m="$(fat_mounts)"; [ -z "$m" ] || { echo "the waveform FAT is mounted:$m"; return; }
     a="$(attached)"; [ -z "$a" ] || { echo "a loop device is already attached at byte $OFF:$a (an interrupted run? reboot first)"; return; }
 }
-# attach ro|rw: a FREE loop at OFF, then prove it landed there. Sets L.
+# ---- loops (see WFM_LOOP_FIRST in scripts/lib/wfm-splash.sh) ----
+# Never `losetup -f` / `losetup -a`: busybox 1.28.3 looks only at /dev/loopN.
+lsys() { echo "$R/sys/block/loop$1"; }
+# loop_state N: "free", or what holds it (sysfs only: opens nothing)
+loop_state() {
+    s="$(lsys "$1")"
+    [ -d "$s" ] || { echo free; return; }
+    if [ -e "$s/loop" ]; then
+        echo "bound to '$(cat "$s/loop/backing_file" 2>/dev/null)' at offset $(cat "$s/loop/offset" 2>/dev/null)"; return
+    fi
+    z="$(cat "$s/size" 2>/dev/null)"
+    [ "$z" = 0 ] && echo free || echo "in use (size ${z:-unreadable})"
+}
+# free_loop: the first N in LFIRST..LLAST that sysfs shows unbound
+free_loop() {
+    n=$LFIRST
+    while [ "$n" -le "$LLAST" ]; do
+        [ "$(loop_state "$n")" = free ] && { echo "$n"; return 0; }
+        n=$((n + 1))
+    done
+    return 1
+}
+# every kernel loop, from sysfs: " loopN=backing@offset", " loopN=free"
+loops() {
+    for s in "$R"/sys/block/loop*; do
+        [ -d "$s" ] || continue
+        n="${s##*/loop}"
+        case "$(loop_state "$n")" in
+            free) printf ' loop%s=free' "$n" ;;
+            bound*) printf ' loop%s=%s@%s' "$n" "$(cat "$s/loop/backing_file" 2>/dev/null)" "$(cat "$s/loop/offset" 2>/dev/null)" ;;
+            *) printf ' loop%s=busy' "$n" ;;
+        esac
+    done
+}
+loop_major() { grep -Eq '^[[:space:]]*7[[:space:]]+loop$' "$R/proc/devices" 2>/dev/null; }
+# the type of the mount on /dev (the last one wins)
+dev_fstype() { awk '$2 == "/dev" { t = $3 } END { print t }' "$M" 2>/dev/null; }
+# node_why NODE N: why NODE is not the block device 7:N (empty: it is)
+node_why() {
+    x="$(stat -L -c '%F %t %T' "$1" 2>/dev/null)"
+    [ "$x" = "block special file 7 $(printf '%x' "$2")" ] || echo "$1 is not the block device 7:$2 (stat: ${x:-unreadable})"
+}
+# node_plan N: how /dev/loop/N is had: "present", "mknod", or "no: why"
+node_plan() {
+    c="$R/dev/loop/$1"
+    if [ -e "$c" ] || [ -L "$c" ]; then
+        w="$(node_why "$c" "$1")"; [ -z "$w" ] && echo present || echo "no: $w"; return
+    fi
+    t="$(dev_fstype)"
+    case "$t" in
+        tmpfs|devtmpfs) ;;
+        *) echo "no: $c is missing and /dev is '${t:-not a mount}', not a tmpfs (no mknod outside a tmpfs)"; return ;;
+    esac
+    [ -d "$R/dev/loop" ] || { echo "no: $c is missing and there is no /dev/loop directory"; return; }
+    echo mknod
+}
+# bound_to_disk N: loopN's backing file is the disk (any offset)
+bound_to_disk() {
+    case "$(cat "$(lsys "$1")/loop/backing_file" 2>/dev/null)" in "$DISK"|/dev/mmcblk0) return 0 ;; esac
+    return 1
+}
+# attach ro|rw: a FREE loop at OFF, then prove it landed there. Sets L (and
+# MADE when the node was created here).
 attach() {
-    c="$(losetup -f 2>/dev/null)"
-    [ -n "$c" ] || { echo "ERR no free loop device (losetup -f)"; return 1; }
+    loop_major || { echo "ERR /proc/devices lists no '7 loop' block major; refusing"; return 1; }
+    n="$(free_loop)" || { echo "ERR no free loop device: loop$LFIRST-loop$LLAST are all bound (sysfs)"; return 1; }
+    c="$R/dev/loop/$n"
+    p="$(node_plan "$n")"
+    case "$p" in
+        present) ;;
+        mknod)
+            # MADE only once it is ours (mknod fails on an existing node:
+            # that one is never removed)
+            mknod "$c" b 7 "$n" || { echo "ERR mknod $c b 7 $n failed"; return 1; }
+            MADE="$c"
+            w="$(node_why "$c" "$n")"; [ -z "$w" ] || { echo "ERR after mknod: $w"; return 1; }
+            echo "INFO created $c (b 7 $n); removed again on exit" ;;
+        *) echo "ERR ${p#no: }; refusing"; return 1 ;;
+    esac
+    # The candidate, before: unbound per sysfs and per the loop driver
+    # (busybox `losetup LOOPDEV` fails with ENXIO on a free loop; opening the
+    # node also makes loopN appear on 3.0), then sysfs once more.
+    st="$(loop_state "$n")"; [ "$st" = free ] || { echo "ERR loop$n is $st; not touching it"; return 1; }
+    q="$(losetup "$c" 2>&1)" && { echo "ERR loop$n is already set up ($q); not touching it"; return 1; }
+    st="$(loop_state "$n")"; [ "$st" = free ] || { echo "ERR loop$n is $st; not touching it"; return 1; }
     # A: being attached (a signal right after losetup must still detach it)
     A="$c"
     if [ "$1" = ro ]; then
-        losetup -r -o "$OFF" "$c" "$DISK" || { A=""; echo "ERR losetup -r -o $OFF $c failed"; return 1; }
+        losetup -r -o "$OFF" "$c" "$DISK" || { A=""; echo "ERR losetup -r -o $OFF $c $DISK failed"; return 1; }
     else
-        losetup -o "$OFF" "$c" "$DISK" || { A=""; echo "ERR losetup -o $OFF $c failed"; return 1; }
+        losetup -o "$OFF" "$c" "$DISK" || { A=""; echo "ERR losetup -o $OFF $c $DISK failed"; return 1; }
     fi
     L="$c"; A=""
-    n="${L##*[!0-9]}"; s="$R/sys/block/loop$n/loop"
-    if [ -r "$s/offset" ]; then
-        o="$(cat "$s/offset" 2>/dev/null)"; b="$(cat "$s/backing_file" 2>/dev/null)"
-    else
-        q="$(losetup "$L" 2>/dev/null)"
-        case "$q" in *" $OFF "*|*"offset $OFF"*) o="$OFF" ;; *) o="? ($q)" ;; esac
-        case "$q" in *mmcblk0*) b="$DISK" ;; *) b="? ($q)" ;; esac
-    fi
+    # The candidate, after: bound where we asked, to what we asked, with the
+    # size the kernel computes for that (no sizelimit).
+    s="$(lsys "$n")/loop"
+    [ -r "$s/offset" ] || { echo "ERR no $s/offset after the attach: cannot prove where loop$n landed"; return 1; }
+    o="$(cat "$s/offset" 2>/dev/null)"; b="$(cat "$s/backing_file" 2>/dev/null)"
     [ "$o" = "$OFF" ] || { echo "ERR $L is at offset $o, not $OFF"; return 1; }
-    case "$b" in "$DISK"|*/dev/mmcblk0) ;; *) echo "ERR $L is backed by '$b', not $DISK"; return 1 ;; esac
+    case "$b" in "$DISK"|/dev/mmcblk0) ;; *) echo "ERR $L is backed by '$b', not $DISK"; return 1 ;; esac
+    if [ -r "$s/sizelimit" ]; then
+        z="$(cat "$s/sizelimit" 2>/dev/null)"; [ "$z" = 0 ] || { echo "ERR $L has sizelimit $z, expected 0"; return 1; }
+    fi
+    ds="$(cat "$R/sys/block/mmcblk0/size" 2>/dev/null)"; lz="$(cat "$(lsys "$n")/size" 2>/dev/null)"
+    case "$ds:$lz" in
+        :*|*:|*[!0-9:]*) ;;
+        *) [ "$lz" = $((ds - OFF / 512)) ] ||
+               { echo "ERR $L has $lz sectors, expected $((ds - OFF / 512)) (the disk's $ds minus the offset)"; return 1; } ;;
+    esac
     lb="$(hex "$L" 0 512)"
     [ "$lb" = "$(hex "$DISK" "$OFF" 512)" ] || { echo "ERR $L does not show the boot sector at byte $OFF"; return 1; }
     w="$(boot_why "$lb")"; [ -z "$w" ] || { echo "ERR through $L: $w"; return 1; }
@@ -233,31 +340,37 @@ fat_mount() {
     [ -d "$MNT/images" ] || { echo "ERR no images/ in the FAT"; return 1; }
     return 0
 }
-# ours_at LOOPDEV: is it attached to the disk at OFF (sysfs)?
-ours_at() {
-    s="$R/sys/block/loop${1##*[!0-9]}/loop"
-    [ "$(cat "$s/offset" 2>/dev/null)" = "$OFF" ] || return 1
-    case "$(cat "$s/backing_file" 2>/dev/null)" in "$DISK"|*/dev/mmcblk0) return 0 ;; esac
-    return 1
-}
 # release: undo fat_mount/attach (EXIT trap and normal path); 0 if all gone.
 # Goes by the mount table and sysfs, not only by the variables: a signal can
 # land between a successful mount/losetup and the assignment after it.
+# Detaches only the loop this script attached (L; or A, unbound just before
+# our losetup and backed by the disk now) and removes only a node it made
+# (MADE). Never any other loop.
 release() {
     r=0
     if [ "$MOUNTED" = 1 ] || grep -q " $MNT " "$M"; then
         if grep -q " $MNT " "$M"; then
-            rm -f "$MNT/$REL.kindling-tmp" 2>/dev/null
+            rm -f "${MNT:?}/${REL:?}.kindling-tmp" 2>/dev/null
             sync
             if umount "$MNT"; then MOUNTED=0; else echo "ERR umount $MNT failed"; r=1; fi
         else
             MOUNTED=0
         fi
     fi
-    [ -z "$L" ] && [ -n "$A" ] && ours_at "$A" && L="$A"
+    [ -z "$L" ] && [ -n "$A" ] && bound_to_disk "${A##*/}" && L="$A"
     A=""
     if [ -n "$L" ] && [ "$MOUNTED" = 0 ]; then
-        if losetup -d "$L"; then L=""; else echo "ERR losetup -d $L failed"; r=1; fi
+        if [ "$(loop_state "${L##*/}")" = free ]; then
+            L=""
+        elif losetup -d "$L"; then
+            L=""
+        else
+            echo "ERR losetup -d $L failed"; r=1
+        fi
+    fi
+    if [ -n "$MADE" ] && [ -z "$L" ]; then
+        rm -f "${MADE:?}" || { echo "ERR rm $MADE failed"; r=1; }
+        MADE=""
     fi
     [ "$MOUNTED" = 0 ] && rmdir "$MNT" 2>/dev/null
     return $r
@@ -265,10 +378,14 @@ release() {
 # The output of a script that attaches goes to $OUT (stock tmpfs) and is only
 # copied to the session at the very end, after release (a dead session can't
 # SIGPIPE it half-way); HUP/INT/TERM/PIPE run the EXIT trap.
+# guard [tmp]: with "tmp", $OUT is only that buffer (the facts' read-only
+# look) and is removed once copied. Otherwise $OUT stays as the log of the
+# last attempt (wfm_requery shows it after a dropped session).
 guard() {
+    G_TMP="${1:-}"
     exec 3>&1 >"$OUT" 2>&1
     trap 'exit 1' HUP INT TERM PIPE
-    trap 'release || echo "ERR still attached or mounted ($L $MNT): reboot the Kindle (a normal reboot) before anything else"; cat "$OUT" >&3 2>/dev/null' EXIT
+    trap 'release || echo "ERR still attached or mounted ($L $MNT): reboot the Kindle (a normal reboot) before anything else"; cat "$OUT" >&3 2>/dev/null; [ "$G_TMP" = tmp ] && rm -f "${OUT:?}"' EXIT
 }
 K="$(kdir)"
 EOF
@@ -289,7 +406,11 @@ echo "p1start=$(p1_start)"
 echo "boot=$(boot_why "$(hex "$DISK" "$OFF" 512)")"
 echo "mounted=$(fat_mounts)"
 echo "attached=$(attached)"
-echo "freeloop=$(losetup -f 2>/dev/null)"
+echo "loops=$(loops)"
+loop_major && echo loopmajor=1 || echo loopmajor=0
+echo "devfs=$(dev_fstype)"
+FL="$(free_loop)" && echo "freeloop=$R/dev/loop/$FL" || echo freeloop=
+[ -n "$FL" ] && echo "loopnode=$(node_plan "$FL")"
 echo "kdir=${K#"$R"}"
 if [ -n "$K" ]; then
     B="$K/$BKSUB"
@@ -305,7 +426,7 @@ echo "pre=$W"
 [ -z "$W" ] || exit 0
 # the read-only look inside
 OUT="$OUT.facts"
-guard
+guard tmp
 if attach ro && fat_mount ro; then
     F="$MNT/$REL"
     [ -f "$F" ] && echo "cur=$(md5 "$F")" || echo cur=none
@@ -324,7 +445,7 @@ EOF
 
 # The facts a dry run pretends to see: stock, Amazon's file, no backups.
 wfm_dry_facts() {
-    printf 'via=stock\nstock=1\nkernel=3.0.35-lab126\nota=0\ndisplay=0\np1start=%s\nboot=\nmounted=\nattached=\nfreeloop=/dev/loop/8\nkdir=/mnt/base-us/kindling\nbak=none\nregion=none\ndevsplash=none\nufree=999999\np1splash=none\npre=\ncur=%s\ncursize=23693\ntmp=0\nwave=1\nffree=3400\nprobe=ok\nreleased=1\n' \
+    printf 'via=stock\nstock=1\nkernel=3.0.35-lab126\nota=0\ndisplay=0\np1start=%s\nboot=\nmounted=\nattached=\nloops= loop0=/dev/mmcblk0p4@8192\nloopmajor=1\ndevfs=tmpfs\nfreeloop=/dev/loop/9\nloopnode=present\nkdir=/mnt/base-us/kindling\nbak=none\nregion=none\ndevsplash=none\nufree=999999\np1splash=none\npre=\ncur=%s\ncursize=23693\ntmp=0\nwave=1\nffree=3400\nprobe=ok\nreleased=1\n' \
         "$WFM_END" "$AMAZON_WFM_SPLASH_MD5"
 }
 
@@ -343,7 +464,13 @@ wfm_check_facts() {
         die "the waveform FAT is mounted right now:$(fact mounted) (stock display job mid-boot, or Amazon's wfm_mount); refusing"
     [ -z "$(fact attached)" ] ||
         die "a loop device is already attached at byte $WFM_OFFSET:$(fact attached) (an interrupted run? the display job?). Reboot the Kindle (a normal reboot), then retry; refusing"
-    [ -n "$(fact freeloop)" ] || die "no free loop device on the device (losetup -f printed nothing); refusing"
+    [ "$(fact loopmajor)" = 1 ] || die "the device's /proc/devices lists no '7 loop' block major; refusing"
+    [ -n "$(fact freeloop)" ] ||
+        die "no free loop device on the device: loop$WFM_LOOP_FIRST-loop$WFM_LOOP_LAST are all bound (sysfs:$(fact loops)); refusing"
+    case "$(fact loopnode)" in
+        present|mknod) ;;
+        *) die "cannot use $(fact freeloop): $(fact loopnode | sed 's/^no: //'); refusing" ;;
+    esac
     [ -z "$(fact pre)" ] || die "device check failed: $(fact pre); refusing"
     [ "$(fact released)" = 1 ] ||
         die "the read-only look inside the FAT could not umount / losetup -d (see the device lines above). Reboot the Kindle (a normal reboot) before anything else; refusing"

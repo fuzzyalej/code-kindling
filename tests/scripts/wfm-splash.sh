@@ -14,6 +14,13 @@
 #     layout, no free loop, wrong offset, unknown original, ours without a
 #     backup), the cleanup trap (umount + losetup -d on failure and on a
 #     dropped session), --check-only, --dry-run, via chroot (Code Kindling);
+#   * the loops as on the device (2026-12-03): stock /dev/loop/N nodes 0-16
+#     on a tmpfs /dev, loop0-8 all bound, busybox `losetup -f` naming a
+#     /dev/loop0 that doesn't exist and `losetup -a` printing nothing, loopN
+#     created on demand: the scripts pick /dev/loop/9 themselves, mknod a
+#     missing node (and remove it), refuse a bound candidate, a wrong
+#     offset/size after the attach, no "7 loop" in /proc/devices, a missing
+#     node on a non-tmpfs /dev, and never detach a loop they didn't attach;
 #     uninstall from the device backup, the host copy or --from;
 #   * the fake disk never changes (no raw write), dd only ever reads it.
 # The Kindle is never touched.
@@ -123,8 +130,8 @@ PY
 # ===========================================================================
 wsetup() {
     setup "$1"
-    unset STUB_LOOP_FIRST STUB_LOSETUP_NOFREE STUB_LOSETUP_FAIL STUB_LOSETUP_SLIP STUB_LOSETUP_DETACH_FAIL \
-          STUB_WFM_MOUNT_FAIL STUB_WFM_MOUNT_HUP STUB_WFM_UMOUNT_FAIL STUB_DISPLAY_RUNNING WFM_VIA DRY_RUN
+    unset STUB_LOSETUP_FAIL STUB_LOSETUP_SLIP STUB_LOSETUP_SIZE STUB_LOSETUP_DETACH_FAIL STUB_LOSETUP_QUERY_BUSY \
+          STUB_MKNOD_FAIL STUB_WFM_MOUNT_FAIL STUB_WFM_MOUNT_HUP STUB_WFM_UMOUNT_FAIL STUB_DISPLAY_RUNNING WFM_VIA DRY_RUN
     D="$SB/root"
     K="$D/mnt/base-us/kindling"
     F="$SB/fat"
@@ -133,8 +140,10 @@ wsetup() {
     # As on stock: /tmp is an ABSOLUTE link to /var/tmp (the /var tmpfs).
     ln -s "$D/var/tmp" "$D/tmp"
     echo 'start on battery_ready and loaded_touch' >"$D/etc/upstart/system_setup.conf"
-    printf 'rootfs / rootfs rw 0 0\n/dev/root / ext3 ro,noatime 0 0\n/dev/loop/0 /mnt/base-us vfat rw 0 0\n' >"$D/mounts"
+    printf 'rootfs / rootfs rw 0 0\n/dev/root / ext3 ro,noatime 0 0\ntmpfs /dev tmpfs rw,relatime,mode=755 0 0\n/dev/loop/0 /mnt/base-us vfat rw 0 0\n' >"$D/mounts"
     echo 65536 >"$D/sys/block/mmcblk0/mmcblk0p1/start"
+    mkdir -p "$D/proc"
+    printf 'Character devices:\n  1 mem\n  5 /dev/tty\n\nBlock devices:\n  1 ramdisk\n259 blkext\n  7 loop\n  8 sd\n179 mmc\n' >"$D/proc/devices"
     # The disk: kernels and p1 stand-ins around the FAT's boot sector.
     python3 - "$D/dev/mmcblk0" <<'PY'
 import sys
@@ -153,6 +162,16 @@ with open(sys.argv[1], 'wb') as f:
     f.seek(END); f.write(b'P1-SUPERBLOCK' * 100)
 PY
     DISK_MD5="$(md5 "$D/dev/mmcblk0")"
+    echo $(( ($(wc -c <"$D/dev/mmcblk0")) / 512 )) >"$D/sys/block/mmcblk0/size"
+    # The loops as on the device: stock nodes /dev/loop/0-16 (system.conf),
+    # no /dev/loopN, and loop0-8 all bound.
+    mkdir -p "$SB/nodes"
+    i=0
+    while [ $i -le 16 ]; do : >"$D/dev/loop/$i"; echo "7 $i" >"$SB/nodes/$i"; i=$((i + 1)); done
+    bind_loop 0 /dev/mmcblk0p4 8192
+    bind_loop 1 /mnt/base-us/kindling/rootfs.ext3 0
+    for i in 2 3 4 5 6 7; do bind_loop $i "/mnt/base-us/system/stock$i.sqsh" 0; done
+    bind_loop 8 /mnt/base-us/kindling/documents.img 0
     # The FAT's contents: Amazon's splash.raw.gz (a stand-in), the waveform.
     python3 -c "import gzip,sys; open(sys.argv[1],'wb').write(gzip.compress(bytes(range(256))*3072, mtime=0))" "$F/images/splash.raw.gz"
     echo reboot >"$F/images/reboot.raw.gz"
@@ -166,9 +185,28 @@ PY
     AMAZON_SPLASH_MD5="$(md5 "$SB/amazon-p1.png")"
     python3 "$CONV" to-raw "$SB/src.png" "$SB/ours.raw.gz" >/dev/null
     OURS="$(md5 "$SB/ours.raw.gz")"
-    REMOTE_ROOT="$D"; REMOTE_MOUNTS="$D/mounts"; STUB_LOOP_STATE="$SB/loops"; STUB_WFM_FAT="$F"
+    REMOTE_ROOT="$D"; REMOTE_MOUNTS="$D/mounts"; STUB_LOOP_STATE="$SB/loops"; STUB_LOOP_NODES="$SB/nodes"; STUB_WFM_FAT="$F"
     WFM_HOST_BACKUP="$SB/hostbak"
-    export REMOTE_ROOT REMOTE_MOUNTS STUB_LOOP_STATE STUB_WFM_FAT WFM_HOST_BACKUP AMAZON_WFM_SPLASH_MD5 AMAZON_SPLASH_MD5
+    export REMOTE_ROOT REMOTE_MOUNTS STUB_LOOP_STATE STUB_LOOP_NODES STUB_WFM_FAT WFM_HOST_BACKUP AMAZON_WFM_SPLASH_MD5 AMAZON_SPLASH_MD5
+    LOOPS_BEFORE="$(loops_now)"
+}
+# bind_loop N FILE OFFSET: loopN bound by someone else (stock, Code Kindling)
+bind_loop() {
+    echo "$3 $2 rw" >"$SB/loops/$1"
+    mkdir -p "$D/sys/block/loop$1/loop"
+    echo "$3" >"$D/sys/block/loop$1/loop/offset"
+    echo "$2" >"$D/sys/block/loop$1/loop/backing_file"
+    echo 0 >"$D/sys/block/loop$1/loop/sizelimit"
+    echo $((1000 + $1)) >"$D/sys/block/loop$1/size"
+}
+# the bound loops (stub state + sysfs) and the loop nodes, one line each
+loops_now() {
+    for f in "$SB/loops"/*; do [ -f "$f" ] && echo "state ${f##*/}: $(cat "$f")"; done
+    for y in "$D"/sys/block/loop*; do
+        [ -d "$y/loop" ] || [ "$(cat "$y/size" 2>/dev/null)" != 0 ] || continue
+        echo "sysfs ${y##*/}: $(cat "$y/size" 2>/dev/null) $(cat "$y/loop/offset" 2>/dev/null) $(cat "$y/loop/backing_file" 2>/dev/null)"
+    done
+    for f in "$D"/dev/loop/*; do [ -e "$f" ] && echo "node ${f##*/}: $(cat "$SB/nodes/${f##*/}" 2>/dev/null)"; done
 }
 # ck_view: run as from Code Kindling. The ssh shell reaches the stock root as
 # /proc/1/root: every entry there is the stock one, except tmp. Stock's /tmp
@@ -186,11 +224,11 @@ ck_view() {
 }
 # nothing of ours left in either tmp (the stock one, Code Kindling's)
 tmp_clean() {
-    _l="$(ls -A "$D/var/tmp" "$SB/ck/var/tmp" 2>/dev/null | grep -v ':$' | grep -v '^$' | grep -v '\.remote\.out')"
+    _l="$(ls -A "$D/var/tmp" "$SB/ck/var/tmp" 2>/dev/null | grep -v ':$' | grep -v '^$' | grep -vx 'kindling-wfm-splash\.remote\.out')"
     [ -z "$_l" ] && ok || bad "left in tmp: $(printf '%s' "$_l" | tr '\n' ' ')"
 }
 wteardown() {
-    unset REMOTE_ROOT REMOTE_MOUNTS STUB_LOOP_STATE STUB_WFM_FAT WFM_HOST_BACKUP AMAZON_WFM_SPLASH_MD5 \
+    unset REMOTE_ROOT REMOTE_MOUNTS STUB_LOOP_STATE STUB_LOOP_NODES STUB_WFM_FAT WFM_HOST_BACKUP AMAZON_WFM_SPLASH_MD5 \
           AMAZON_SPLASH_MD5 WFM_VIA STUB_WFM_CHROOT
     teardown
 }
@@ -205,10 +243,15 @@ assert_rc_fail() { [ "$RC" != 0 ] && ok || bad "expected failure, got rc 0: $(ta
 assert_md5()     { [ "$(md5 "$1" 2>/dev/null)" = "$2" ] && ok || bad "$1 has md5 '$(md5 "$1" 2>/dev/null)', expected $2"; }
 fat_is()         { assert_md5 "$F/images/splash.raw.gz" "$1"; }
 fat_md5()        { cat "$F/images/splash.raw.gz" 2>/dev/null | md5sum | cut -d' ' -f1; }
-# released: no loop attached, no vfat mount, no mount point, no temp file,
-# the disk unchanged, dd never pointed at a device for writing
+# released: the loops exactly as before (ours detached, nobody else's
+# touched, no node left behind), no vfat mount, no mount point, no temp file,
+# the disk unchanged, dd never pointed at a device for writing, no facts
+# buffer left in the stock tmp
 released() {
-    [ -z "$(ls "$SB/loops")" ] && ok || bad "loops still attached: $(ls "$SB/loops" | tr '\n' ' ')"
+    _n="$(loops_now)"
+    [ "$_n" = "$LOOPS_BEFORE" ] && ok || bad "loops differ from before: $(printf '%s\n' "$_n" | grep -vxF "$LOOPS_BEFORE" | tr '\n' ';') missing: $(printf '%s\n' "$LOOPS_BEFORE" | grep -vxF "$_n" | tr '\n' ';')"
+    grep '^losetup -d' "$SB/stub.log" | grep -v '/dev/loop/\(9\|[1-9][0-9]\)$' && bad "losetup -d on a loop below 9" || ok
+    [ -e "$D/var/tmp/kindling-wfm-splash.remote.out.facts" ] && bad "facts buffer left in /var/tmp" || ok
     grep ' vfat ' "$D/mounts" | grep -qv '/mnt/base-us' && bad "vfat still mounted: $(grep ' vfat ' "$D/mounts")" || ok
     [ -e "$D/tmp/kindling-wfm.mnt" ] && bad "mount point left: $(ls -ld "$D/tmp/kindling-wfm.mnt")" || ok
     [ -e "$F/images/splash.raw.gz.kindling-tmp" ] && [ ! -d "$F/images/splash.raw.gz.kindling-tmp" ] &&
@@ -242,8 +285,11 @@ t_install() {
         bad "region backup is not the region"
     assert_called '^dd if=.*/dev/mmcblk0 of=.*wfm-region-0x1c41000.img.tmp bs=1024 skip=28932 count=3836$'
     [ "$(grep -c '^dd ' "$SB/stub.log")" = 1 ] && ok || bad "dd ran $(grep -c '^dd ' "$SB/stub.log") times"
-    assert_called "^losetup -r -o $OFF .*/dev/loop/2 .*/dev/mmcblk0"
-    assert_called "^losetup -o $OFF .*/dev/loop/2 .*/dev/mmcblk0"
+    assert_called "^losetup -r -o $OFF $D/dev/loop/9 $D/dev/mmcblk0\$"
+    assert_called "^losetup -o $OFF $D/dev/loop/9 $D/dev/mmcblk0\$"
+    assert_not_called '^losetup -[fa]'
+    assert_not_called '^mknod'
+    assert_not_called "^losetup .*/dev/loop/[0-8]\$"
     assert_called '^mount -t vfat -o rw,noatime'
     assert_called '^losetup -d'
     assert_order "^losetup -o $OFF" '^mount -t vfat -o rw'
@@ -425,8 +471,8 @@ t_install_refusals() {
     refuse "Amazon's /mnt/wfm mounted" 'echo "/dev/loop/1 /mnt/wfm vfat rw 0 0" >>"$D/mounts"' 'mounted right now: /dev/loop/1:/mnt/wfm' \
         'sed -i "/mnt\/wfm/d" "$D/mounts"'
     refuse "a loop already attached at the offset" \
-        'PATH="$WSTUBS:$PATH" losetup -o $OFF "$D/dev/loop/5" "$D/dev/mmcblk0"; : >"$SB/stub.log"' 'already attached at byte 29626368: loop5' \
-        'PATH="$WSTUBS:$PATH" losetup -d "$D/dev/loop/5"; sed -i "/^losetup -d/d" "$SB/stub.log"'
+        'PATH="$WSTUBS:$PATH" losetup -o $OFF "$D/dev/loop/12" "$D/dev/mmcblk0"; : >"$SB/stub.log"' 'already attached at byte 29626368: loop12' \
+        'PATH="$WSTUBS:$PATH" losetup -d "$D/dev/loop/12"; sed -i "/^losetup -d/d" "$SB/stub.log"'
     refuse "boot sector not the FAT" \
         'printf "XX" | dd of="$D/dev/mmcblk0" bs=1 seek=$((OFF + 3)) conv=notrunc 2>/dev/null; DISK_MD5="$(md5 "$D/dev/mmcblk0")"' 'not the waveform FAT'
     refuse "boot sector with another size" \
@@ -434,8 +480,22 @@ t_install_refusals() {
     refuse "no 55aa" \
         'printf "\000" | dd of="$D/dev/mmcblk0" bs=1 seek=$((OFF + 510)) conv=notrunc 2>/dev/null; DISK_MD5="$(md5 "$D/dev/mmcblk0")"' 'no 55aa'
     refuse "p1 elsewhere" 'echo 65537 >"$D/sys/block/mmcblk0/mmcblk0p1/start"' 'p1 does not start at byte 33554432'
-    refuse "no free loop" 'STUB_LOSETUP_NOFREE=1; export STUB_LOSETUP_NOFREE' 'no free loop device'
-    refuse "attach fails" 'STUB_LOSETUP_FAIL=1; export STUB_LOSETUP_FAIL' 'could not look inside'
+    refuse "no free loop (9-63 bound too)" \
+        'i=9; while [ $i -le 63 ]; do bind_loop $i /mnt/base-us/x$i.img 0; i=$((i + 1)); done; LOOPS_BEFORE="$(loops_now)"' \
+        'no free loop device on the device: loop9-loop63 are all bound'
+    refuse "/proc/devices without loop" 'sed -i "/ loop$/d" "$D/proc/devices"' "lists no '7 loop'"
+    refuse "candidate node missing, /dev not a tmpfs" \
+        'rm -f "$D/dev/loop/9"; sed -i "s#^tmpfs /dev tmpfs#/dev/root /dev ext3#" "$D/mounts"; LOOPS_BEFORE="$(loops_now)"' \
+        "/dev/loop/9 is missing and /dev is 'ext3', not a tmpfs"
+    refuse "candidate node is not 7:9" 'echo "7 3" >"$SB/nodes/9"; LOOPS_BEFORE="$(loops_now)"' 'is not the block device 7:9'
+    refuse "candidate bound behind sysfs' back" 'STUB_LOSETUP_QUERY_BUSY=9; export STUB_LOSETUP_QUERY_BUSY' 'could not look inside' \
+        'assert_out "loop9 is already set up"; assert_not_called "^losetup -d"; assert_not_called "^losetup -r"'
+    refuse "loop lands with the wrong size" 'STUB_LOSETUP_SIZE=12345; export STUB_LOSETUP_SIZE' 'could not look inside' \
+        'assert_out "has 12345 sectors, expected 7800"; assert_called "^losetup -d $D/dev/loop/9\$"'
+    refuse "mknod fails" 'rm -f "$D/dev/loop/9"; STUB_MKNOD_FAIL=1; export STUB_MKNOD_FAIL; LOOPS_BEFORE="$(loops_now)"' 'could not look inside' \
+        'assert_out "mknod .*/dev/loop/9 b 7 9 failed"; assert_not_called "^losetup -[rod]"'
+    refuse "attach fails" 'STUB_LOSETUP_FAIL=1; export STUB_LOSETUP_FAIL' 'could not look inside' \
+        'assert_not_called "^losetup -d"'
     refuse "loop lands at the wrong offset" 'STUB_LOSETUP_SLIP=4096; export STUB_LOSETUP_SLIP' 'could not look inside'
     refuse "vfat mount fails" 'STUB_WFM_MOUNT_FAIL=1; export STUB_WFM_MOUNT_FAIL' 'could not look inside'
     refuse "no waveform in the FAT" 'rm -rf "$F/waveform_to_use"' 'no waveform_to_use'
@@ -469,6 +529,79 @@ t_install_refusals() {
     assert_md5 "$K/wfm-backup/splash.raw.gz.amazon" "$OTHER"
     assert_md5 "$SB/hostbak/splash.raw.gz.amazon" "$OTHER"
     released
+    wteardown
+}
+
+t_loops() {
+    wsetup "loops: the device state of 2026-12-03 -> /dev/loop/9, not busybox's /dev/loop0"
+    PATH="$WSTUBS:$PATH" losetup -f >"$SB/f" 2>&1; PATH="$WSTUBS:$PATH" losetup -a >"$SB/a" 2>&1
+    assert_content "$SB/f" /dev/loop0
+    [ -s "$SB/a" ] && bad "losetup -a printed something" || ok
+    : >"$SB/stub.log"
+    run_host "$INSTALL" --check-only --png "$SB/src.png"
+    assert_rc0
+    assert_out "free loop $D/dev/loop/9 (present)"
+    assert_out 'loop0=/dev/mmcblk0p4@8192'
+    assert_called "^losetup -r -o $OFF $D/dev/loop/9 $D/dev/mmcblk0\$"
+    assert_not_called '^losetup -[fa]'
+    assert_not_called '/dev/loop0'
+    released
+    wteardown
+
+    wsetup "loops: node missing on the tmpfs /dev -> mknod b 7 9, removed again"
+    rm -f "$D/dev/loop/9" "$SB/nodes/9"
+    LOOPS_BEFORE="$(loops_now)"
+    run_host "$INSTALL" --png "$SB/src.png"
+    assert_rc0
+    assert_out "free loop $D/dev/loop/9 (mknod)"
+    assert_called "^mknod $D/dev/loop/9 b 7 9\$"
+    assert_order "^mknod $D/dev/loop/9" "^losetup -o $OFF $D/dev/loop/9"
+    assert_missing "$D/dev/loop/9"
+    [ -d "$D/sys/block/loop9" ] && ok || bad "loop9 was not created on demand"
+    installed
+    wteardown
+
+    wsetup "loops: a bound loop9 is skipped -> loop10, loop9 never touched"
+    bind_loop 9 /mnt/base-us/other.img 0
+    LOOPS_BEFORE="$(loops_now)"
+    run_host "$INSTALL" --png "$SB/src.png"
+    assert_rc0
+    assert_called "^losetup -o $OFF $D/dev/loop/10 "
+    assert_not_called "^losetup.*/dev/loop/9\$"
+    installed
+    wteardown
+
+    wsetup "loops: loop9 in use without loop/ (size > 0) is skipped too"
+    mkdir -p "$D/sys/block/loop9"; echo 8 >"$D/sys/block/loop9/size"
+    LOOPS_BEFORE="$(loops_now)"
+    run_host "$INSTALL" --check-only --png "$SB/src.png"
+    assert_rc0
+    assert_called "^losetup -r -o $OFF $D/dev/loop/10 "
+    released
+    wteardown
+
+    wsetup "loops: the trap never detaches a loop it didn't attach (hang-up after the attach of another's loop)"
+    # losetup fails (busy behind sysfs' back), then a hang-up during the next
+    # read-only look: the only losetup -d ever is of the loop we attached
+    STUB_LOSETUP_QUERY_BUSY=9; export STUB_LOSETUP_QUERY_BUSY
+    run_host "$INSTALL" --check-only --png "$SB/src.png"
+    assert_rc_fail
+    assert_not_called '^losetup -d'
+    unset STUB_LOSETUP_QUERY_BUSY
+    STUB_WFM_MOUNT_HUP=ro; export STUB_WFM_MOUNT_HUP
+    : >"$SB/stub.log"
+    run_host "$INSTALL" --check-only --png "$SB/src.png"
+    assert_called '^mount-hup'
+    assert_rc_fail
+    [ "$(grep -c '^losetup -d' "$SB/stub.log")" = 1 ] && ok || bad "losetup -d count: $(grep '^losetup -d' "$SB/stub.log")"
+    assert_called "^losetup -d $D/dev/loop/9\$"
+    released
+    wteardown
+
+    wsetup "loops: the old way (busybox losetup -f) fails on this device state"
+    # what 8c8270c ran: losetup -r -o OFF $(losetup -f) DISK
+    PATH="$WSTUBS:$PATH" losetup -r -o $OFF "$(PATH="$WSTUBS:$PATH" losetup -f)" "$D/dev/mmcblk0" >"$SB/old" 2>&1 && bad "old way attached" || ok
+    grep -q "losetup: $D/dev/mmcblk0: No such file or directory" "$SB/old" && ok || bad "old way message: $(cat "$SB/old")"
     wteardown
 }
 
@@ -735,7 +868,8 @@ t_static() {
     CURRENT="wfm splash scripts: syntax, no raw writes, no Amazon wfm_* tools"
     for f in scripts/install-wfm-splash.sh scripts/uninstall-wfm-splash.sh scripts/lib/wfm-splash.sh \
              tests/scripts/wfm-splash.sh tests/scripts/stubs-wfm/losetup tests/scripts/stubs-wfm/mount \
-             tests/scripts/stubs-wfm/umount tests/scripts/stubs-wfm/chroot; do
+             tests/scripts/stubs-wfm/umount tests/scripts/stubs-wfm/chroot tests/scripts/stubs-wfm/mknod \
+             tests/scripts/stubs-wfm/stat; do
         if sh -n "$ROOT/$f" 2>/dev/null; then ok; else bad "syntax error in $f"; fi
         if command -v busybox >/dev/null 2>&1; then
             if busybox sh -n "$ROOT/$f" 2>/dev/null; then ok; else bad "busybox sh -n fails on $f"; fi
@@ -755,6 +889,8 @@ t_static() {
     printf '%s\n' "$code" | grep -Eq "${CMD}"'(/usr/sbin/)?(wfm_mount|wfm_umount|wfm_erase|mkdosfs|mkfs)' &&
         bad "an Amazon wfm_* tool or mkfs is called" || ok
     printf '%s\n' "$code" | grep -q '/dev/loop/1\b' && bad "a fixed loop device" || ok
+    # busybox 1.28.3 -f/-a only know /dev/loopN: never used
+    printf '%s\n' "$code" | grep -Eq "${CMD}"'losetup -[fa]' && bad "losetup -f/-a is used" || ok
     ( . "$ROOT/scripts/lib/remote.sh"; . "$ROOT/scripts/lib/early-boot.sh"; . "$ROOT/scripts/lib/wfm-splash.sh"
       sh -n -c "$WFM_WRAP" && busybox sh -n -c "$WFM_WRAP" &&
       # stock /tmp is an absolute link: never a path under it (see WFM_TMP)
@@ -771,7 +907,7 @@ echo "wfm splash tests (shell: $TEST_SH)"
 if ! command -v python3 >/dev/null 2>&1; then
     echo "  SKIP: no python3"; exit 0
 fi
-ALL="t_converter t_install t_install_backups t_install_refusals t_install_trap t_uninstall t_wrap t_static"
+ALL="t_converter t_install t_install_backups t_install_refusals t_loops t_install_trap t_uninstall t_wrap t_static"
 # WFM_TESTS="t_a t_b": run only those.
 for t in ${WFM_TESTS:-$ALL}; do
     before=$FAIL

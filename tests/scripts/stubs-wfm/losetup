@@ -1,33 +1,59 @@
 #!/bin/sh
-# Stub losetup (busybox 1.28 style) for tests/scripts/wfm-splash.sh. State:
-# one file per attached loop in $STUB_LOOP_STATE/<n> ("offset file ro|rw");
-# sysfs in $REMOTE_ROOT/sys/block/loop<n>/loop/{offset,backing_file}; the
-# device node $REMOTE_ROOT/dev/loop/<n> holds the first 4 KiB from the offset.
+# Stub losetup for tests/scripts/wfm-splash.sh: busybox 1.28.3 on the device
+# (kernel 3.0.35, stock /dev/loop/N nodes), as seen on 2026-12-03:
+#   * `losetup -f` only tries the flat names /dev/loopN (LOOP_FORMAT, no
+#     /dev/loop-control) and prints the first it cannot open: /dev/loop0,
+#     which doesn't exist; nothing is checked. `losetup -a` prints nothing.
+#   * a device path that is not an existing node fails like busybox did on
+#     the device: "losetup: <FILE>: No such file or directory".
+#   * opening a node 7:N makes the kernel create loopN on demand (sysfs
+#     $REMOTE_ROOT/sys/block/loopN, size 0, no loop/), as loop.c does in 3.0
+#     with max_loop=0; a detached loop keeps its sysfs dir (size 0).
+# State: one file per bound loop in $STUB_LOOP_STATE/<n> ("offset file ro|rw");
+# nodes in $STUB_LOOP_NODES/<name> ("major minor"; stubs-wfm/mknod, stat);
+# sysfs $REMOTE_ROOT/sys/block/loop<n>/{size,loop/{offset,backing_file,
+# sizelimit,autoclear}}; an attached node file holds the first 4 KiB from the
+# offset (so od on it reads the boot sector).
 # Knobs:
-#   STUB_LOOP_FIRST=<n>     first free loop number (default 2)
-#   STUB_LOSETUP_NOFREE=1   losetup -f finds nothing
-#   STUB_LOSETUP_FAIL=1     attaching fails
-#   STUB_LOSETUP_SLIP=<n>   an attach lands <n> bytes past the asked offset
+#   STUB_LOSETUP_FAIL=1         attaching fails
+#   STUB_LOSETUP_SLIP=<n>       an attach lands <n> bytes past the asked offset
+#   STUB_LOSETUP_SIZE=<n>       an attach reports <n> sectors in sysfs
 #   STUB_LOSETUP_DETACH_FAIL=1  losetup -d fails
+#   STUB_LOSETUP_QUERY_BUSY=<n> `losetup /dev/loop/<n>` says it is set up
+#                               (bound behind sysfs' back: a race)
 "$(dirname "$0")/../stubs/_record" losetup "$@"
-S="${STUB_LOOP_STATE:?}"; R="${REMOTE_ROOT:?}"
-mkdir -p "$S"
-num() { n="${1##*[!0-9]}"; echo "$n"; }
+S="${STUB_LOOP_STATE:?}"; N="${STUB_LOOP_NODES:?}"; R="${REMOTE_ROOT:?}"
+mkdir -p "$S" "$N"
+# minor DEV: the node's minor if DEV is an existing loop node (7:N) of the fake root
+minor() {
+    case "$1" in "$R"/dev/loop/*) ;; *) return 1 ;; esac
+    [ -e "$1" ] && [ -f "$N/${1##*/}" ] || return 1
+    set -- $(cat "$N/${1##*/}")
+    [ "$1" = 7 ] || return 1
+    echo "$2"
+}
+# kprobe N: the kernel creates loopN on its first open (3.0, max_loop=0)
+kprobe() {
+    [ -d "$R/sys/block/loop$1" ] && return 0
+    mkdir -p "$R/sys/block/loop$1" && echo 0 >"$R/sys/block/loop$1/size"
+}
 case "$1" in
     -f)
         if [ $# = 1 ]; then
-            [ "${STUB_LOSETUP_NOFREE:-0}" = 1 ] && { echo "losetup: no free loop devices" >&2; exit 1; }
-            n="${STUB_LOOP_FIRST:-2}"
-            while [ -e "$S/$n" ]; do n=$((n + 1)); done
-            echo "$R/dev/loop/$n"; exit 0
+            n=0
+            while [ -e "$R/dev/loop$n" ]; do n=$((n + 1)); done
+            echo "/dev/loop$n"; exit 0
         fi
         echo "stub losetup: -f FILE not supported" >&2; exit 2 ;;
+    -a)
+        exit 0 ;;
     -d)
-        n="$(num "$2")"
+        n="$(minor "$2")" || { echo "losetup: $2: No such file or directory" >&2; exit 1; }
+        kprobe "$n"
         [ -e "$S/$n" ] || { echo "losetup: $2: No such device or address" >&2; exit 1; }
         [ "${STUB_LOSETUP_DETACH_FAIL:-0}" = 1 ] && { echo "losetup: $2: Device or resource busy" >&2; exit 1; }
         grep -q "^$2 " "${REMOTE_MOUNTS:?}" 2>/dev/null && { echo "losetup: $2: Device or resource busy" >&2; exit 1; }
-        rm -rf "$S/$n" "$R/sys/block/loop$n"; : >"$2"; exit 0 ;;
+        rm -rf "${S:?}/$n" "$R/sys/block/loop$n/loop"; echo 0 >"$R/sys/block/loop$n/size"; : >"$2"; exit 0 ;;
     --help)
         echo "Usage: losetup [-r] [-o OFS] {-f|LOOPDEV} FILE" >&2; exit 1 ;;
 esac
@@ -41,17 +67,29 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-dev="$1"; file="${2:-}"; n="$(num "$dev")"
+dev="$1"; file="${2:-}"
 if [ -z "$file" ]; then
+    n="$(minor "$dev")" || { echo "losetup: $dev: No such file or directory" >&2; exit 1; }
+    kprobe "$n"
+    [ "${STUB_LOSETUP_QUERY_BUSY:-}" = "$n" ] && { echo "$dev: 0 /mnt/base-us/other.img"; exit 0; }
     [ -e "$S/$n" ] || { echo "losetup: $dev: No such device or address" >&2; exit 1; }
     set -- $(cat "$S/$n"); echo "$dev: $1 $2"; exit 0
 fi
+[ -e "$file" ] || { echo "losetup: $file: No such file or directory" >&2; exit 1; }
+# busybox opens FILE, then the device; its message names FILE either way
+n="$(minor "$dev")" || { echo "losetup: $file: No such file or directory" >&2; exit 1; }
+kprobe "$n"
 [ "${STUB_LOSETUP_FAIL:-0}" = 1 ] && { echo "losetup: $dev: failed to set up loop" >&2; exit 1; }
-[ -e "$S/$n" ] && { echo "losetup: $dev: Device or resource busy" >&2; exit 1; }
+[ -e "$S/$n" ] && { echo "losetup: $file: Device or resource busy" >&2; exit 1; }
+[ "${STUB_LOSETUP_QUERY_BUSY:-}" = "$n" ] && { echo "losetup: $file: Device or resource busy" >&2; exit 1; }
 [ -n "${STUB_LOSETUP_SLIP:-}" ] && off=$((off + STUB_LOSETUP_SLIP))
 echo "$off $file $ro" >"$S/$n"
-mkdir -p "$R/sys/block/loop$n/loop" "$(dirname "$dev")"
-echo "$off" >"$R/sys/block/loop$n/loop/offset"
-echo "$file" >"$R/sys/block/loop$n/loop/backing_file"
+y="$R/sys/block/loop$n"
+mkdir -p "$y/loop"
+echo "$off" >"$y/loop/offset"
+echo "$file" >"$y/loop/backing_file"
+echo 0 >"$y/loop/sizelimit"
+echo 0 >"$y/loop/autoclear"
+echo "${STUB_LOSETUP_SIZE:-$((($(wc -c <"$file") - off) / 512))}" >"$y/size"
 tail -c +"$((off + 1))" "$file" | head -c 4096 >"$dev"
 exit 0

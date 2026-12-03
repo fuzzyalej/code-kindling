@@ -1,0 +1,21 @@
+#!/bin/sh
+# Stub stat for tests/scripts/wfm-splash.sh: "stat [-L] -c FMT PATH" on a fake
+# loop node ($REMOTE_ROOT/dev/loop/<name> with a $STUB_LOOP_NODES/<name>
+# record) answers as for a block device: %F "block special file", %t/%T the
+# major/minor in hex (as busybox 1.28.3). Anything else: the real stat.
+fmt=""; p=""
+while [ $# -gt 0 ]; do
+    case "$1" in -c) fmt="$2"; shift ;; -*) ;; *) p="$1" ;; esac
+    shift
+done
+case "$p" in
+    "${REMOTE_ROOT:-/nonexistent}"/dev/loop/*)
+        r="${STUB_LOOP_NODES:-/nonexistent}/${p##*/}"
+        if [ -e "$p" ] && [ -f "$r" ]; then
+            set -- $(cat "$r")
+            printf '%s\n' "$fmt" | sed "s/%F/block special file/g; s/%t/$(printf '%x' "$1")/g; s/%T/$(printf '%x' "$2")/g"
+            exit 0
+        fi ;;
+esac
+for s in /usr/bin/stat /bin/stat; do [ -x "$s" ] && exec "$s" -L -c "$fmt" "$p"; done
+exec busybox stat -L -c "$fmt" "$p"

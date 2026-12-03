@@ -72,7 +72,7 @@ DRYF="$(wfm_dry_facts | sed "s/^cur=.*/cur=0123456789abcdef0123456789abcdef/; s/
 FACTS="$(wfm_capture "$(wfm_facts_script)" "$DRYF" "$WFM_LABEL_FACTS")" ||
     die "cannot reach $(target) (WiFi/USBNetwork up? see docs/INSTALL.md)"
 wfm_show "$(printf '%s\n' "$FACTS" | grep -E '^(INFO|ERR) ')"
-say "device: $(fact via) root, free loop $(fact freeloop)"
+say "device: $(fact via) root, free loop $(fact freeloop) ($(fact loopnode)); loops:$(fact loops)"
 wfm_check_facts missing-ok
 CUR="$(fact cur)"; BAK="$(fact bak)"; KDIR="$(fact kdir)"
 

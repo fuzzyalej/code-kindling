@@ -16,9 +16,13 @@
 #      display job is not running (it mounts this FAT at boot), p1 starts at
 #      0x2000000, the region's boot sector is the FAT we know (checked before
 #      anything is attached), nothing is mounted or attached there; then a
-#      FREE loop (losetup -f) is attached READ-ONLY at byte 29626368, proved
-#      to sit there (sysfs offset + the boot sector through the loop), the
-#      FAT mounted -o ro, splash.raw.gz md5 read, released
+#      FREE loop is attached READ-ONLY at byte 29626368: /dev/loop/N, the
+#      first N >= 9 that sysfs shows unbound (never busybox's losetup -f,
+#      which on the device names a /dev/loop0 that doesn't exist), the node
+#      made on the tmpfs /dev only if missing; proved before (unbound) and
+#      after (sysfs offset, backing /dev/mmcblk0, size, the boot sector
+#      through the loop); the FAT mounted -o ro, splash.raw.gz md5 read,
+#      released (only our loop detached, only our node removed)
 #   2. source: the device's kindling/splash.png (what kindling-early-splash
 #      renders), --png FILE, or --render (built here from src/kindling-splash,
 #      the identical picture); converted on the host by
@@ -47,7 +51,9 @@
 #
 # Usage: scripts/install-wfm-splash.sh [--check-only] [--dry-run] [--force]
 #            [--png FILE | --render] [--no-region-backup] [--ip ADDR]
-#   --check-only  read-only: validate the source, report the device's state, change nothing
+#   --check-only  read-only: validate the source, report the device's state, change
+#                 nothing (on the flash; a missing /dev/loop/N node is made on
+#                 the tmpfs /dev and removed again)
 #   --png FILE    convert this 758x1024 8-bit grayscale PNG
 #   --render      render our splash on the host (gcc + src/kindling-splash)
 #   --force       first install over a splash.raw.gz that is not Amazon's known one
@@ -72,7 +78,7 @@ FORCE=0
 CHECK_ONLY=0
 REGION=1
 
-usage() { sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,61p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -99,7 +105,7 @@ say "target $(target)"
 FACTS="$(wfm_capture "$(wfm_facts_script)" "$(wfm_dry_facts)" "$WFM_LABEL_FACTS")" ||
     die "cannot reach $(target) (WiFi/USBNetwork up? see docs/INSTALL.md)"
 wfm_show "$(printf '%s\n' "$FACTS" | grep -E '^(INFO|ERR) ')"
-say "device: $(fact via) root$([ "$(fact via)" = chroot ] && echo ' (Code Kindling, chroot /proc/1/root)'), kernel $(fact kernel), free loop $(fact freeloop)"
+say "device: $(fact via) root$([ "$(fact via)" = chroot ] && echo ' (Code Kindling, chroot /proc/1/root)'), kernel $(fact kernel), free loop $(fact freeloop) ($(fact loopnode)); loops:$(fact loops)"
 wfm_check_facts
 CUR="$(fact cur)"; BAK="$(fact bak)"; KDIR="$(fact kdir)"
 

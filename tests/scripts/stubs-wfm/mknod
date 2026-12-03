@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stub mknod for tests/scripts/wfm-splash.sh: "mknod PATH b MAJOR MINOR" under
+# $REMOTE_ROOT/dev/loop/ makes an empty file and records "MAJOR MINOR" in
+# $STUB_LOOP_NODES/<name> (read by stubs-wfm/stat and losetup). Anything
+# outside the fake root is refused. STUB_MKNOD_FAIL=1: fails.
+"$(dirname "$0")/../stubs/_record" mknod "$@"
+[ "${STUB_MKNOD_FAIL:-0}" = 1 ] && { echo "mknod: $1: Operation not permitted" >&2; exit 1; }
+case "$1" in "${REMOTE_ROOT:?}"/dev/loop/*) ;; *) echo "stub mknod: $1 is outside the fake root" >&2; exit 1 ;; esac
+[ $# = 4 ] && [ "$2" = b ] || { echo "stub mknod: only PATH b MAJOR MINOR" >&2; exit 2; }
+[ -e "$1" ] && { echo "mknod: $1: File exists" >&2; exit 1; }
+: >"$1" || exit 1
+mkdir -p "${STUB_LOOP_NODES:?}"
+echo "$3 $4" >"$STUB_LOOP_NODES/${1##*/}"

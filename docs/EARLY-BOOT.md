@@ -444,10 +444,16 @@ handoff says "stock": answer "released stock", exit 0
   `tools/wfm-splash/wfm-splash.py` converts the 758×1024 splash PNG
   (the device's `kindling/splash.png`, `--png FILE`, or `--render`: built
   on the host from `src/kindling-splash`, the identical picture) into the
-  768×1024 8-bit raw + gzip. Filesystem level only: a **free** loop
-  (`losetup -f`, never Amazon's `wfm_mount`, which hard-codes `/dev/loop/1`
-  and runs `mkdosfs` on it if its mount fails) at the offset, proved by
-  sysfs and by reading the boot sector through it, `mount -t vfat`, temp
+  768×1024 8-bit raw + gzip. Filesystem level only: a **free** loop at the
+  offset, picked by the script, not by busybox `losetup -f` (on the device
+  that only tries `/dev/loopN` and names a nonexistent `/dev/loop0`):
+  `/dev/loop/N`, the first N ≥ 9 that sysfs shows unbound, the node made
+  with `mknod b 7 N` on the tmpfs `/dev` only if missing (and removed
+  again); never Amazon's `wfm_mount`, which hard-codes `/dev/loop/1` and
+  runs `mkdosfs` on it if its mount fails. The loop is proved unbound before
+  the attach and, after it, at the offset, backed by `/dev/mmcblk0`, of the
+  expected size, and showing the boot sector; the trap only ever detaches
+  the loop the script attached, `mount -t vfat`, temp
   file + md5 + `mv` + sync + md5, `umount` + `losetup -d` (trap: also on
   failure or a dropped session), then read back read-only. It refuses while
   the stock `display` job runs (it mounts this FAT on every boot), while
