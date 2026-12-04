@@ -10,8 +10,10 @@
 #     curve (50% -> 513 of max 4095) and saves 50 to KINDLING_FL_SAVE
 #   - battery changes are picked up on the next poll
 #   - KEY_POWER press alone does not suspend; the release does:
-#     state=suspending, frontlight 0, "mem" written, then frontlight
-#     restored, state=awake, "wake" on the events FIFO
+#     state=suspending, frontlight 0, bl_power 4, both LEDs manual_mode 1 +
+#     brightness 0 (old values in KINDLING_DARK_STATE, saved level kept),
+#     "mem" written, then frontlight, bl_power and LEDs restored, state
+#     file removed, state=awake, "wake" on the events FIFO
 #   - the release of the wake press (pressed while suspended) does not
 #     re-suspend
 #   - a second press within the debounce window is ignored
@@ -31,6 +33,7 @@
 #   - removing the flag lets the next power key press suspend
 # Phase E (persistence, no control file at startup):
 #   - the level saved in KINDLING_FL_SAVE is restored at startup
+#   - a dark state left by a powerd that died asleep is undone at startup
 #   - a new level is saved; an empty KINDLING_FL_SAVE saves nothing
 
 set -u
@@ -76,6 +79,10 @@ check() { # check <description> <seconds> <condition>
 
 status_has() { grep -qx "$1" "$T/run/status" 2>/dev/null; }
 bright() { cat "$BL/brightness" 2>/dev/null; }
+blpow() { cat "$BL/bl_power" 2>/dev/null; }
+led() { # led <n>: "<manual_mode> <brightness>"
+	echo "$(cat "$T/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-leds.$1/manual_mode") $(cat "$T/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-leds.$1/leds/max77696-leds.$1/brightness")"
+}
 
 # Emit KEY_POWER <value> + SYN_REPORT (native struct input_event layout) to
 # the fake power-key FIFO.
@@ -101,7 +108,13 @@ stop_reader() { kill "$READER" 2>/dev/null; wait "$READER" 2>/dev/null; READER=;
 BAT=$T/sys/class/power_supply/max77696-battery
 CHG=$T/sys/class/power_supply/max77696-charger
 BL=$T/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-bl.0/backlight/max77696-bl
-mkdir -p "$BAT" "$CHG" "$BL" "$T/sys/power" "$T/run" "$T/input"
+LED0=$T/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-leds.0
+LED1=$T/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-leds.1
+mkdir -p "$BAT" "$CHG" "$BL" "$T/sys/power" "$T/run" "$T/input" \
+	"$LED0/leds/max77696-leds.0" "$LED1/leds/max77696-leds.1"
+echo 0 > "$BL/bl_power"
+echo 0 > "$LED0/manual_mode"; echo 255 > "$LED0/leds/max77696-leds.0/brightness"
+echo 0 > "$LED1/manual_mode"; echo 0 > "$LED1/leds/max77696-leds.1/brightness"
 echo 73 > "$BAT/capacity"
 echo Discharging > "$BAT/status"
 echo 0 > "$CHG/online"
@@ -115,6 +128,7 @@ export KINDLING_STATUS="$T/run/status"
 export KINDLING_FRONTLIGHT="$T/run/frontlight"
 export KINDLING_FL_SAVE="$T/storage/frontlight"
 export KINDLING_EVENTS="$T/run/events"
+export KINDLING_DARK_STATE="$T/run/dark"
 export KINDLING_ACTIVITY="$T/run/activity"
 export KINDLING_INPUT_DIR="$T/input"
 export KINDLING_POWER_DEV="$T/powerkey"
@@ -155,12 +169,23 @@ else fail "suspended on press (before release)"; fi
 power_up
 check "power key release -> state=suspending" 3 'status_has state=suspending'
 check "frontlight off while suspending" 1 '[ "$(bright)" = 0 ]'
+check "backlight powered down while suspending (bl_power 4)" 1 '[ "$(blpow)" = 4 ]'
+check "LEDs manual + off while suspending" 1 \
+	'[ "$(led 0)" = "1 0" ] && [ "$(led 1)" = "1 0" ]'
+check "dark state kept in KINDLING_DARK_STATE" 1 \
+	'grep -qx "led0=0 255" "$T/run/dark" && grep -qx bl_power=0 "$T/run/dark"'
+if [ "$(cat "$T/storage/frontlight")" = 50 ]; then pass "saved level untouched by sleep"
+else fail "saved level changed by sleep: $(cat "$T/storage/frontlight")"; fi
 power_down    # the wake press, while the suspend write is still blocked
 STATE=$(timeout 3 cat "$T/sys/power/state")
 if [ "$STATE" = mem ]; then pass "wrote 'mem' to power/state"; else fail "power/state got '$STATE'"; fi
 check "'suspend' then 'wake' on events FIFO" 3 \
 	'grep -qx suspend "$T/events.out" && grep -qx wake "$T/events.out"'
 check "frontlight restored to 513 after resume" 1 '[ "$(bright)" = 513 ]'
+check "bl_power back to 0 after resume" 1 '[ "$(blpow)" = 0 ]'
+check "LEDs back to charger mode + old brightness after resume" 1 \
+	'[ "$(led 0)" = "0 255" ] && [ "$(led 1)" = "0 0" ]'
+check "dark state removed after resume" 1 '[ ! -e "$T/run/dark" ]'
 check "state=awake after resume" 1 'status_has state=awake'
 power_up      # release of the wake press: must not re-suspend
 sleep 0.6
@@ -287,10 +312,16 @@ echo "phase E: saved level restored after a reboot"
 rm -f "$T/sys/power/state" "$T/run/frontlight" "$T/run/status"
 : > "$T/sys/power/state"
 echo 0 > "$BL/brightness"
+# a powerd that died asleep: dark state left behind, LED/backlight dark
+echo 4 > "$BL/bl_power"
+echo 1 > "$LED0/manual_mode"; echo 0 > "$LED0/leds/max77696-leds.0/brightness"
+printf 'bl_power=0\nled0=0 255\n' > "$T/run/dark"
 check "level 30 saved (phase B)" 1 '[ "$(cat "$T/storage/frontlight" 2>/dev/null)" = 30 ]'
 KINDLING_IDLE_TIMEOUT=0 "$BIN" -v 2> "$T/powerd-e.log" &
 PID=$!
 check "saved 30% restored at startup (raw 112)" 3 '[ "$(bright)" = 112 ]'
+check "startup undoes a leftover dark state" 1 \
+	'[ "$(blpow)" = 0 ] && [ "$(led 0)" = "0 255" ] && [ ! -e "$T/run/dark" ]'
 check "status frontlight=30 after restore" 2 'status_has frontlight=30'
 echo 45 > "$T/run/frontlight"
 check "control 45 -> brightness 374" 3 '[ "$(bright)" = 374 ]'

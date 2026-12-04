@@ -263,6 +263,46 @@ static void test_suspend_blocked_by_flag(void)
 	CHECK(r && strcmp(r, "usb drive attached") == 0);
 }
 
+/* State file of the dark sleep (bl_power, LED manual mode + brightness). */
+static void test_dark_state(void)
+{
+	struct pd_dark d, e;
+	char buf[128];
+	int n;
+
+	pd_dark_clear(&d);
+	CHECK_EQ(pd_dark_any(&d), 0);
+	CHECK_EQ(pd_dark_format(buf, sizeof(buf), &d), 0);
+	CHECK_EQ(buf[0], '\0');
+
+	d.bl_power = 0;
+	d.led_manual[0] = 0;
+	d.led_bright[0] = 255;
+	d.led_manual[1] = 1;
+	d.led_bright[1] = 0;
+	CHECK_EQ(pd_dark_any(&d), 1);
+	n = pd_dark_format(buf, sizeof(buf), &d);
+	CHECK(n > 0);
+	CHECK(strcmp(buf, "bl_power=0\nled0=0 255\nled1=1 0\n") == 0);
+	CHECK_EQ(pd_dark_parse(buf, &e), 3);
+	CHECK_EQ(e.bl_power, 0);
+	CHECK_EQ(e.led_manual[0], 0);
+	CHECK_EQ(e.led_bright[0], 255);
+	CHECK_EQ(e.led_manual[1], 1);
+	CHECK_EQ(e.led_bright[1], 0);
+	CHECK_EQ(pd_dark_format(buf, 8, &d), -1); /* does not fit */
+
+	/* only an LED, no trailing newline, junk lines skipped */
+	CHECK_EQ(pd_dark_parse("junk\nled1=0 3\nled7=0 1\nbl_power=x", &e), 1);
+	CHECK_EQ(e.bl_power, -1);
+	CHECK_EQ(e.led_manual[0], -1);
+	CHECK_EQ(e.led_manual[1], 0);
+	CHECK_EQ(e.led_bright[1], 3);
+	CHECK_EQ(pd_dark_parse("", &e), 0);
+	CHECK_EQ(pd_dark_any(&e), 0);
+	CHECK_EQ(pd_dark_parse("led0=1 2 3\nbl_power=-1\n", &e), 0);
+}
+
 int main(void)
 {
 	test_battery();
@@ -272,6 +312,7 @@ int main(void)
 	test_status_format();
 	test_idle();
 	test_suspend_blocked_by_flag();
+	test_dark_state();
 	if (failures) {
 		fprintf(stderr, "test_core: %d/%d checks FAILED\n", failures,
 			checks);
