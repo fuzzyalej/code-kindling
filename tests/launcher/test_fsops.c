@@ -12,7 +12,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sched.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define CHECK_EQ_STR(a, b)                                                       \
@@ -873,6 +876,131 @@ static void test_move_creates_documents(void)
     CHECK(!exists(R("documents")));
 }
 
+/* Regression (delete-fix): on the device documents/ is its own filesystem,
+ * the books image (kindling-docimg loop-mounts kindling/documents.img over
+ * <storage>/documents, since the USB-files work). Every book and shelf
+ * operation demanded the storage root's st_dev, so every book on a shelf
+ * failed with EXDEV: "I cannot delete ... the count of monte cristo" in the
+ * shelf evil-kindling. A tmpfs over documents/ stands in for the image (a
+ * user + mount namespace in a child: no root needed, nothing leaks). */
+static int write_file(const char *p, const char *s)
+{
+    int fd = open(p, O_WRONLY);
+    if (fd < 0)
+        return -1;
+    ssize_t n = write(fd, s, strlen(s));
+    close(fd);
+    return n == (ssize_t)strlen(s) ? 0 : -1;
+}
+
+static int enter_mount_ns(void)
+{
+    char m[64];
+    uid_t uid = getuid();
+    gid_t gid = getgid();
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNS) < 0)
+        return -1;
+    write_file("/proc/self/setgroups", "deny");
+    snprintf(m, sizeof m, "0 %u 1", (unsigned)uid);
+    if (write_file("/proc/self/uid_map", m) < 0)
+        return -1;
+    snprintf(m, sizeof m, "0 %u 1", (unsigned)gid);
+    if (write_file("/proc/self/gid_map", m) < 0)
+        return -1;
+    return mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL);
+}
+
+static void docs_image_checks(void)
+{
+    char out[PATH_MAX];
+    kl_shelf_del_t r;
+    struct stat a, b;
+    CHECK(stat(root, &a) == 0 && stat(R("documents"), &b) == 0 && a.st_dev != b.st_dev);
+    mkdirs("documents/evil-kindling");
+    mkdirs("documents/Phrack");
+    mkdirs("kindling");
+    mkfile(R("documents/evil-kindling/The Count of Monte Cristo.epub"), 21);
+    mkfile(R("documents/evil-kindling/L'\xc3\xa9tranger.epub"), 22);
+    mkfile(R("documents/evil-kindling/Dracula.epub"), 23);
+    mkfile(R("documents/Unshelved.epub"), 24);
+    /* the reported case: delete a book on a shelf */
+    CHECK_EQ_INT(kl_book_delete(root, R("documents/evil-kindling/The Count of Monte Cristo.epub")), 0);
+    CHECK(!exists(R("documents/evil-kindling/The Count of Monte Cristo.epub")));
+    CHECK_EQ_INT(kl_book_delete(root, R("documents/Unshelved.epub")), 0);
+    CHECK(!exists(R("documents/Unshelved.epub")));
+    /* rename and moves inside the image */
+    CHECK_EQ_INT(kl_book_rename(root, R("documents/evil-kindling/Dracula.epub"), "Dracula (1897)",
+                                out, sizeof out), 0);
+    CHECK_EQ_STR(out, R("documents/evil-kindling/Dracula (1897).epub"));
+    CHECK_EQ_INT(kl_book_move(root, R("documents/evil-kindling/Dracula (1897).epub"), R("documents/Phrack"),
+                              out, sizeof out), 0);
+    CHECK_EQ_INT(fsize(R("documents/Phrack/Dracula (1897).epub")), 23);
+    CHECK_EQ_INT(kl_book_move(root, R("documents/Phrack/Dracula (1897).epub"), R("documents"), out,
+                              sizeof out), 0);
+    CHECK_EQ_INT(fsize(R("documents/Dracula (1897).epub")), 23);
+    /* shelves */
+    CHECK_EQ_INT(kl_shelf_create(root, "Zines"), 0);
+    CHECK(exists(R("documents/Zines")));
+    CHECK_EQ_INT(kl_shelf_rename(root, "Zines", "E-zines"), 0);
+    CHECK(exists(R("documents/E-zines")));
+    CHECK_EQ_INT(kl_shelf_delete(root, "evil-kindling", &r), 0);
+    CHECK_EQ_INT(r.moved, 1);
+    CHECK_EQ_INT(r.failed, 0);
+    CHECK_EQ_INT(r.removed, 1);
+    CHECK(!exists(R("documents/evil-kindling")));
+    CHECK_EQ_INT(fsize(R("documents/L'\xc3\xa9tranger.epub")), 22);
+    /* a book outside the image can't be renamed into it: EXDEV, untouched */
+    mkfile(R("Root.epub"), 25);
+    errno = 0;
+    CHECK_EQ_INT(kl_book_move(root, R("Root.epub"), R("documents"), out, sizeof out), -1);
+    CHECK_EQ_INT(errno, EXDEV);
+    CHECK_EQ_INT(fsize(R("Root.epub")), 25);
+    CHECK_EQ_INT(kl_book_delete(root, R("Root.epub")), 0); /* on the root's own fs: fine */
+    /* yet another filesystem below documents/: still refused */
+    mkdirs("documents/Other");
+    if (mount("none", R("documents/Other"), "tmpfs", 0, NULL) == 0) {
+        mkfile(R("documents/Other/x.epub"), 26);
+        errno = 0;
+        CHECK_EQ_INT(kl_book_delete(root, R("documents/Other/x.epub")), -1);
+        CHECK_EQ_INT(errno, EXDEV);
+        CHECK_EQ_INT(fsize(R("documents/Other/x.epub")), 26);
+        errno = 0;
+        CHECK_EQ_INT(kl_shelf_delete(root, "Other", &r), -1);
+        CHECK_EQ_INT(errno, EXDEV);
+        CHECK_EQ_INT(fsize(R("documents/Other/x.epub")), 26);
+    } else {
+        CHECK(0);
+    }
+    /* kindling/ stays protected */
+    mkfile(R("kindling/k.epub"), 1);
+    errno = 0;
+    CHECK_EQ_INT(kl_book_delete(root, R("kindling/k.epub")), -1);
+    CHECK_EQ_INT(errno, EPERM);
+}
+
+static void test_documents_own_filesystem(void)
+{
+    fresh("docimg");
+    mkdirs("documents");
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (enter_mount_ns() < 0 || mount("none", R("documents"), "tmpfs", 0, NULL) < 0) {
+            fprintf(stderr, "  (no user/mount namespace: %s; documents image case skipped)\n",
+                    strerror(errno));
+            _exit(77);
+        }
+        docs_image_checks();
+        printf("  (documents/ on its own filesystem: %d checks, %d failures)\n", th_checks,
+               th_failures);
+        fflush(NULL);
+        _exit(th_failures ? 1 : 0);
+    }
+    int st = 0;
+    CHECK(pid > 0 && waitpid(pid, &st, 0) == pid);
+    CHECK(WIFEXITED(st) && (WEXITSTATUS(st) == 0 || WEXITSTATUS(st) == 77));
+}
+
 int main(void)
 {
     snprintf(base, sizeof base, "%s/kl-fs-XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
@@ -905,6 +1033,7 @@ int main(void)
     RUN(test_kindling_stat_fails_closed);
     RUN(test_book_stem_leading_dot);
     RUN(test_move_creates_documents);
+    RUN(test_documents_own_filesystem);
     nftw(base, rm_cb, 16, FTW_DEPTH | FTW_PHYS);
     return TEST_SUMMARY("test_fsops");
 }

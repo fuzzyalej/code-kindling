@@ -540,10 +540,34 @@ static const char *shelf_check(const char *text, void *ctx)
     return NULL;
 }
 
+/* A short reason for the dialogs (the log keeps strerror). */
+const char *organize_reason(int e)
+{
+    switch (e) {
+    case EXDEV:
+        return "it is on another part of the storage (books outside documents/ can't be shelved)";
+    case EROFS:
+        return "the storage is read-only right now";
+    case EBUSY:
+        return "the storage is busy (connected to a computer?)";
+    case ENOENT:
+        return "it is gone (rescan)";
+    case EEXIST:
+        return "that name is taken";
+    case EPERM:
+    case EACCES:
+        return "not allowed here";
+    case ENOSPC:
+        return "the storage is full";
+    default:
+        return strerror(e);
+    }
+}
+
 static void failed_msg(kl_ui_t *ui, const char *title, const char *what, const char *name, int e)
 {
     char m[PATH_MAX + 160];
-    snprintf(m, sizeof m, "Could not %s %s: %s.", what, name, strerror(e));
+    snprintf(m, sizeof m, "Could not %s %s: %s.", what, name, organize_reason(e));
     ui_message(ui, title, m, 10000);
 }
 
@@ -682,7 +706,7 @@ static kl_action_t select_move(organize_t *o, kl_ui_t *ui)
     if (bad) {
         char m[PATH_MAX + 200];
         snprintf(m, sizeof m, "Moved %d of %d %s. Could not move %s: %s.", ok, n, books(n),
-                 base_name(bad), strerror(err));
+                 base_name(bad), organize_reason(err));
         ui_message(ui, "Move to shelf", m, 10000);
     }
     free_paths(v, n);
@@ -750,7 +774,7 @@ static kl_action_t select_delete(organize_t *o, kl_ui_t *ui)
     }
     if (bad) {
         snprintf(m, sizeof m, "Deleted %d of %d %s. Could not delete %s: %s.", ok, n, books(n),
-                 base_name(bad), strerror(err));
+                 base_name(bad), organize_reason(err));
         ui_message(ui, "Delete", m, 10000);
     }
     free_paths(v, n);

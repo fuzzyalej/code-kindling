@@ -420,9 +420,17 @@ const char *kl_book_stem_problem(const char *stem)
     return NULL;
 }
 
+/* dev is the storage root's filesystem. <root>/documents may be another one:
+ * on the device it is the books image (kindling-docimg loop-mounts
+ * kindling/documents.img there), so ddev is the filesystem everything in
+ * documents/ must be on (= dev when documents/ is a plain folder; has_d = 0
+ * when it is missing or not a real folder). */
 typedef struct {
     char root[PATH_MAX];
+    char docs[PATH_MAX];
     dev_t dev;
+    int has_d;
+    dev_t ddev;
     int has_k;
     dev_t kdev;
     ino_t kino;
@@ -457,6 +465,14 @@ static int ctx_init(fs_ctx_t *c, const char *root)
         return -1;
     }
     c->dev = st.st_dev;
+    /* documents/ as it is now: a real folder (never a symlink), maybe a mount */
+    struct stat d;
+    if (kl_snprintf(c->docs, sizeof c->docs, "%s/documents", c->root) < 0) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    c->has_d = lstat(c->docs, &d) == 0 && S_ISDIR(d.st_mode);
+    c->ddev = c->has_d ? d.st_dev : 0;
     /* on FAT this lookup also finds "Kindling", "KINDLING", ... Only a clear
      * "doesn't exist" disables the identity guard: any other failure refuses
      * the operation (fail closed). */
@@ -472,6 +488,16 @@ static int ctx_init(fs_ctx_t *c, const char *root)
     c->kdev = c->has_k ? k.st_dev : 0;
     c->kino = c->has_k ? k.st_ino : 0;
     return 0;
+}
+
+/* 1 if st_dev is the filesystem the resolved path rp (inside c->root) must be
+ * on: documents/ and below on the books' filesystem, the rest on the root's.
+ * Anything else (another mount further down) is refused. */
+static int on_own_fs(const fs_ctx_t *c, const char *rp, dev_t dev)
+{
+    if (c->has_d && kl_path_within(c->docs, rp))
+        return dev == c->ddev;
+    return dev == c->dev;
 }
 
 /* 1 if a and b are the same file (dev + ino). */
@@ -535,7 +561,7 @@ static int check_dir(const fs_ctx_t *c, const char *root, const char *dir, char 
         errno = EINVAL;
         return -1;
     }
-    if (st.st_dev != c->dev) {
+    if (!on_own_fs(c, rdir, st.st_dev)) {
         errno = EXDEV;
         return -1;
     }
@@ -576,7 +602,7 @@ static int check_book(const fs_ctx_t *c, const char *root, const char *book, cha
         errno = EINVAL;
         return -1;
     }
-    if (st.st_dev != c->dev) {
+    if (!on_own_fs(c, p, st.st_dev)) {
         errno = EXDEV;
         return -1;
     }
@@ -665,6 +691,15 @@ int kl_book_move(const char *root, const char *book, const char *dest_dir, char 
         return -1;
     if (!strcmp(rdir, rdest) || same_file(rdir, rdest)) /* already there */
         return out && kl_strlcpy(out, book, n) ? (errno = ENAMETOOLONG, -1) : 0;
+    /* a book outside documents/ can't go into the books image (rename(2)
+     * would say the same; nothing is copied) */
+    struct stat ss, ds;
+    if (stat(rdir, &ss) < 0 || stat(rdest, &ds) < 0)
+        return -1;
+    if (ss.st_dev != ds.st_dev) {
+        errno = EXDEV;
+        return -1;
+    }
     for (int tries = 0;; tries++) {
         if (unique_name(rdest, name, nn, sizeof nn) < 0 ||
             set_out(out, n, dest_dir, nn) < 0)
@@ -734,7 +769,9 @@ static int docs_dir(const fs_ctx_t *c, int create, char *docs)
         errno = EPERM;
         return -1;
     }
-    if (st.st_dev != c->dev) {
+    /* documents/ itself may be a mount point (the books image): its own
+     * filesystem as seen by ctx_init, or (made just now) the root's */
+    if (!(c->has_d && st.st_dev == c->ddev) && st.st_dev != c->dev) {
         errno = EXDEV;
         return -1;
     }
@@ -770,7 +807,7 @@ static int shelf_path(const fs_ctx_t *c, const char *docs, const char *name, cha
         errno = EINVAL;
         return -1;
     }
-    if (st.st_dev != c->dev) {
+    if (!on_own_fs(c, path, st.st_dev)) {
         errno = EXDEV;
         return -1;
     }

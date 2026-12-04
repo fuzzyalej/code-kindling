@@ -289,6 +289,8 @@ kl_action_t organize_handle(organize_t *o, kl_ui_t *ui, const kindle_event_t *ev
 /* The Select → Delete question: count, total size, the first three file names
  * (each cut to 40 bytes), "and N more". */
 void organize_delete_msg(char *const *paths, int n, uint64_t total, char *out, size_t sz);
+/* Short reason for a failed book/shelf operation (errno), for the dialogs. */
+const char *organize_reason(int e);
 
 /* ---- render mode -------------------------------------------------------- */
 

@@ -70,7 +70,10 @@ int kl_delete_path(const char *root, const char *path);
  *
  * Every operation re-checks on resolved paths (realpath) that it stays inside
  * the storage root, never in <root>/kindling, never through a symlink, never
- * on another filesystem. Nothing is ever overwritten: rename(2) would replace
+ * on another filesystem: <root>/documents and below must be on documents/'s
+ * own filesystem (on the device the books image is mounted there), the rest
+ * on the root's; any other mount is refused (EXDEV), and a book never moves
+ * between the two (EXDEV). Nothing is ever overwritten: rename(2) would replace
  * an existing file or empty folder silently, so the target is checked
  * (case-insensitively, as FAT matches names) right before every rename and
  * the operation fails with EEXIST instead. */
