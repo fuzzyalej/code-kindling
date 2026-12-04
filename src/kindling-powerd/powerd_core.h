@@ -105,4 +105,42 @@ int pd_parse_seconds_ms(const char *s, long long *out_ms);
  */
 const char *pd_suspend_blocked(int nosuspend_present);
 
+/*
+ * Dark sleep: what powerd changed for a suspend besides the frontlight
+ * brightness, so the wake (or the next start, after a crash mid-sleep) can
+ * put it back. -1 = not touched.
+ *   bl_power        backlight bl_power before it was set to 4 (powerdown)
+ *   led_manual[i]   max77696-leds.<i>/manual_mode before it was set to 1
+ *                   (0 = the charger drives the LED, the boot default)
+ *   led_bright[i]   the LED's brightness before it was set to 0
+ * Kept in a small state file under /run:
+ *     bl_power=N\n  led0=MANUAL BRIGHT\n  led1=MANUAL BRIGHT\n
+ * (lines only for what was touched).
+ */
+#define PD_LEDS 2
+
+struct pd_dark {
+	int bl_power;
+	int led_manual[PD_LEDS];
+	int led_bright[PD_LEDS];
+};
+
+/* Everything untouched (-1). */
+void pd_dark_clear(struct pd_dark *d);
+
+/* 1 if anything is recorded. */
+int pd_dark_any(const struct pd_dark *d);
+
+/*
+ * Format d as the state file body. Returns bytes written (excluding NUL)
+ * or -1 if it did not fit.
+ */
+int pd_dark_format(char *buf, size_t len, const struct pd_dark *d);
+
+/*
+ * Parse a state file body into d (cleared first). Unknown or malformed
+ * lines are skipped. Returns the number of entries recovered.
+ */
+int pd_dark_parse(const char *buf, struct pd_dark *d);
+
 #endif

@@ -23,8 +23,8 @@ make install DESTDIR=$TARGET_DIR      # -> $DESTDIR/usr/bin/kindling-powerd
 
 The tests live in `tests/powerd/`:
 
-- `test_core.c` unit-tests the pure helpers: parsing, the frontlight curve (spot values, the 5 % grid round trip, the env values), status formatting, idle maths, the suspend guard (`test_suspend_blocked_by_flag`).
-- `test_integration.sh` builds a fake sysfs tree (phases: power key, idle + activity file, no idle suspend while plugged in, `KINDLING_IDLE_WHEN_PLUGGED=1`, the suspend guard flag, the saved frontlight level) in a temp dir and runs the daemon against it with `KINDLING_*` overrides. It needs `python3`, which it uses to emit a binary `struct input_event`.
+- `test_core.c` unit-tests the pure helpers: parsing, the frontlight curve (spot values, the 5 % grid round trip, the env values), status formatting, idle maths, the suspend guard (`test_suspend_blocked_by_flag`), the dark-sleep state file (`test_dark_state`).
+- `test_integration.sh` builds a fake sysfs tree (phases: power key, idle + activity file, no idle suspend while plugged in, `KINDLING_IDLE_WHEN_PLUGGED=1`, the suspend guard flag, the saved frontlight level; phase A also checks the dark sleep: `bl_power`, LEDs, their restore and the startup recovery) in a temp dir and runs the daemon against it with `KINDLING_*` overrides. It needs `python3`, which it uses to emit a binary `struct input_event`.
 
 ## Interfaces
 
@@ -107,6 +107,7 @@ The launcher just runs `touch` on it (or calls `utimensat`). The contents are ig
 | `KINDLING_FL_SAVE` | `$KINDLING_STORAGE/kindling/frontlight` | saved frontlight level, restored at startup (`KINDLING_STORAGE` defaults to `/mnt/storage`). Empty: don't save or restore. |
 | `KINDLING_FL_MIN` | `1` | raw brightness for 1 %, the bottom of the curve (an integer ≥ 1) |
 | `KINDLING_FL_GAMMA` | `3` | curve exponent, 0.2..5 (`1` = linear) |
+| `KINDLING_DARK_STATE` | `/run/kindling-powerd-dark` | old `bl_power` / LED values while suspended (`bl_power=N`, `led<i>=MANUAL BRIGHT`). Empty: don't keep |
 | `KINDLING_EVENTS` | `/run/kindling-events` | events FIFO |
 | `KINDLING_ACTIVITY` | `/run/kindling-activity` | activity file |
 | `KINDLING_IDLE_TIMEOUT` | `600` | idle-suspend seconds (fractional allowed; `0` disables) |
@@ -133,13 +134,13 @@ The launcher just runs `touch` on it (or calls `utimensat`). The contents are ig
   - Suspending and draining input disarm the key, so the release of the wake press never starts a new suspend.
 - **Suspend sequence.** On a power-key release or when the idle timeout runs out, the daemon:
   1. sets `state=suspending` and sends `suspend`;
-  2. turns the frontlight off;
+  2. goes dark: frontlight brightness raw 0, backlight `bl_power` 4 (powerdown), and the indicator LED off: both MAX77696 LED cells get `manual_mode` 1 (taken from the charger) and `brightness` 0. The old `bl_power` and LED values go to `$KINDLING_DARK_STATE` first. The saved frontlight level is not touched;
   3. calls `sync()`;
   4. waits until `KINDLING_SUSPEND_DELAY_MS` (default 1000 ms) have passed since `suspend` was sent. Both UIs draw a full GC16 sleep screen on `suspend`, and the EPDC driver's suspend waits for an update in flight, stretching the kernel's wake-sensitive device-suspend phase from ~0.11 s to ~0.45 s;
   5. checks with `EVIOCGKEY` that `KEY_POWER` is up on every power-key device. If it is down it waits up to 3 s for the release; if it is still held then, the suspend is cancelled (logged) and the resume path below runs without writing `/sys/power/state`. If the ioctl fails (e.g. the FIFO stand-in of the tests), the daemon goes ahead;
   6. writes `mem\n` to `/sys/power/state`. The write blocks until resume.
 - **After the write returns:**
-  1. restore the frontlight;
+  1. undo the dark: LED `brightness` back, then its old `manual_mode` (0 = the charger drives it again), `bl_power` back, then the remembered frontlight level; `$KINDLING_DARK_STATE` is removed. At startup a leftover state file (powerd died asleep) is undone the same way;
   2. drain pending input and disarm the power key;
   3. ignore power-key presses for 2 s, which swallows the wake press;
   4. reset the idle timer;
@@ -195,3 +196,14 @@ The research below was done 2026-11-29, before that.
 6. Check the wake sources: which RTC (`rtc0` or `rtc1`) can wake the device, and whether `/sys/class/rtc/rtcN/wakealarm` works. This matters for a future periodic battery check or a deep-sleep timer.
 7. Check Wi-Fi and USB networking (`g_ether`) across suspend. An active USB/SSH session may block or break resume.
 8. Check whether battery values are stale right after resume. The daemon already re-reads the battery 5 s after resume; check that this is enough.
+
+## Sysfs nodes (PW2, stock 3.0.35-lab126 kernel)
+
+| Node | Use |
+|---|---|
+| `/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-bl.0/backlight/max77696-bl/brightness` (fallback `/sys/class/backlight/max77696-bl/`) | frontlight, raw 0..`max_brightness` (4095) |
+| `.../max77696-bl/bl_power` | 4 while suspended, back to its old value (0) on wake |
+| `/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-leds.{0,1}/manual_mode` | 1 while suspended (LED taken from the charger), old value (0) on wake |
+| `.../max77696-leds.{0,1}/leds/max77696-leds.{0,1}/brightness` | 0 while suspended, old value on wake |
+
+The LED nodes come from the 2021 stock dump (`device-dump/firmware-dump/full-tree.txt`); the stock userspace never writes them (the kernel's charger driver drives the LED), and their semantics were inferred from the driver's attribute names, not read from its source.

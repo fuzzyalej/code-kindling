@@ -8,6 +8,12 @@
  *   - Battery / charger monitoring  -> status file (for the launcher)
  *   - Frontlight control            <- control file (written by settings)
  *   - Suspend-to-RAM on power key release or idle timeout, and resume handling
+ *   - Dark sleep: while suspended the frontlight is raw 0 with the backlight
+ *     powered down (bl_power 4) and the indicator LED is off (max77696-leds
+ *     manual_mode 1, brightness 0); the wake puts all of it back (saved
+ *     frontlight level, old bl_power, LED mode + brightness). The old values
+ *     are kept in $KINDLING_DARK_STATE meanwhile, so a powerd that dies
+ *     asleep is undone by the next start. The saved level is not touched.
  *
  * ===========================================================================
  * Status file  ($KINDLING_STATUS, default /tmp/kindling-status)
@@ -78,6 +84,8 @@
  *                           storage /mnt/storage; empty = don't save)
  *   KINDLING_FL_MIN         lowest raw brightness for 1 % (1)
  *   KINDLING_FL_GAMMA       curve exponent, 0.2..5 (3)
+ *   KINDLING_DARK_STATE     what the dark sleep changed, while suspended
+ *                           (/run/kindling-powerd-dark; empty = don't keep)
  *   KINDLING_EVENTS         events FIFO          (/run/kindling-events)
  *   KINDLING_ACTIVITY       activity file        (/run/kindling-activity)
  *   KINDLING_IDLE_TIMEOUT   idle suspend seconds (600; 0 disables; fractional ok)
@@ -146,6 +154,15 @@
 	"/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-bl.0/backlight/max77696-bl"
 #define BL_CLASS "/sys/class/backlight/max77696-bl"
 #define FL_MISC "/sys/devices/virtual/misc/frontlight"
+/* FB_BLANK_POWERDOWN: bl_power value that switches the backlight off. */
+#define BL_POWER_OFF 4
+/*
+ * Indicator LED (amber charge / green full): two MAX77696 LED cells. With
+ * manual_mode 0 (boot default) the charger drives them; manual_mode 1
+ * hands them to the brightness attribute.
+ */
+#define LED_DEV "/sys/devices/platform/imx-i2c.0/i2c-0/0-003c/max77696-leds.%d"
+#define LED_CLASSDEV "leds/max77696-leds.%d"
 
 /* ------------------------------------------------------------------------ */
 
@@ -165,6 +182,7 @@ struct config {
 	char input_dir[PATH_MAX];
 	char power_dev[PATH_MAX];
 	char fl_save[PATH_MAX];
+	char dark_state[PATH_MAX];
 	char suspend_state[32];
 	int fl_min;
 	double fl_gamma;
@@ -184,6 +202,7 @@ static struct pd_status st = { .battery = -1 };
 static int fl_known;            /* st.frontlight holds a real value */
 static int fl_applied = -1;     /* last percentage written to sysfs */
 static int fl_saved = -1;       /* level in cfg.fl_save (-1 none/unknown) */
+static struct pd_dark dark;     /* what dark_enter() changed, to undo */
 static int inotify_fd = -1;
 static char fl_ctl_name[NAME_MAX + 1];
 static int sig_fd = -1;
@@ -590,6 +609,150 @@ static void fl_init(void)
 	}
 }
 
+/* ------------------------------------------------------------------------ */
+/* Dark sleep: backlight powered down, indicator LED off                     */
+
+/* The backlight class dir that has bl_power, or -1. */
+static int bl_power_path(char *path, size_t len)
+{
+	static const char *const bl_dirs[] = { BL_PLATFORM, BL_CLASS };
+	size_t i;
+
+	for (i = 0; i < sizeof(bl_dirs) / sizeof(bl_dirs[0]); i++) {
+		sys_path(path, len, bl_dirs[i], "bl_power");
+		if (access(path, F_OK) == 0)
+			return 0;
+	}
+	return -1;
+}
+
+/* manual_mode and brightness files of LED cell i; -1 if it is missing. */
+static int led_paths(int i, char *manual, char *bright, size_t len)
+{
+	char dev[PATH_MAX], leaf[64];
+
+	fmt(dev, sizeof(dev), LED_DEV, i);
+	sys_path(manual, len, dev, "manual_mode");
+	fmt(leaf, sizeof(leaf), LED_CLASSDEV "/brightness", i);
+	sys_path(bright, len, dev, leaf);
+	return access(manual, F_OK) == 0 && access(bright, F_OK) == 0 ? 0 : -1;
+}
+
+static void write_int(const char *path, int v)
+{
+	char val[16];
+
+	fmt(val, sizeof(val), "%d\n", v);
+	if (write_file(path, val) < 0)
+		logmsg("write %s: %s", path, strerror(errno));
+}
+
+/* Record what dark_enter() changed in cfg.dark_state (or remove it). */
+static void dark_store(void)
+{
+	char buf[128];
+
+	if (!cfg.dark_state[0])
+		return;
+	if (!pd_dark_any(&dark)) {
+		unlink(cfg.dark_state);
+		return;
+	}
+	if (pd_dark_format(buf, sizeof(buf), &dark) < 0)
+		return;
+	{
+		int fd = open(cfg.dark_state,
+			      O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+
+		if (fd < 0) {
+			vlog("cannot write %s: %s", cfg.dark_state,
+			     strerror(errno));
+			return;
+		}
+		if (write(fd, buf, strlen(buf)) < 0)
+			vlog("write %s: %s", cfg.dark_state, strerror(errno));
+		close(fd);
+	}
+}
+
+/*
+ * Before a suspend: power the backlight down (bl_power, on top of the raw
+ * 0 brightness) and take the indicator LED off the charger and switch it
+ * off. Old values go to `dark` and cfg.dark_state first.
+ */
+static void dark_enter(void)
+{
+	char manual[PATH_MAX], bright[PATH_MAX];
+	int i, v;
+
+	pd_dark_clear(&dark);
+	if (bl_power_path(manual, sizeof(manual)) == 0 &&
+	    read_int_file(manual, &v) == 0 && v != BL_POWER_OFF)
+		dark.bl_power = v < 0 ? 0 : v;
+	for (i = 0; i < PD_LEDS; i++) {
+		if (led_paths(i, manual, bright, sizeof(manual)) < 0)
+			continue;
+		/* Unreadable: assume the boot default (charger-driven). */
+		if (read_int_file(manual, &v) < 0 || v < 0)
+			v = 0;
+		dark.led_manual[i] = v ? 1 : 0;
+		if (read_int_file(bright, &v) < 0 || v < 0)
+			v = 0;
+		dark.led_bright[i] = v;
+	}
+	dark_store();
+
+	if (dark.bl_power >= 0 && bl_power_path(manual, sizeof(manual)) == 0)
+		write_int(manual, BL_POWER_OFF);
+	for (i = 0; i < PD_LEDS; i++) {
+		if (dark.led_manual[i] < 0 ||
+		    led_paths(i, manual, bright, sizeof(manual)) < 0)
+			continue;
+		write_int(manual, 1);
+		write_int(bright, 0);
+	}
+	vlog("dark: bl_power %d -> %d, led0 manual %d bright %d, led1 manual %d bright %d -> off",
+	     dark.bl_power, BL_POWER_OFF, dark.led_manual[0],
+	     dark.led_bright[0], dark.led_manual[1], dark.led_bright[1]);
+}
+
+/*
+ * Undo dark_enter(): the LED gets its brightness back while still manual,
+ * then its old mode (0 = the charger drives it again); bl_power goes back
+ * before the caller restores the frontlight brightness.
+ */
+static void dark_leave(void)
+{
+	char manual[PATH_MAX], bright[PATH_MAX];
+	int i;
+
+	for (i = 0; i < PD_LEDS; i++) {
+		if (dark.led_manual[i] < 0 ||
+		    led_paths(i, manual, bright, sizeof(manual)) < 0)
+			continue;
+		write_int(bright, dark.led_bright[i] < 0 ? 0 : dark.led_bright[i]);
+		write_int(manual, dark.led_manual[i]);
+	}
+	if (dark.bl_power >= 0 && bl_power_path(manual, sizeof(manual)) == 0)
+		write_int(manual, dark.bl_power);
+	pd_dark_clear(&dark);
+	dark_store();
+}
+
+/* At startup: a previous powerd died asleep or mid-suspend; undo its dark. */
+static void dark_recover(void)
+{
+	char buf[256];
+
+	pd_dark_clear(&dark);
+	if (!cfg.dark_state[0] ||
+	    read_file(cfg.dark_state, buf, sizeof(buf)) < 0)
+		return;
+	if (pd_dark_parse(buf, &dark) > 0)
+		logmsg("restoring backlight power / LED left dark by a previous run");
+	dark_leave();
+}
+
 static void handle_inotify(void)
 {
 	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
@@ -919,6 +1082,7 @@ static void do_suspend(const char *why)
 
 	if (fl_known)
 		fl_set_hw(0);
+	dark_enter();
 	sync();
 
 	/*
@@ -941,6 +1105,7 @@ static void do_suspend(const char *why)
 	}
 
 	/* Restore and reset. Pick up any frontlight change made meanwhile. */
+	dark_leave();
 	if (fl_known) {
 		st.frontlight = remembered;
 		if (fl_set_hw(remembered) == 0)
@@ -987,6 +1152,8 @@ static void load_config(void)
 			logmsg("ignoring invalid KINDLING_FL_GAMMA=%s",
 			       getenv("KINDLING_FL_GAMMA"));
 	}
+	env_str(cfg.dark_state, sizeof(cfg.dark_state), "KINDLING_DARK_STATE",
+		"/run/kindling-powerd-dark");
 	env_str(cfg.events, sizeof(cfg.events), "KINDLING_EVENTS",
 		"/run/kindling-events");
 	env_str(cfg.activity, sizeof(cfg.activity), "KINDLING_ACTIVITY",
@@ -1161,6 +1328,7 @@ int main(int argc, char **argv)
 	scan_inputs();
 	if (n_inputs == 0)
 		logmsg("no input devices found; power key unavailable");
+	dark_recover();
 	fl_init();
 	check_activity_file();
 	refresh_battery();

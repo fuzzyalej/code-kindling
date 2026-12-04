@@ -169,3 +169,84 @@ int pd_parse_saved_level(const char *buf)
 		return -1;
 	return v;
 }
+
+void pd_dark_clear(struct pd_dark *d)
+{
+	int i;
+
+	d->bl_power = -1;
+	for (i = 0; i < PD_LEDS; i++)
+		d->led_manual[i] = d->led_bright[i] = -1;
+}
+
+int pd_dark_any(const struct pd_dark *d)
+{
+	int i;
+
+	if (d->bl_power >= 0)
+		return 1;
+	for (i = 0; i < PD_LEDS; i++)
+		if (d->led_manual[i] >= 0)
+			return 1;
+	return 0;
+}
+
+int pd_dark_format(char *buf, size_t len, const struct pd_dark *d)
+{
+	size_t off = 0;
+	int i, n;
+
+	if (!len)
+		return -1;
+	buf[0] = '\0';
+	if (d->bl_power >= 0) {
+		n = snprintf(buf, len, "bl_power=%d\n", d->bl_power);
+		if (n < 0 || (size_t)n >= len)
+			return -1;
+		off = (size_t)n;
+	}
+	for (i = 0; i < PD_LEDS; i++) {
+		if (d->led_manual[i] < 0)
+			continue;
+		n = snprintf(buf + off, len - off, "led%d=%d %d\n", i,
+			     d->led_manual[i],
+			     d->led_bright[i] < 0 ? 0 : d->led_bright[i]);
+		if (n < 0 || (size_t)n >= len - off)
+			return -1;
+		off += (size_t)n;
+	}
+	return (int)off;
+}
+
+int pd_dark_parse(const char *buf, struct pd_dark *d)
+{
+	int found = 0;
+
+	pd_dark_clear(d);
+	while (buf && *buf) {
+		const char *eol = strchr(buf, '\n');
+		size_t n = eol ? (size_t)(eol - buf) : strlen(buf);
+		char line[64], tail;
+		int i, a, b;
+
+		if (n < sizeof(line)) {
+			memcpy(line, buf, n);
+			line[n] = '\0';
+			if (sscanf(line, "bl_power=%d %c", &a, &tail) == 1 &&
+			    a >= 0) {
+				d->bl_power = a;
+				found++;
+			} else if (sscanf(line, "led%d=%d %d %c", &i, &a, &b,
+					  &tail) == 3 &&
+				   i >= 0 && i < PD_LEDS && a >= 0 && b >= 0) {
+				d->led_manual[i] = a;
+				d->led_bright[i] = b;
+				found++;
+			}
+		}
+		buf += n;
+		if (*buf == '\n')
+			buf++;
+	}
+	return found;
+}

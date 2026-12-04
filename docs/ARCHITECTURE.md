@@ -133,8 +133,9 @@ All under `src/`, in C, built by the local Buildroot packages in `package/`.
 - **powerd** writes the status file, applies the frontlight level from the
   control file, and suspends on a power-key press or after the idle timeout
   (not while plugged in). Before suspending it writes `suspend` to the events
-  FIFO and waits ~1 s so the sleep screen can be drawn; after resume it
-  writes `wake`. Any touch, key or change to the activity file resets the
+  FIFO and waits ~1 s so the sleep screen can be drawn. While asleep the
+  frontlight is fully off (raw 0, backlight powered down) and the charge LED
+  is off; after resume it restores both and writes `wake`. Any touch, key or change to the activity file resets the
   idle timer.
 - **The launcher** draws the sleep screen on `suspend` and redraws
   everything (GC16) on `wake`. To open a book it closes the touchscreen,
